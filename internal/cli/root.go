@@ -22,7 +22,7 @@ Usage:
   dottie plan --from FILE [--json]
   dottie status
   dottie position status [--did DID] [--vault HEX]
-  dottie push [--did DID] [--vault HEX] [--device-id ID] [--confirm HEX]
+  dottie push [--did DID] [--vault HEX] [--device-id ID] [--confirm HEX | --non-interactive]
   dottie pull [--did DID] [--vault HEX] [--settings ID=CATEGORY[,CATEGORY]]... [--confirm HEX]
   dottie sync [--did DID] [--vault HEX] [--confirm HEX]
   dottie account login --handle HANDLE [--no-browser] [--timeout DURATION]
@@ -32,7 +32,10 @@ Usage:
 
 Push publishes the reconciled snapshot for selected local targets through the v2 publication profile. The first
 invocation prepares one retained proposal, prints its confirmation and summary, and publishes nothing; repeat it
-with --confirm HEX to publish exactly that reviewed proposal; a pre-submission failure abandons its own attempt automatically.
+with --confirm HEX to publish exactly that reviewed proposal; a pre-submission failure abandons its own attempt
+automatically. --non-interactive publishes the reconciled candidate the same run prepared, carried segments
+included, and prints the review on standard error and nothing to re-enter; every such invocation authorizes plaintext
+publication of that candidate under the configuration it loaded.
 Pull authenticates the session and the v2 publication scope before any discovery, resolves the vault it acts on
 from --vault, then the recorded binding, then the vault the account publishes at self, prints one finding, and
 optionally applies one reviewed plan; a resolved vault is printed so a fresh machine can join without being told it.

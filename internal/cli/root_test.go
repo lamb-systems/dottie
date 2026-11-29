@@ -36,6 +36,18 @@ func TestRun(t *testing.T) {
 			code: 2,
 			err:  "flag provided but not defined",
 		},
+		{
+			name: "sync has no non-interactive mode",
+			args: []string{"sync", "--non-interactive"},
+			code: 2,
+			err:  "flag provided but not defined",
+		},
+		{
+			name: "pull has no non-interactive mode",
+			args: []string{"pull", "--non-interactive"},
+			code: 2,
+			err:  "flag provided but not defined",
+		},
 		{name: "unimplemented daemon", args: []string{"serve"}, code: 2, err: "unsupported command"},
 		{name: "unimplemented login", args: []string{"login"}, code: 2, err: "unsupported command"},
 		{name: "unknown", args: []string{"unknown"}, code: 2, err: "unsupported command"},

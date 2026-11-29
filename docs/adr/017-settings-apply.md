@@ -160,9 +160,11 @@ Unselected targets keep being reported as skipped. Only the local GNOME policy c
 ### Unattended apply
 
 The design contains no state that only a human can clear: rows settle from observation, and the next
-plan converges. Review mode stays the default for a newly adopted target, and ADR 018 will cover the
-local grant that lets a configured `auto` target be applied without a person echoing a token. Auto
-apply is not consent to adopt, publish or prune.
+plan converges. Review mode stays the default for a newly adopted target. The local grant that would
+let a configured `auto` target be applied without a person echoing a token is unbuilt: ADR 018 covers
+carry-forward and does not define it. Auto apply is not consent to adopt, publish or prune, and
+`push --non-interactive` is the reverse case: a publication-time authorization typed on the run that
+publishes, and not target consent either.
 
 ## Consequences
 

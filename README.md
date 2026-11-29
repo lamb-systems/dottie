@@ -10,7 +10,9 @@ installs, but almost nobody has used it and the limits at the bottom of this fil
 
 ## What it does today
 
-- `push` publishes a snapshot of the directories you selected.
+- `push` publishes a snapshot of the directories you selected, after you pass back the confirmation
+  token it printed; `push --non-interactive` publishes the candidate the same run prepared without
+  that round trip.
 - `pull` compares your local accepted position with the provider's, shows you a plan, and applies
   it only after you pass back the confirmation token it printed.
 - `sync` does both, pull first, then push, under one confirmation.
@@ -50,6 +52,8 @@ dottie targets add --id niri ~/.config/niri
 dottie account bootstrap --vault-name main --device-id laptop
 dottie push
 dottie push --confirm <token from the previous output>
+# or, in one step:
+dottie push --non-interactive
 ```
 
 On a second machine, log in and run `pull`. It resolves the vault from your published position, so
@@ -82,8 +86,9 @@ verifies every payload blob against its CID and size and reads the inline settin
 `push` composes the targets your `config.toml` names and copies the rest from the accepted record
 unchanged, so a machine that configures only some targets publishes a head that still holds the
 others with their identities intact. Leaving an accepted target out is explicit: `--drop-target <id>`
-on `push` or `sync` is bound into the review and the confirmation, and a stale or surplus drop
-selection refuses. `sync` computes the same carry and drop set against the verified terminal record
+on `push` or `sync` is bound into the review and the confirmation, or into the `--non-interactive`
+invocation that supplies both, and a stale or surplus drop selection refuses. `sync` computes the same
+carry and drop set against the verified terminal record
 before it prints a confirmation, re-checks both after its pull half, counts the local deletions a
 refused push would leave in place, and refuses rather than reporting success when a drop cannot be
 processed. `docs/adr/018-carry-forward.md` records the reasoning.
@@ -136,6 +141,13 @@ account can read it back.
   the tool for that threat model.
 - No recovery story of its own. A backup is `cp -r`. Earlier versions tried to build one from a
   recovery kit and it was not worth the complexity.
+- Review-free push is opt-in and local. `push --non-interactive` prints the review of the candidate it
+  is about to publish to standard error, names that candidate on standard output once the run finishes,
+  and then publishes it. It skips the pause, not the checks: a candidate that changed since its
+  retained proposal was prepared still refuses, and `pull` and `sync` always confirm. Each such
+  invocation, including one run by a script that adds the flag, authorizes plaintext publication of the
+  reconciled candidate it submits, carried segments included, without per-candidate confirmation. A
+  `no-op` result neither resolves nor rules out an earlier ambiguous attempt.
 - Conflict resolution is manual by design. `pull` names the conflicting files and stops.
 - Prototype breaking change. A `config.toml` that still sets `targets.form` no longer loads: the key
   was removed, so the file fails with an unknown configuration key instead of being ignored. The v2

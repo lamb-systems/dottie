@@ -37,7 +37,8 @@ CID for the same content, so a carried segment costs one idempotent upload and n
 type. A receipt is never invented from an old CID, and the provider's own deduplication is what makes
 the re-upload cheap.
 
-The union is validated as one record before any consent is shown: a sorted, unique set of at most 256
+The union is validated as one record before any consent is shown, and `push --non-interactive` skips
+the token, not the showing or the validation: a sorted, unique set of at most 256
 segments, the entries bounds per segment, and the record byte cap including carried inline settings.
 An oversized union refuses the publication; it is never trimmed.
 

@@ -1599,3 +1599,161 @@ func TestPublicationProposalStoreRoundTripsAFileSetRecordWithoutContent(t *testi
 	require.NoError(t, err)
 	assert.LessOrEqual(t, len(encoded), 8<<10)
 }
+
+func TestPushNonInteractivePublishesWithoutAToken(t *testing.T) {
+	fixture := newPublicationPushTestFixture(t)
+	var stdout, stderr bytes.Buffer
+	code := 0
+	sessions := func(context.Context, *urfave.Command) (pushSession, error) { return pushTestSession(t), nil }
+	sources := func(context.Context, *urfave.Command, pushSession) (publicationPushSources, error) {
+		return fixture.sources(), nil
+	}
+	command := newPushCommand(&stdout, &stderr, &code, sessions, sources, pushTestDIDs(pushTestDID))
+	code = runPushForTest(command, &code, "push", "--did", fixture.binding.AccountDID, "--non-interactive")
+	require.Equal(t, 0, code, stderr.String())
+	output := stdout.String()
+	assert.Contains(t, output, "push: committed")
+	assert.NotContains(t, output, "confirmation:")
+	assert.NotContains(t, output, "--confirm")
+	assert.NotContains(t, output, "targets: ")
+	assert.NotContains(t, stderr.String(), "confirmation:")
+	assert.Contains(t, stderr.String(), "push: review skipped by --non-interactive")
+	assert.Contains(t, stderr.String(), "candidate record: ")
+	published, err := publication.RecordCID(fixture.transport.snapshotRecord())
+	require.NoError(t, err)
+	assert.Contains(t, output, "candidate record: "+hex.EncodeToString(published))
+	uploads, sends := fixture.transport.counts()
+	assert.Equal(t, 1, uploads)
+	assert.Equal(t, 1, sends)
+}
+
+func TestPushNonInteractiveFalseReviewsTheProposal(t *testing.T) {
+	fixture := newPublicationPushTestFixture(t)
+	var stdout, stderr bytes.Buffer
+	code := 0
+	sessions := func(context.Context, *urfave.Command) (pushSession, error) { return pushTestSession(t), nil }
+	sources := func(context.Context, *urfave.Command, pushSession) (publicationPushSources, error) {
+		return fixture.sources(), nil
+	}
+	command := newPushCommand(&stdout, &stderr, &code, sessions, sources, pushTestDIDs(pushTestDID))
+	code = runPushForTest(
+		command,
+		&code,
+		"push",
+		"--did",
+		fixture.binding.AccountDID,
+		"--non-interactive=false",
+	)
+	require.Equal(t, 3, code, stderr.String())
+	assert.Contains(t, stdout.String(), "push: review required")
+	assert.NotEmpty(t, confirmationFromOutput(t, stdout.String()))
+	uploads, sends := fixture.transport.counts()
+	assert.Zero(t, uploads)
+	assert.Zero(t, sends)
+}
+
+func TestPushNonInteractiveRefusesBothFlagsBeforeAccountResolution(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := 0
+	calls := 0
+	sessions := func(context.Context, *urfave.Command) (pushSession, error) {
+		calls++
+		return pushTestSession(t), nil
+	}
+	sources := func(context.Context, *urfave.Command, pushSession) (publicationPushSources, error) {
+		calls++
+		return publicationPushSources{}, errors.New("sources must not be reached")
+	}
+	dids := func(context.Context) ([]string, error) { return nil, errors.New("no account is authorized") }
+	command := newPushCommand(&stdout, &stderr, &code, sessions, sources, dids)
+	code = runPushForTest(
+		command, &code, "push", "--confirm", strings.Repeat("ab", 32), "--non-interactive",
+	)
+	require.Equal(t, 2, code, stderr.String())
+	assert.Contains(t, stderr.String(), "--confirm or --non-interactive")
+	assert.Zero(t, calls)
+}
+
+func TestPushNonInteractivePublishesAMatchingRetainedProposal(t *testing.T) {
+	fixture := newPublicationPushTestFixture(t)
+	var stdout, stderr bytes.Buffer
+	code := 0
+	sessions := func(context.Context, *urfave.Command) (pushSession, error) { return pushTestSession(t), nil }
+	sources := func(context.Context, *urfave.Command, pushSession) (publicationPushSources, error) {
+		return fixture.sources(), nil
+	}
+	reviewed := newPushCommand(&stdout, &stderr, &code, sessions, sources, pushTestDIDs(pushTestDID))
+	code = runPushForTest(reviewed, &code, "push", "--did", fixture.binding.AccountDID)
+	require.Equal(t, 3, code, stderr.String())
+	confirmationFromOutput(t, stdout.String())
+
+	stdout.Reset()
+	stderr.Reset()
+	code = 0
+	command := newPushCommand(&stdout, &stderr, &code, sessions, sources, pushTestDIDs(pushTestDID))
+	code = runPushForTest(command, &code, "push", "--did", fixture.binding.AccountDID, "--non-interactive")
+	require.Equal(t, 0, code, stderr.String())
+	assert.Contains(t, stdout.String(), "push: committed")
+	assert.NotContains(t, stdout.String(), "confirmation:")
+	assert.Contains(t, stderr.String(), "(retained proposal)")
+	_, sends := fixture.transport.counts()
+	assert.Equal(t, 1, sends)
+}
+
+func TestPushNonInteractiveRefusesWhenTheReviewCannotBeWritten(t *testing.T) {
+	fixture := newPublicationPushTestFixture(t)
+	var stdout bytes.Buffer
+	code := 0
+	sessions := func(context.Context, *urfave.Command) (pushSession, error) { return pushTestSession(t), nil }
+	sources := func(context.Context, *urfave.Command, pushSession) (publicationPushSources, error) {
+		return fixture.sources(), nil
+	}
+	command := newPushCommand(&stdout, failingWriter{}, &code, sessions, sources, pushTestDIDs(pushTestDID))
+	code = runPushForTest(command, &code, "push", "--did", fixture.binding.AccountDID, "--non-interactive")
+	require.Equal(t, 1, code)
+	assert.Empty(t, stdout.String())
+	uploads, sends := fixture.transport.counts()
+	assert.Zero(t, uploads, "an unwritable review uploaded a candidate")
+	assert.Zero(t, sends, "an unwritable review dispatched writes")
+}
+
+func TestPushNonInteractiveRefusesAChangedRetainedProposal(t *testing.T) {
+	fixture := newPublicationPushTestFixture(t)
+	var stdout, stderr bytes.Buffer
+	code := 0
+	sessions := func(context.Context, *urfave.Command) (pushSession, error) { return pushTestSession(t), nil }
+	sources := func(context.Context, *urfave.Command, pushSession) (publicationPushSources, error) {
+		return fixture.sources(), nil
+	}
+	reviewed := newPushCommand(&stdout, &stderr, &code, sessions, sources, pushTestDIDs(pushTestDID))
+	code = runPushForTest(reviewed, &code, "push", "--did", fixture.binding.AccountDID)
+	require.Equal(t, 3, code, stderr.String())
+	confirmationFromOutput(t, stdout.String())
+	require.NoError(t, os.WriteFile(
+		filepath.Join(fixture.paths.Home, "config", "init.lua"),
+		[]byte("changed after review"),
+		0o600,
+	))
+
+	stdout.Reset()
+	stderr.Reset()
+	code = 0
+	command := newPushCommand(&stdout, &stderr, &code, sessions, sources, pushTestDIDs(pushTestDID))
+	code = runPushForTest(command, &code, "push", "--did", fixture.binding.AccountDID, "--non-interactive")
+	require.Equal(t, 3, code, stderr.String())
+	assert.Contains(t, stderr.String(), "the candidate changed since the retained proposal was prepared")
+	assert.Contains(t, stderr.String(), "candidate record: ")
+	assert.NotContains(t, stdout.String(), "confirmation:")
+	uploads, sends := fixture.transport.counts()
+	assert.Zero(t, uploads, "a refused non-interactive run uploaded a candidate")
+	assert.Zero(t, sends, "a refused non-interactive run dispatched writes")
+}
+
+func (transport *pushTestTransport) snapshotRecord() []byte {
+	transport.mu.Lock()
+	defer transport.mu.Unlock()
+	for _, record := range transport.blocks {
+		return bytes.Clone(record)
+	}
+	return nil
+}

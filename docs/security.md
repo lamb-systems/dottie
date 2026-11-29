@@ -32,7 +32,8 @@ guarantee rather than a hidden one. `push` treats the accepted record, not the l
 for targets this machine does not configure: their segments are copied byte for byte, the store's
 material for them must reproduce the recorded CIDs and sizes or the publication refuses, and their
 blobs are uploaded again rather than referenced by a manufactured receipt. `--drop-target` is the only
-way to omit an accepted target, and the drop selection is bound into the review and the confirmation.
+way to omit an accepted target, and the drop selection is bound into the review and the confirmation,
+or into the `--non-interactive` invocation that supplies both.
 `sync` computes the same carry from the verified terminal record before it shows a confirmation, binds
 the carried and dropped ids into its token, and re-checks both after its pull half, so a moved carry or
 drop set publishes nothing. A drop that cannot be processed refuses instead of reporting success. It
@@ -43,9 +44,13 @@ integrity, not global freshness or device authorization.
 
 `dottie push` resolves the vault it acts on from local evidence: an explicit `--vault`, the recorded local vault
 selection, or the stored publication binding recorded for the same account. It prepares a candidate under the same
-account authority. It does not load a Dottie device key to publish. The consent, review, repair and
+account authority. It does not load a Dottie device key to publish. The review, repair and
 accepted-floor checks around a publication remain mandatory, but they are local policy checks; the
-publication authority is the authenticated account session.
+publication authority is the authenticated account session. `push --non-interactive` removes only the
+pause between review and submission: it prints the review and then publishes the reconciled candidate
+it submits, which includes carried segments this machine does not configure. Each such invocation
+authorizes plaintext publication of that candidate under the configuration it loaded, without a
+per-candidate confirmation step.
 
 Consequences:
 

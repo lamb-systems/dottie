@@ -81,6 +81,11 @@ func newPushCommand(
 			&urfave.StringFlag{Name: "did", Usage: "signed-in account DID", OnlyOnce: true},
 			&urfave.StringFlag{Name: "handle", Usage: "signed-in account handle", OnlyOnce: true},
 			&urfave.StringFlag{Name: "confirm", Usage: "confirmation printed by an earlier review", OnlyOnce: true},
+			&urfave.BoolFlag{
+				Name:     "non-interactive",
+				Usage:    "publish the reconciled candidate this run prepared, without a token to re-enter",
+				OnlyOnce: true,
+			},
 			&urfave.StringSliceFlag{
 				Name: "drop-target", Usage: "leave an accepted target out of the next publication",
 			},
@@ -117,6 +122,10 @@ func runPushCommand(
 ) error {
 	if command.NArg() != 0 {
 		return usageExit("push takes no positional arguments")
+	}
+	nonInteractive := command.Bool("non-interactive")
+	if nonInteractive && command.IsSet("confirm") {
+		return usageExit("push accepts --confirm or --non-interactive, not both")
 	}
 	if command.IsSet("handle") {
 		return usageExit("push requires --did; a handle cannot be resolved before the publication scope check")
@@ -213,8 +222,8 @@ func runPushCommand(
 		}
 		return writeCommandOutput(command, output)
 	}
-	output := renderPushProposal(preparation)
-	if !command.IsSet("confirm") {
+	output := renderPushProposal(preparation, nonInteractive)
+	if !command.IsSet("confirm") && !nonInteractive {
 		if err := writeCommandOutput(command, output); err != nil {
 			return err
 		}
@@ -224,6 +233,19 @@ func runPushCommand(
 			),
 			3,
 		)
+	}
+	if nonInteractive {
+		if _, err := io.WriteString(command.Root().ErrWriter, output); err != nil {
+			return urfave.Exit("push refused: the review could not be written; nothing was published", 1)
+		}
+		output = fmt.Sprintf("candidate record: %x\n", preparation.Proposal.Proposal.CandidateRecordCID)
+		if selectedFound && selected.Confirmation != preparation.Proposal.Confirmation {
+			return urfave.Exit(
+				"push refused: the candidate changed since the retained proposal was prepared; repeat without --non-interactive, review it, then repeat with --confirm",
+				3,
+			)
+		}
+		confirmation = preparation.Proposal.Confirmation
 	}
 	if preparation.Proposal.Confirmation != confirmation {
 		if err := writeCommandOutput(command, output); err != nil {
@@ -433,12 +455,16 @@ func pushMaterialStatus(err error) service.StatusState {
 	return service.StatusUnavailable
 }
 
-func renderPushProposal(preparation service.PublicationPushPreparation) string {
+func renderPushProposal(preparation service.PublicationPushPreparation, nonInteractive bool) string {
 	var output strings.Builder
+	header := "push: review required"
+	if nonInteractive {
+		header = "push: review skipped by --non-interactive"
+	}
 	if preparation.Issued {
-		output.WriteString("push: review required\n")
+		output.WriteString(header + "\n")
 	} else {
-		output.WriteString("push: review required (retained proposal)\n")
+		output.WriteString(header + " (retained proposal)\n")
 	}
 	fmt.Fprintf(
 		&output,
@@ -477,7 +503,9 @@ func renderPushProposal(preparation service.PublicationPushPreparation) string {
 	if len(preparation.Dropped) != 0 {
 		fmt.Fprintf(&output, "dropped targets: %s\n", strings.Join(escapeFields(preparation.Dropped), " "))
 	}
-	fmt.Fprintf(&output, "confirmation: %x\n", preparation.Proposal.Confirmation)
+	if !nonInteractive {
+		fmt.Fprintf(&output, "confirmation: %x\n", preparation.Proposal.Confirmation)
+	}
 	return output.String()
 }
 
