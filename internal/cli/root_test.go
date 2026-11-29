@@ -19,15 +19,15 @@ func TestRun(t *testing.T) {
 		out  string
 		err  string
 	}{
-		{name: "default help", code: 0, out: "Usage:"},
+		{name: "default help", code: 0, out: help},
 		{
 			name: "help",
 			args: []string{"help"},
 			code: 0,
-			out:  "See README.md for build instructions and docs/security.md for the trust model.",
+			out:  help,
 		},
-		{name: "help flag", args: []string{"--help"}, code: 0, out: "Usage:"},
-		{name: "short help", args: []string{"-h"}, code: 0, out: "Usage:"},
+		{name: "help flag", args: []string{"--help"}, code: 0, out: help},
+		{name: "short help", args: []string{"-h"}, code: 0, out: help},
 		{name: "version", args: []string{"version"}, code: 0, out: "dottie dev (scaffold)"},
 		{name: "version flag", args: []string{"--version"}, code: 0, out: "dottie dev (scaffold)"},
 		{
