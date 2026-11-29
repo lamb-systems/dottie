@@ -1653,3 +1653,121 @@ func TestPlanPublicationApplyPlansASameContentRenameAsADeleteAndAWrite(t *testin
 	assert.Equal(t, PublicationApplyUnchanged, operations["kept.lua"])
 	assert.Equal(t, 2, plan.Changes, "a rename with identical content was not planned as two changes")
 }
+
+func TestApplyPublicationProvisionsAMissingSingleFileTarget(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	paths := platform.Paths{
+		Home:       home,
+		ConfigHome: filepath.Join(home, ".config"),
+		StateHome:  filepath.Join(home, ".state"),
+		CacheHome:  filepath.Join(home, ".cache"),
+		DataHome:   filepath.Join(home, ".data"),
+	}
+	for _, path := range []string{paths.ConfigHome, paths.StateHome, paths.CacheHome, paths.DataHome} {
+		require.NoError(t, os.MkdirAll(path, 0o700))
+	}
+	parent := filepath.Join(paths.ConfigHome, "ghostty")
+	require.NoError(t, os.Mkdir(parent, 0o700))
+	selected := filepath.Join(parent, "config")
+	target := config.Target{
+		ID:     "ghostty",
+		Source: model.SourceFiles,
+		Root:   &config.Root{Base: model.RootXDGConfig, Path: "ghostty/config", Kind: model.SelectionFile},
+	}
+	configuration := config.Default()
+	configuration.Targets = []config.Target{target}
+	portable, err := target.Model()
+	require.NoError(t, err)
+	directory := t.TempDir()
+	require.NoError(t, os.Chmod(directory, 0o700))
+	journal, err := publicationstate.OpenJournal(directory)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, journal.Close()) })
+	local, err := NewProvisioningLocalContext(paths, LocalFilesCapture{}, nil)
+	require.NoError(t, err)
+
+	remote := model.Snapshot{
+		Version: model.SnapshotVersion,
+		Targets: []model.Target{portable},
+		Entries: publicationPreviewFileEntries(target.ID, map[string]string{".": "published"}),
+	}
+	request := PublicationApplyRequest{
+		Journal: journal, Vault: [32]byte{0x09}, FloorRevision: 1,
+		Configuration: configuration, BaseSnapshot: model.Snapshot{Version: model.SnapshotVersion}, RemoteSnapshot: remote,
+		Roots: map[string]string{target.ID: selected}, Local: local,
+	}
+
+	plan, err := PlanPublicationApply(context.Background(), request)
+	require.NoError(t, err)
+	assert.Equal(t, 1, plan.Changes)
+	require.Len(t, plan.Entries, 1)
+	assert.Equal(t, PublicationApplyWrite, plan.Entries[0].Operation)
+
+	report, err := ApplyPublication(context.Background(), request)
+	require.NoError(t, err)
+	assert.Equal(t, 1, report.Applied)
+	content, err := os.ReadFile(selected)
+	require.NoError(t, err)
+	assert.Equal(t, "published", string(content))
+}
+
+func TestApplyPublicationProvisionsAMissingDirectoryRoot(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	paths := platform.Paths{
+		Home:       home,
+		ConfigHome: filepath.Join(home, ".config"),
+		StateHome:  filepath.Join(home, ".state"),
+		CacheHome:  filepath.Join(home, ".cache"),
+		DataHome:   filepath.Join(home, ".data"),
+	}
+	root := filepath.Join(paths.ConfigHome, "nvim")
+	target := config.Target{
+		ID:     "nvim",
+		Source: model.SourceFiles,
+		Root:   &config.Root{Base: model.RootXDGConfig, Path: "nvim", Kind: model.SelectionDirectory},
+	}
+	configuration := config.Default()
+	configuration.Targets = []config.Target{target}
+	portable, err := target.Model()
+	require.NoError(t, err)
+	directory := t.TempDir()
+	require.NoError(t, os.Chmod(directory, 0o700))
+	journal, err := publicationstate.OpenJournal(directory)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, journal.Close()) })
+	local, err := NewProvisioningLocalContext(paths, LocalFilesCapture{}, nil)
+	require.NoError(t, err)
+
+	remote := model.Snapshot{
+		Version: model.SnapshotVersion,
+		Targets: []model.Target{portable},
+		Entries: publicationPreviewFileEntries(target.ID, map[string]string{
+			"init.lua": "synthetic", "nested/lazy-lock.json": "{}",
+		}),
+	}
+	request := PublicationApplyRequest{
+		Journal: journal, Vault: [32]byte{0x0a}, FloorRevision: 1,
+		Configuration: configuration, BaseSnapshot: model.Snapshot{Version: model.SnapshotVersion},
+		RemoteSnapshot: remote, Roots: map[string]string{target.ID: root}, Local: local,
+	}
+
+	plan, err := PlanPublicationApply(context.Background(), request)
+	require.NoError(t, err)
+	assert.Equal(t, 2, plan.Changes)
+
+	report, err := ApplyPublication(context.Background(), request)
+	require.NoError(t, err)
+	assert.Equal(t, 2, report.Applied)
+	info, err := os.Stat(root)
+	require.NoError(t, err)
+	assert.True(t, info.IsDir())
+	assert.Equal(t, os.FileMode(fileSetProjectionDirectoryMode), info.Mode().Perm())
+	content, err := os.ReadFile(filepath.Join(root, "init.lua"))
+	require.NoError(t, err)
+	assert.Equal(t, "synthetic", string(content))
+	lock, err := os.ReadFile(filepath.Join(root, "nested", "lazy-lock.json"))
+	require.NoError(t, err)
+	assert.Equal(t, "{}", string(lock))
+}

@@ -715,7 +715,7 @@ func publicationApplyOperationFor(
 			)
 		}
 		destinationDir, destinationPath, err := publicationApplyDestination(selection, path)
-		if err != nil || destinationDir != anchor.Path {
+		if err != nil || !publicationPathWithin(anchor.Path, destinationDir) {
 			return publicationApplyOperation{}, publicationApplyFailure(
 				ctx,
 				publicationApplyStagePlan,
@@ -824,7 +824,7 @@ func publicationApplyOperationFor(
 			err,
 		)
 	}
-	if destinationDir != anchor.Path {
+	if !publicationPathWithin(anchor.Path, destinationDir) {
 		return publicationApplyOperation{}, publicationApplyFailure(
 			ctx,
 			publicationApplyStagePlan,
@@ -846,24 +846,14 @@ func publicationApplyOperationFor(
 	if selection.portable.Root.Kind == model.SelectionFile {
 		operation.key = "."
 	}
-	if operation.lenientParents {
-		if err := publicationApplyFileSetParents(fileSystem, root, operation.key); err != nil {
-			return publicationApplyOperation{}, publicationApplyFailure(
-				ctx,
-				publicationApplyStagePlan,
-				publicationApplyReasonParent,
-				err,
-			)
-		}
-	} else {
-		if err := publicationApplyParents(fileSystem, root, operation.key); err != nil {
-			return publicationApplyOperation{}, publicationApplyFailure(
-				ctx,
-				publicationApplyStagePlan,
-				publicationApplyReasonParent,
-				err,
-			)
-		}
+	allowMissingParents := operation.lenientParents || operation.destinationDir != anchor.Path
+	if err := publicationApplyExistingParents(fileSystem, root, operation.key, allowMissingParents); err != nil {
+		return publicationApplyOperation{}, publicationApplyFailure(
+			ctx,
+			publicationApplyStagePlan,
+			publicationApplyReasonParent,
+			err,
+		)
 	}
 	return operation, nil
 }
@@ -927,6 +917,20 @@ func publicationApplyFileSetParents(fileSystem files.ApplyFileSystem, root, key 
 	return publicationApplyExistingParents(fileSystem, root, key, true)
 }
 
+func publicationApplyParentsAbsent(fileSystem files.ApplyFileSystem, root, key string) bool {
+	if key == "." {
+		return false
+	}
+	parts := strings.Split(key, "/")
+	for index := 1; index < len(parts); index++ {
+		info, err := fileSystem.Lstat(filepath.Join(root, strings.Join(parts[:index], "/")))
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func publicationApplyExistingParents(
 	fileSystem files.ApplyFileSystem,
 	root, key string,
@@ -934,6 +938,9 @@ func publicationApplyExistingParents(
 ) error {
 	if key == "." {
 		parent, err := fileSystem.Lstat(filepath.Dir(root))
+		if allowMissing && errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
 		if err != nil || !parent.IsDir() || parent.Mode()&os.ModeSymlink != 0 {
 			return errors.New("apply destination parent is not a real directory")
 		}
@@ -969,18 +976,50 @@ func applyPublicationOperation(
 	if operation.kind == PublicationApplyUnchanged {
 		return entry, nil
 	}
+	provisioned := operation.destinationDir != operation.anchor.Path
+	if provisioned {
+		if request.Local == nil || !request.Local.provisioning {
+			return entry, publicationApplyFailure(
+				ctx,
+				publicationApplyStageMutate,
+				publicationApplyReasonContainment,
+				nil,
+			)
+		}
+		created, createErr := publicationApplyCreateDestination(fileSystem, operation)
+		if createErr != nil {
+			return entry, publicationApplyFailure(
+				ctx,
+				publicationApplyStageMutate,
+				publicationApplyMutationReason(createErr),
+				createErr,
+			)
+		}
+		operation.anchor = created
+	}
 	bound := publicationApplyBoundFileSystem{ApplyFileSystem: fileSystem, anchor: operation.anchor}
 	if operation.kind == PublicationApplyMkdir {
 		return applyPublicationMkdir(ctx, bound, operation, entry)
 	}
-	observed, err := files.ObserveFileBounded(bound, operation.root, operation.key, publicationApplyMaxObservedBytes)
-	if err != nil {
-		return entry, publicationApplyFailure(
-			ctx,
-			publicationApplyStageObserve,
-			publicationApplyObservationReason(err),
-			err,
+	var observed files.ApplyObservation
+	var err error
+	destinationAbsent := provisioned &&
+		publicationApplyParentsAbsent(fileSystem, operation.root, operation.key)
+	if !destinationAbsent {
+		observed, err = files.ObserveFileBounded(
+			bound,
+			operation.root,
+			operation.key,
+			publicationApplyMaxObservedBytes,
 		)
+		if err != nil {
+			return entry, publicationApplyFailure(
+				ctx,
+				publicationApplyStageObserve,
+				publicationApplyObservationReason(err),
+				err,
+			)
+		}
 	}
 	if publicationApplySettled(operation, observed) {
 		entry.Operation = PublicationApplyUnchanged
@@ -1043,7 +1082,7 @@ func applyPublicationOperation(
 	if operation.kind == PublicationApplyDelete {
 		err = files.DeleteFile(bound, operation.root, operation.key, expected)
 	} else {
-		if operation.lenientParents {
+		if operation.lenientParents || provisioned {
 			if parentErr := publicationApplyEnsureParents(bound, operation.root, operation.key); parentErr != nil {
 				return publicationApplyIndeterminate(
 					ctx,
@@ -1309,6 +1348,55 @@ func applyPublicationMkdir(
 	entry.Mode = uint32(mode)
 	entry.State = publicationstate.JournalStateApplied
 	return entry, nil
+}
+
+func publicationApplyCreateDestination(
+	fileSystem files.ApplyFileSystem,
+	operation publicationApplyOperation,
+) (publicationstate.JournalAnchor, error) {
+	relative, err := filepath.Rel(operation.anchor.Path, operation.destinationDir)
+	if err != nil || filepath.IsAbs(relative) || relative == "." ||
+		strings.HasPrefix(relative, ".."+string(filepath.Separator)) || relative == ".." {
+		return publicationstate.JournalAnchor{}, errors.New("apply destination is outside its anchor")
+	}
+	anchored, err := fileSystem.OpenRoot(operation.anchor.Path)
+	if err != nil {
+		return publicationstate.JournalAnchor{}, err
+	}
+	parent := ""
+	for _, part := range strings.Split(relative, string(filepath.Separator)) {
+		if parent == "" {
+			parent = part
+		} else {
+			parent += "/" + part
+		}
+		info, err := anchored.Lstat(parent)
+		if err == nil {
+			if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+				_ = anchored.Close()
+				return publicationstate.JournalAnchor{}, errors.New("apply destination parent is not a real directory")
+			}
+			continue
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			_ = anchored.Close()
+			return publicationstate.JournalAnchor{}, err
+		}
+		if err := anchored.Mkdir(parent, os.FileMode(fileSetProjectionDirectoryMode)); err != nil {
+			_ = anchored.Close()
+			return publicationstate.JournalAnchor{}, err
+		}
+	}
+	_ = anchored.Close()
+	info, err := fileSystem.Lstat(operation.destinationDir)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return publicationstate.JournalAnchor{}, errors.New("apply destination is not a real directory")
+	}
+	created, ok := publicationstate.NewJournalAnchor(operation.destinationDir, info)
+	if !ok {
+		return publicationstate.JournalAnchor{}, errors.New("apply destination anchor is unavailable")
+	}
+	return created, nil
 }
 
 func publicationApplyEnsureParents(fileSystem files.ApplyFileSystem, root, key string) error {

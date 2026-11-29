@@ -367,7 +367,7 @@ func snapshotPublicationLocalContext(local *PublicationLocalContext) *Publicatio
 	}
 	return &PublicationLocalContext{
 		paths: local.paths, files: local.files, settings: local.settings,
-		affinity: local.affinity, pathBytes: local.pathBytes,
+		affinity: local.affinity, pathBytes: local.pathBytes, provisioning: local.provisioning,
 	}
 }
 

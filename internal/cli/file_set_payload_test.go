@@ -718,22 +718,22 @@ func TestPullAdoptsAFileSetTargetWhenLocalFilesAlreadyMatch(t *testing.T) {
 	assert.Contains(t, stdout, "floor: revision=1")
 }
 
-func TestPullRefusesToAdoptAFileSetTargetWhoseRootDoesNotExist(t *testing.T) {
+func TestPullAdoptsAFileSetTargetWhoseRootDoesNotExist(t *testing.T) {
 	fixture := newPullTestFixture(t)
 	fileSet := newCLIFileSetPublication(t, fixture.binding)
 	reader := fileSetTestReader(fileSet)
 
 	code, stdout, stderr := runPullFileSetStep(t, fixture, reader, "--did", pullTestDID, "--vault", pullTestVaultHex())
-	require.Equal(t, 3, code, stdout)
-	assert.Contains(t, stdout, "skip: target files:home/config is not configured")
-	assert.Contains(t, stderr, "no target is configured")
-	assert.NotContains(t, stdout, "confirmation:")
+	require.Equal(t, 0, code, stderr)
+	assert.NotContains(t, stdout, "skip: target files:home/config is not configured")
+	assert.Contains(t, stdout, "adopt: create target files (files:home/config, directory, mode review)")
+	assert.Contains(t, stdout, "confirmation:")
 	planned, err := config.Load(fixture.paths)
 	require.NoError(t, err)
-	assert.Empty(t, planned.Targets)
+	assert.Empty(t, planned.Targets, "adoption alone wrote the configuration")
 }
 
-func TestPullRefusesAFreshPackedPositionWithoutAnyAdoptableTarget(t *testing.T) {
+func TestPullAdoptsAFreshPackedPositionWithoutLocalConfiguration(t *testing.T) {
 	fixture := newPullTestFixture(t)
 	reader := &pullTestReader{view: fixture.view(), payloads: fixture.payloads()}
 
@@ -741,8 +741,10 @@ func TestPullRefusesAFreshPackedPositionWithoutAnyAdoptableTarget(t *testing.T) 
 	code := 0
 	command := newPullTestCommand(t, fixture, &stdout, &stderr, &code, pullTestSession(), nil, reader, nil)
 	code = runPullForTest(command, &code, "--did", pullTestDID, "--vault", pullTestVaultHex())
-	require.Equal(t, 3, code, stdout.String())
-	assert.Contains(t, stderr.String(), "no target is configured")
+	require.Equal(t, 0, code, stderr.String())
+	assert.Contains(t, stdout.String(), "adopt: create target files (files:home/config, directory, mode review)")
+	assert.Contains(t, stdout.String(), "confirmation:")
+	assert.NotContains(t, stderr.String(), "no target is configured")
 }
 
 func TestPullApplyAdoptionLeavesAConfiguredMachineAlone(t *testing.T) {
@@ -951,17 +953,26 @@ func TestPullSettingsSelectionsParseAndRejectDuplicates(t *testing.T) {
 	}
 }
 
-func TestPullReportsSkippedPackedTargetsBeforeRefusing(t *testing.T) {
+func TestPullAdoptsAPackedTargetBeforePlanningIt(t *testing.T) {
 	fixture := newPullTestFixture(t)
 	reader := &pullTestReader{view: fixture.view(), payloads: fixture.payloads()}
 
-	var stdout, stderr bytes.Buffer
-	code := 0
-	command := newPullTestCommand(t, fixture, &stdout, &stderr, &code, pullTestSession(), nil, reader, nil)
-	code = runPullForTest(command, &code, "--did", pullTestDID, "--vault", pullTestVaultHex())
-	require.Equal(t, 3, code, stdout.String())
-	assert.Contains(t, stdout.String(), "skip: target files:home/config is not configured")
-	assert.Contains(t, stderr.String(), "no target is configured")
+	code, stdout, stderr := runPullFileSetStep(t, fixture, reader, "--did", pullTestDID, "--vault", pullTestVaultHex())
+	require.Equal(t, 0, code, stderr)
+	assert.Contains(t, stdout, "adopt: create target files (files:home/config, directory, mode review)")
+	adoptionToken := pullTestConfirmation(t, stdout)
+
+	code, stdout, stderr = runPullFileSetStep(
+		t,
+		fixture,
+		reader,
+		"--did", pullTestDID,
+		"--vault", pullTestVaultHex(),
+		"--confirm", adoptionToken,
+	)
+	require.Equal(t, 0, code, stderr)
+	assert.Contains(t, stdout, "adopt: created target files")
+	assert.Contains(t, stdout, "confirmation:")
 }
 
 func TestPullRefusesSettingsSelectionsOnAFileSetPosition(t *testing.T) {

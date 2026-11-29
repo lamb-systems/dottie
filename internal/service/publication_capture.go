@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -43,6 +44,9 @@ func capturePublicationFiles(ctx context.Context, selection publicationSelection
 	}
 	if !publicationCaptureAnchorMatches(selection) {
 		return publicationCapture{}, publicationCaptureFailure(ctx, publicationCaptureReasonRoot, nil)
+	}
+	if selection.provisioningMissingRoot() {
+		return publicationCapture{complete: true}, nil
 	}
 
 	var result files.Result
@@ -93,11 +97,11 @@ func validPublicationFileSelection(selection publicationSelection) bool {
 	}
 	switch selection.target.Root.Kind {
 	case model.SelectionDirectory:
-		return selection.anchorName == "" && selection.resolvedPath == selection.anchorPath
+		return selection.anchorName == "" && publicationPathWithin(selection.anchorPath, selection.resolvedPath)
 	case model.SelectionFile:
 		return selection.anchorName != "" && selection.anchorName != "." && selection.anchorName != ".." &&
 			selection.anchorName == filepath.Base(selection.resolvedPath) &&
-			filepath.Dir(selection.resolvedPath) == selection.anchorPath
+			publicationPathWithin(selection.anchorPath, filepath.Dir(selection.resolvedPath))
 	default:
 		return false
 	}
@@ -127,6 +131,7 @@ func publicationCaptureAnchorMatches(selection publicationSelection) bool {
 	resolvedPath, anchorPath, anchorName, currentInfo, _, err := resolvePublicationFileAnchor(
 		selection.target,
 		selection.context.paths,
+		selection.context.provisioning,
 	)
 	if err != nil || resolvedPath != selection.resolvedPath || anchorPath != selection.anchorPath ||
 		anchorName != selection.anchorName ||
@@ -402,4 +407,12 @@ func singleFileTargetObservedNothing(
 		return false
 	}
 	return len(result.Observations) == 0 && len(result.Skipped) == 0
+}
+
+func (selection publicationSelection) provisioningMissingRoot() bool {
+	if selection.context == nil || !selection.context.provisioning || selection.target.Root == nil {
+		return false
+	}
+	_, err := os.Lstat(selection.resolvedPath)
+	return errors.Is(err, os.ErrNotExist)
 }

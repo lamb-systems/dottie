@@ -24,16 +24,96 @@ func ResolveSelection(paths platform.Paths, absPath string) (Root, error) {
 	if err != nil {
 		return Root{}, errors.New("selection path is unavailable")
 	}
-	var kind model.SelectionKind
+	kind, err := selectionKind(info)
+	if err != nil {
+		return Root{}, err
+	}
+	return resolveSelectionBase(paths, resolved, kind)
+}
+
+var ErrSelectionRootMissing = errors.New("selection root is missing")
+
+func ResolveSelectionForAdoption(
+	paths platform.Paths,
+	absPath string,
+	published model.SelectionKind,
+) (Root, error) {
+	if absPath == "" || !filepath.IsAbs(absPath) {
+		return Root{}, errors.New("selection path must be absolute")
+	}
+	resolved, err := platform.RealPath(absPath)
+	if err != nil {
+		return Root{}, errors.New("selection path cannot be resolved")
+	}
+	info, err := os.Stat(resolved)
+	if errors.Is(err, os.ErrNotExist) {
+		if err := selectionAncestorAvailable(paths, resolved); err != nil {
+			return Root{}, err
+		}
+		return resolveSelectionBase(paths, resolved, published)
+	}
+	if err != nil {
+		return Root{}, errors.New("selection path is unavailable")
+	}
+	kind, err := selectionKind(info)
+	if err != nil {
+		return Root{}, err
+	}
+	if kind != published {
+		return Root{}, errors.New("selection resolves to a different kind")
+	}
+	return resolveSelectionBase(paths, resolved, kind)
+}
+
+func selectionAncestorAvailable(paths platform.Paths, resolved string) error {
+	anchor := resolved
+	for {
+		info, err := os.Stat(anchor)
+		if err == nil {
+			if !info.IsDir() {
+				return fmt.Errorf("%w: its containing path is not a directory", ErrSelectionRootMissing)
+			}
+			break
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%w: its containing path is unavailable", ErrSelectionRootMissing)
+		}
+		parent := filepath.Dir(anchor)
+		if parent == anchor {
+			return fmt.Errorf("%w: its containing path cannot be resolved", ErrSelectionRootMissing)
+		}
+		anchor = parent
+	}
+	homeBase, err := platform.RealPath(paths.Home)
+	if err != nil {
+		return fmt.Errorf("%w: home base cannot be resolved", ErrSelectionRootMissing)
+	}
+	configBase, err := platform.RealPath(paths.ConfigHome)
+	if err != nil {
+		return fmt.Errorf("%w: configuration base cannot be resolved", ErrSelectionRootMissing)
+	}
+	if pathWithin(homeBase, anchor) || pathWithin(configBase, anchor) {
+		return nil
+	}
+	return fmt.Errorf("%w: its containing path is outside HOME and XDG_CONFIG_HOME", ErrSelectionRootMissing)
+}
+
+func selectionKind(info os.FileInfo) (model.SelectionKind, error) {
 	switch {
 	case info.IsDir():
-		kind = model.SelectionDirectory
+		return model.SelectionDirectory, nil
 	case info.Mode().IsRegular():
-		kind = model.SelectionFile
+		return model.SelectionFile, nil
 	default:
-		return Root{}, errors.New("selection must be a regular file or directory")
+		return "", errors.New("selection must be a regular file or directory")
 	}
+}
 
+func resolveSelectionBase(
+	paths platform.Paths,
+	resolved string,
+	kind model.SelectionKind,
+) (Root, error) {
 	configBase, err := platform.RealPath(paths.ConfigHome)
 	if err != nil {
 		return Root{}, errors.New("configuration base cannot be resolved")

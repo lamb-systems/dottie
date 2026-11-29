@@ -29,11 +29,12 @@ type publicationContextAffinity struct {
 }
 
 type PublicationLocalContext struct {
-	paths     platform.Paths
-	files     CapturePort
-	settings  SettingsPort
-	affinity  *publicationContextAffinity
-	pathBytes int
+	paths        platform.Paths
+	files        CapturePort
+	settings     SettingsPort
+	affinity     *publicationContextAffinity
+	pathBytes    int
+	provisioning bool
 }
 
 type publicationSelection struct {
@@ -66,6 +67,23 @@ func NewPublicationLocalContext(
 	capture CapturePort,
 	settings SettingsPort,
 ) (*PublicationLocalContext, error) {
+	return newPublicationLocalContext(paths, capture, settings, false)
+}
+
+func NewProvisioningLocalContext(
+	paths platform.Paths,
+	capture CapturePort,
+	settings SettingsPort,
+) (*PublicationLocalContext, error) {
+	return newPublicationLocalContext(paths, capture, settings, true)
+}
+
+func newPublicationLocalContext(
+	paths platform.Paths,
+	capture CapturePort,
+	settings SettingsPort,
+	provisioning bool,
+) (*PublicationLocalContext, error) {
 	budget := publicationStringBudget{}
 	for _, value := range []string{paths.Home, paths.ConfigHome, paths.StateHome, paths.CacheHome, paths.DataHome} {
 		if value == "" || len(value) > model.MaxRelativePathBytes || !filepath.IsAbs(value) ||
@@ -84,6 +102,7 @@ func NewPublicationLocalContext(
 	return &PublicationLocalContext{
 		paths: paths, files: capture, settings: settings,
 		affinity: &publicationContextAffinity{identity: 1}, pathBytes: budget.used,
+		provisioning: provisioning,
 	}, nil
 }
 
@@ -167,6 +186,7 @@ func selectPublicationTarget(
 		selection.resolvedPath, selection.anchorPath, selection.anchorName, selection.anchorInfo, derivedPaths, err = resolvePublicationFileAnchor(
 			selected,
 			local.paths,
+			local.provisioning,
 		)
 		if err != nil {
 			return publicationSelection{}, publicationSelectionFailure(ctx, publicationSelectionReasonRoot)
@@ -298,6 +318,7 @@ func validPublicationContextPaths(paths platform.Paths) bool {
 func resolvePublicationFileAnchor(
 	target config.Target,
 	paths platform.Paths,
+	allowMissingRoot bool,
 ) (string, string, string, os.FileInfo, []string, error) {
 	if target.Source != model.SourceFiles || target.Root == nil {
 		return "", "", "", nil, nil, os.ErrInvalid
@@ -327,14 +348,25 @@ func resolvePublicationFileAnchor(
 	if homeErr != nil || configErr != nil || resolvedPath == homeBase || resolvedPath == configBase {
 		return "", "", "", nil, nil, os.ErrPermission
 	}
-	info, err := os.Stat(resolvedPath)
-	if err != nil {
-		return "", "", "", nil, nil, err
+	info, statErr := os.Stat(resolvedPath)
+	missingRoot := false
+	if statErr != nil {
+		if !allowMissingRoot || !errors.Is(statErr, os.ErrNotExist) {
+			return "", "", "", nil, nil, statErr
+		}
+		missingRoot = true
 	}
 	anchorPath := resolvedPath
 	anchorName := ""
 	switch target.Root.Kind {
 	case model.SelectionDirectory:
+		if missingRoot {
+			anchorPath, info, err = publicationExistingAncestor(logicalPath)
+			if err != nil || !publicationProvisioningAnchor(homeBase, declaredBase, anchorPath) {
+				return "", "", "", nil, nil, os.ErrPermission
+			}
+			break
+		}
 		if !info.IsDir() {
 			return "", "", "", nil, nil, os.ErrInvalid
 		}
@@ -345,26 +377,58 @@ func resolvePublicationFileAnchor(
 			}
 		}
 	case model.SelectionFile:
-		lexicalInfo, lstatErr := os.Lstat(logicalPath)
-		if lstatErr != nil || lexicalInfo.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			return "", "", "", nil, nil, os.ErrInvalid
+		if !missingRoot {
+			lexicalInfo, lstatErr := os.Lstat(logicalPath)
+			if lstatErr != nil || lexicalInfo.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+				return "", "", "", nil, nil, os.ErrInvalid
+			}
 		}
 		anchorName = filepath.Base(logicalPath)
 		logicalParent, parentErr := platform.RealPath(filepath.Dir(logicalPath))
 		if parentErr != nil || anchorName != filepath.Base(resolvedPath) ||
-			logicalParent != filepath.Dir(resolvedPath) {
+			logicalParent != filepath.Dir(resolvedPath) || anchorName == "." || anchorName == ".." {
 			return "", "", "", nil, nil, os.ErrInvalid
 		}
-		anchorPath = logicalParent
-		info, err = os.Stat(anchorPath)
-		if err != nil || !info.IsDir() || anchorName == "." || anchorName == ".." {
-			return "", "", "", nil, nil, os.ErrInvalid
+		anchorPath, info, err = publicationExistingAncestor(filepath.Dir(logicalPath))
+		if err != nil || !publicationProvisioningAnchor(homeBase, declaredBase, anchorPath) {
+			return "", "", "", nil, nil, os.ErrPermission
 		}
 	default:
 		return "", "", "", nil, nil, os.ErrInvalid
 	}
 	derivedPaths := []string{logicalPath, resolvedPath, declaredBase, homeBase, configBase, anchorPath, anchorName}
 	return resolvedPath, anchorPath, anchorName, info, derivedPaths, nil
+}
+
+func publicationProvisioningAnchor(homeBase, declaredBase, anchor string) bool {
+	if publicationPathWithin(declaredBase, anchor) {
+		return true
+	}
+	return anchor == homeBase && publicationPathWithin(homeBase, declaredBase)
+}
+
+func publicationExistingAncestor(path string) (string, os.FileInfo, error) {
+	resolved, err := platform.RealPath(path)
+	if err != nil {
+		return "", nil, err
+	}
+	for {
+		info, statErr := os.Stat(resolved)
+		if statErr == nil {
+			if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+				return "", nil, os.ErrInvalid
+			}
+			return resolved, info, nil
+		}
+		if !errors.Is(statErr, os.ErrNotExist) {
+			return "", nil, statErr
+		}
+		parent := filepath.Dir(resolved)
+		if parent == resolved {
+			return "", nil, os.ErrInvalid
+		}
+		resolved = parent
+	}
 }
 
 func publicationPathWithin(root, candidate string) bool {

@@ -1029,3 +1029,80 @@ func fileExists(path string) bool {
 	_, err := os.Lstat(path)
 	return err == nil
 }
+
+func TestCapturePublicationFilesProvisioningMissingSingleFileIsComplete(t *testing.T) {
+	fixture := newPublicationSelectionFixture(t)
+	parent := filepath.Join(fixture.paths.Home, "ghostty")
+	require.NoError(t, os.Mkdir(parent, 0o700))
+	selected := filepath.Join(parent, "config")
+	target := config.Target{
+		ID:     "ghostty",
+		Source: model.SourceFiles,
+		Root:   &config.Root{Base: model.RootHome, Path: "ghostty/config", Kind: model.SelectionFile},
+	}
+	configuration := config.Default()
+	configuration.Targets = []config.Target{target}
+	portable, err := target.Model()
+	require.NoError(t, err)
+	local, err := NewProvisioningLocalContext(fixture.paths, LocalFilesCapture{}, nil)
+	require.NoError(t, err)
+	selection, err := selectPublicationTarget(
+		context.Background(),
+		local,
+		configuration,
+		target.ID,
+		portable,
+	)
+	require.NoError(t, err)
+
+	captured, err := capturePublicationFiles(context.Background(), selection)
+	require.NoError(t, err)
+	assert.True(t, captured.complete)
+	assert.Empty(t, captured.observations)
+
+	require.NoError(t, os.WriteFile(selected, []byte("published"), 0o600))
+	present, err := selectPublicationTarget(
+		context.Background(),
+		local,
+		configuration,
+		target.ID,
+		portable,
+	)
+	require.NoError(t, err)
+	captured, err = capturePublicationFiles(context.Background(), present)
+	require.NoError(t, err)
+	assert.True(t, captured.complete)
+	require.Len(t, captured.observations, 1)
+	assert.Equal(t, ".", captured.observations[0].Identity.FilePath)
+	assert.Equal(t, []byte("published"), captured.observations[0].Entry.File.Content)
+}
+
+func TestCapturePublicationFilesProvisioningMissingDirectoryRootIsComplete(t *testing.T) {
+	fixture := newPublicationSelectionFixture(t)
+	target := config.Target{
+		ID:     "nvim",
+		Source: model.SourceFiles,
+		Root:   &config.Root{Base: model.RootHome, Path: "nvim", Kind: model.SelectionDirectory},
+	}
+	configuration := config.Default()
+	configuration.Targets = []config.Target{target}
+	portable, err := target.Model()
+	require.NoError(t, err)
+	local, err := NewProvisioningLocalContext(fixture.paths, LocalFilesCapture{}, nil)
+	require.NoError(t, err)
+	selection, err := selectPublicationTarget(
+		context.Background(),
+		local,
+		configuration,
+		target.ID,
+		portable,
+	)
+	require.NoError(t, err)
+	assert.Equal(t, fixture.paths.Home, selection.anchorPath)
+	assert.Equal(t, filepath.Join(fixture.paths.Home, "nvim"), selection.resolvedPath)
+
+	captured, err := capturePublicationFiles(context.Background(), selection)
+	require.NoError(t, err)
+	assert.True(t, captured.complete)
+	assert.Empty(t, captured.observations)
+}

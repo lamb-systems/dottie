@@ -75,6 +75,109 @@ func TestResolveSelectionRejectsOutsideAndSymlinkEscape(t *testing.T) {
 	require.Error(t, err, "symlink escaping portable roots accepted")
 }
 
+func TestResolveSelectionForAdoptionAcceptsAMissingFileLeaf(t *testing.T) {
+	paths := testPaths(t)
+	paths.ConfigHome = filepath.Join(paths.Home, ".config")
+	parent := filepath.Join(paths.ConfigHome, "ghostty")
+	require.NoError(t, os.MkdirAll(parent, 0o700))
+
+	root, err := ResolveSelectionForAdoption(
+		paths,
+		filepath.Join(parent, "config"),
+		model.SelectionFile,
+	)
+	require.NoError(t, err)
+	assert.Equal(
+		t,
+		Root{Base: model.RootXDGConfig, Path: "ghostty/config", Kind: model.SelectionFile},
+		root,
+		"missing single-file selection",
+	)
+
+	_, err = ResolveSelection(paths, filepath.Join(parent, "config"))
+	require.Error(t, err, "ResolveSelection accepted a missing leaf")
+}
+
+func TestResolveSelectionForAdoptionAcceptsMissingContainingDirectories(t *testing.T) {
+	paths := testPaths(t)
+	paths.ConfigHome = filepath.Join(paths.Home, ".config")
+	require.NoError(t, os.MkdirAll(paths.ConfigHome, 0o700))
+
+	root, err := ResolveSelectionForAdoption(
+		paths,
+		filepath.Join(paths.ConfigHome, "ghostty", "config"),
+		model.SelectionFile,
+	)
+	require.NoError(t, err)
+	assert.Equal(
+		t,
+		Root{Base: model.RootXDGConfig, Path: "ghostty/config", Kind: model.SelectionFile},
+		root,
+		"missing containing directory",
+	)
+
+	root, err = ResolveSelectionForAdoption(
+		paths,
+		filepath.Join(paths.ConfigHome, "nvim"),
+		model.SelectionDirectory,
+	)
+	require.NoError(t, err)
+	assert.Equal(
+		t,
+		Root{Base: model.RootXDGConfig, Path: "nvim", Kind: model.SelectionDirectory},
+		root,
+		"missing directory root",
+	)
+}
+
+func TestResolveSelectionForAdoptionRejectsContainingPathsThatAreNotDirectories(t *testing.T) {
+	paths := testPaths(t)
+	paths.ConfigHome = filepath.Join(paths.Home, ".config")
+	require.NoError(t, os.MkdirAll(paths.ConfigHome, 0o700))
+	blocker := filepath.Join(paths.ConfigHome, "ghostty")
+	require.NoError(t, os.WriteFile(blocker, []byte("x"), 0o600))
+
+	_, err := ResolveSelectionForAdoption(
+		paths,
+		filepath.Join(blocker, "config"),
+		model.SelectionFile,
+	)
+	require.Error(t, err, "a containing regular file was accepted")
+}
+
+func TestResolveSelectionForAdoptionRejectsContainingPathsOutsideTheBases(t *testing.T) {
+	paths := testPaths(t)
+	paths.ConfigHome = filepath.Join(t.TempDir(), "absent-config")
+
+	_, err := ResolveSelectionForAdoption(
+		paths,
+		filepath.Join(paths.ConfigHome, "nvim"),
+		model.SelectionDirectory,
+	)
+	require.ErrorIs(t, err, ErrSelectionRootMissing)
+	assert.Contains(t, err.Error(), "outside HOME and XDG_CONFIG_HOME")
+}
+
+func TestResolveSelectionForAdoptionRejectsKindChangesAndEscapes(t *testing.T) {
+	paths := testPaths(t)
+	paths.ConfigHome = filepath.Join(paths.Home, ".config")
+	require.NoError(t, os.MkdirAll(paths.ConfigHome, 0o700))
+	present := filepath.Join(paths.ConfigHome, "present.ini")
+	require.NoError(t, os.WriteFile(present, []byte("x"), 0o600))
+
+	_, err := ResolveSelectionForAdoption(paths, present, model.SelectionDirectory)
+	require.Error(t, err, "kind change accepted")
+
+	outside := filepath.Join(t.TempDir(), "outside")
+	require.NoError(t, os.Mkdir(outside, 0o700))
+	_, err = ResolveSelectionForAdoption(
+		paths,
+		filepath.Join(outside, "missing.ini"),
+		model.SelectionFile,
+	)
+	require.Error(t, err, "missing leaf outside the bases accepted")
+}
+
 func TestDeriveIDGoldenVectors(t *testing.T) {
 	longAtLimit := strings.Repeat("a", 123)
 	longPastLimit := strings.Repeat("a", 124)

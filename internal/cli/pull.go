@@ -815,8 +815,7 @@ func pullAdoptPublishedTargets(
 			return config.Config{}, nil, nil, pullAdoptionRefusal(input, err.Error())
 		}
 		if err != nil {
-			skipped = append(skipped, "target "+escapeField(selector)+
-				" is not configured; create the root and run dottie targets add, or omit it with --drop-target <id> on your next push")
+			skipped = append(skipped, pullAdoptionSkipReason(selector, published.Root.Kind, err))
 			continue
 		}
 		if err := appendTarget(target); err != nil {
@@ -866,6 +865,15 @@ func pullAdoptPublishedTargets(
 	return configuration, &pullApplyTargetAdoption{ConfigToken: sources.Token, Targets: adopted}, skipped, nil
 }
 
+func pullAdoptionSkipReason(selector string, kind model.SelectionKind, err error) string {
+	if errors.Is(err, config.ErrSelectionRootMissing) && kind == model.SelectionFile {
+		return "target " + escapeField(selector) +
+			" is not configured; create its containing directory and re-run dottie pull"
+	}
+	return "target " + escapeField(selector) +
+		" is not configured; create the root and run dottie targets add, or omit it with --drop-target <id> on your next push"
+}
+
 func pullAdoptFilesTarget(sources pullApplySources, published model.Target) (config.Target, error) {
 	selector := pullPortableSelector(*published.Root)
 	provisional := config.Target{
@@ -876,11 +884,9 @@ func pullAdoptFilesTarget(sources pullApplySources, published model.Target) (con
 	if err != nil {
 		return config.Target{}, errors.New("the published target " + selector + " cannot be resolved")
 	}
-	root, err := config.ResolveSelection(sources.Paths, absolute)
+	root, err := config.ResolveSelectionForAdoption(sources.Paths, absolute, published.Root.Kind)
 	if err != nil {
-		return config.Target{}, errors.New(
-			"the published target " + selector + " cannot be adopted (" + err.Error() + ")",
-		)
+		return config.Target{}, err
 	}
 	if root.Kind != published.Root.Kind {
 		return config.Target{}, errors.New("the published target " + selector + " resolves to a different kind")
@@ -1919,7 +1925,7 @@ func productionPullApplySourcesFactory(env func(string) string, settings service
 			return pullApplySources{}, err
 		}
 		sources := pullApplySources{Paths: paths, Configuration: configuration, Token: snapshot.Token}
-		local, err := service.NewPublicationLocalContext(paths, service.LocalFilesCapture{}, settings)
+		local, err := service.NewProvisioningLocalContext(paths, service.LocalFilesCapture{}, settings)
 		if err != nil {
 			return pullApplySources{}, err
 		}

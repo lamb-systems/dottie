@@ -737,6 +737,74 @@ func TestSelectPublicationFileAnchorIsParentAndBasenameNotFileInode(t *testing.T
 	assert.True(t, os.SameFile(selection.anchorInfo, reselected.anchorInfo))
 }
 
+func TestSelectPublicationFileAnchorAllowsMissingRootsOnlyWhenProvisioning(t *testing.T) {
+	fixture := newPublicationSelectionFixture(t)
+	parent := filepath.Join(fixture.paths.Home, "ghostty")
+	require.NoError(t, os.Mkdir(parent, 0o700))
+	missing := filepath.Join(parent, "config")
+	target := config.Target{
+		ID:     "ghostty",
+		Source: model.SourceFiles,
+		Root:   &config.Root{Base: model.RootHome, Path: "ghostty/config", Kind: model.SelectionFile},
+	}
+	configuration := config.Default()
+	configuration.Targets = []config.Target{target}
+	portable := publicationSelectionPortable(t, target)
+
+	provisioning, err := NewProvisioningLocalContext(fixture.paths, LocalFilesCapture{}, nil)
+	require.NoError(t, err)
+	selection, err := selectPublicationTarget(
+		context.Background(),
+		provisioning,
+		configuration,
+		target.ID,
+		portable,
+	)
+	require.NoError(t, err)
+	assert.Equal(t, missing, selection.resolvedPath)
+	assert.Equal(t, parent, selection.anchorPath)
+	assert.Equal(t, "config", selection.anchorName)
+	parentInfo, err := os.Stat(parent)
+	require.NoError(t, err)
+	assert.True(t, os.SameFile(selection.anchorInfo, parentInfo))
+
+	_, err = selectPublicationTarget(
+		context.Background(),
+		fixture.local,
+		configuration,
+		target.ID,
+		portable,
+	)
+	assertPublicationSelectionError(t, err, string(publicationSelectionReasonRoot))
+
+	missingParent := config.Target{
+		ID:     "ghostty",
+		Source: model.SourceFiles,
+		Root:   &config.Root{Base: model.RootHome, Path: "absent/config", Kind: model.SelectionFile},
+	}
+	configuration.Targets = []config.Target{missingParent}
+	anchored, err := selectPublicationTarget(
+		context.Background(),
+		provisioning,
+		configuration,
+		missingParent.ID,
+		publicationSelectionPortable(t, missingParent),
+	)
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(fixture.paths.Home, "absent", "config"), anchored.resolvedPath)
+	assert.Equal(t, fixture.paths.Home, anchored.anchorPath)
+	assert.Equal(t, "config", anchored.anchorName)
+
+	_, err = selectPublicationTarget(
+		context.Background(),
+		fixture.local,
+		configuration,
+		missingParent.ID,
+		publicationSelectionPortable(t, missingParent),
+	)
+	assertPublicationSelectionError(t, err, string(publicationSelectionReasonRoot))
+}
+
 func TestSelectPublicationFileAnchorResolvesContainedSymlinkedParent(t *testing.T) {
 	fixture := newPublicationSelectionFixture(t)
 	actualParent := filepath.Join(fixture.paths.Home, "actual-parent")

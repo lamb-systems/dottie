@@ -128,7 +128,7 @@ func TestPullAcceptanceOnlySettlesAnApplyOutsideTheConfiguredTargets(t *testing.
 	assert.Zero(t, live, "the settled apply left a live journal row")
 }
 
-func TestPullWithoutAConfiguredTargetRefusesToIgnoreALiveApply(t *testing.T) {
+func TestPullWithoutAConfiguredTargetAdoptsWithoutTouchingALiveApply(t *testing.T) {
 	fixture := newPullTestFixture(t)
 	interruptedApplyRow(t, fixture.paths.PublicationStateDir(), "done", "done")
 	reader := &pullTestReader{view: fixture.view(), payloads: fixture.payloads()}
@@ -137,17 +137,18 @@ func TestPullWithoutAConfiguredTargetRefusesToIgnoreALiveApply(t *testing.T) {
 	code := 0
 	command := newPullTestCommand(t, fixture, &stdout, &stderr, &code, pullTestSession(), nil, reader, nil)
 	code = runPullForTest(command, &code, "--did", pullTestDID, "--vault", pullTestVaultHex())
-	assert.Equal(t, 3, code, stderr.String())
-	assert.Contains(t, stderr.String(), "interrupted apply")
+	require.Equal(t, 0, code, stderr.String())
+	assert.Contains(t, stdout.String(), "adopt: create target files (files:home/config, directory, mode review)")
+	assert.Contains(t, stdout.String(), "adoption only; nothing local was read or changed")
 
 	inspection, err := publicationstate.Inspect(
 		context.Background(), fixture.paths.PublicationStateDir(), fixture.binding,
 	)
 	require.NoError(t, err)
-	assert.False(t, inspection.Present, "a pull without a configured target advanced the floor")
+	assert.False(t, inspection.Present, "an adoption-only pull advanced the floor")
 	live, err := publicationstate.LiveJournalRows(fixture.paths.PublicationStateDir())
 	require.NoError(t, err)
-	assert.Equal(t, int64(1), live, "a pull without a configured target discarded a live row")
+	assert.Equal(t, int64(1), live, "an adoption-only pull discarded a live row")
 }
 
 func TestPullWithAnExistingFloorAndNoConfiguredTargetReportsALiveApply(t *testing.T) {

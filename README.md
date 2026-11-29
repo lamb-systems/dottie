@@ -63,8 +63,12 @@ with a portable root, settings targets without one.
 
 Pull proposes adopting the targets this machine does not configure yet, and it does that without
 reading the proposed directories first. Confirming the proposal creates the targets; the run after
-that plans and applies under its own token. Files targets are adopted only when their root already
-exists. A settings target is adopted only when you name it with
+that plans and applies under its own token. A files target is adopted when its root exists, and also
+when it is absent: the root is resolved against the nearest directory that does exist, which must be
+inside HOME or the XDG configuration home, and apply creates the missing directories and files with
+mode `0755`. A published path whose containing path lies outside both bases is skipped and reported
+instead of guessed, so `pull` on a machine with an empty home provisions the whole published list.
+A settings target is adopted only when you name it with
 `--settings <id>=CATEGORY[,CATEGORY]`, which resolves against the local catalog into the approved
 category set and key digest shown in the plan. Anything else is reported and skipped, and a target
 that already matches a configured one is left alone.
@@ -118,10 +122,12 @@ its configured path, `init.lua` for instance, and pull maps that one entry back.
 be adopted under one confirmation, each under its own rules.
 
 The pull confirmation binds the local target id, the portable root and the configuration revisions,
-so a local target or root change between review and confirmation refuses. The target root has to
-exist already. Parent directories missing from an entries segment are created with mode `0755`
-during apply, a packed segment creates the directories it names with their recorded modes, and a
-single-file target synthesizes none.
+so a local target or root change between review and confirmation refuses. A target root that does not
+exist yet is created during apply: every missing component between the nearest existing directory and
+the root is made with mode `0755`, and nothing is created above that directory. Parent directories
+missing from an entries segment are created with mode `0755` during apply, a packed segment creates
+the directories it names with their recorded modes, and a single-file target only creates its own
+path under an existing or newly created directory.
 
 Applying files is where the sharp edges are, so it is journaled. Before touching a file, Dottie
 records the intent and a copy of the previous contents in a separate journal database, writes

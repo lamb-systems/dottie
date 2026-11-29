@@ -157,15 +157,20 @@ differs refuses the apply instead of being rebound. A machine that moves a confi
 refused by push and sync with both portable roots named, and adoption refuses a path that resolves to
 a different portable root here, so a target cannot silently change its published path. A legacy file-set record without a target names
 no root, so it cannot be adopted and pull requires a local files target for it. A single-file target publishes its file under the basename of its configured path,
-and pull maps the sole file-set entry back to that file without synthesizing parent directories.
+and pull maps the sole file-set entry back to that file. A files root may be absent: it is resolved
+against the nearest directory that exists, which must sit inside the declared base, and apply creates
+the missing components with mode `0755` up to that directory, so a first pull can provision a home
+that is empty. A record cannot choose the containing directory, and a path whose containing path is
+outside both bases is skipped rather than created.
 The pull confirmation binds the local target id, portable root and selection/approval revisions,
 including any adopted target, so changing the local target, root or
 configuration between review and confirmation refuses. A configuration that already holds a
 settings target does not block a files publication: only the published targets are planned, and a
 published settings target is refused before a token is printed. A single entries publication is
 still re-projected onto the sole local files target, but the accepted predecessor is taken from the
-same published identity, and a replaced identity refuses instead of authorising deletions. The
-target root must exist before apply. Missing parent directories named implicitly by a directory file-set entry are
+same published identity, and a replaced identity refuses instead of authorising deletions. A
+directory target root is created before apply when it is absent, and a single-file target creates its
+own path. Missing parent directories named implicitly by a directory file-set entry are
 created with mode `0755`; directory modes are not carried in the record.
 
 Local state is plaintext on disk. The publication position database, the apply journal, journal
