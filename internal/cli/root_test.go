@@ -31,8 +31,8 @@ func TestRun(t *testing.T) {
 		{name: "version", args: []string{"version"}, code: 0, out: "dottie dev (scaffold)"},
 		{name: "version flag", args: []string{"--version"}, code: 0, out: "dottie dev (scaffold)"},
 		{
-			name: "sync rejects an unknown handle flag",
-			args: []string{"sync", "--handle", "example.test"},
+			name: "sync rejects an unknown flag",
+			args: []string{"sync", "--bogus", "example.test"},
 			code: 2,
 			err:  "flag provided but not defined",
 		},

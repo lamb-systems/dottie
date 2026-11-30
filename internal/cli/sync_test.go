@@ -492,7 +492,7 @@ func runSyncForTestWithDIDs(
 	t *testing.T,
 	fixture *syncTestFixture,
 	hooks syncTestHooks,
-	dids sessionDIDSource,
+	dids accountDIDSource,
 	args ...string,
 ) (int, string, string) {
 	t.Helper()
@@ -1101,7 +1101,7 @@ func TestSyncRequiresTheDIDSelectorAndRejectsUnknownFlags(t *testing.T) {
 		args []string
 		want string
 	}{
-		{name: "handle instead of did", args: []string{"--handle", "example.test"}, want: "flag provided but not defined"},
+		{name: "unknown flag", args: []string{"--bogus", "true"}, want: "flag provided but not defined"},
 		{name: "malformed vault", args: []string{"--did", fixture.binding.AccountDID, "--vault", "abcd"}, want: "--vault must be a 32-byte hexadecimal identifier"},
 		{name: "malformed confirmation", args: []string{"--did", fixture.binding.AccountDID, "--vault", pullTestVaultHex(), "--confirm", "abcd"}, want: "32-byte hexadecimal confirmation"},
 		{name: "positional argument", args: []string{"--did", fixture.binding.AccountDID, "--vault", pullTestVaultHex(), "extra"}, want: "sync takes no positional arguments"},
@@ -1401,7 +1401,7 @@ func TestSyncRefusesWithoutAnyAuthorisedSession(t *testing.T) {
 	assert.Empty(t, stdout)
 	assert.Equal(
 		t,
-		"dottie: sync refused: no account is authorised locally; run dottie account login --handle HANDLE or pass --did DID\n",
+		"dottie: sync refused: no account is authorised locally; run dottie account login --handle HANDLE, or pass --did DID or --handle HANDLE\n",
 		stderr,
 	)
 	assert.Equal(
@@ -1429,7 +1429,7 @@ func TestSyncRefusesTwoAuthorisedSessionsWithoutDID(t *testing.T) {
 	assert.Empty(t, stdout)
 	assert.Equal(
 		t,
-		"dottie: sync refused: 2 accounts are authorised locally; --did is required to choose the account this command acts on\n",
+		"dottie: sync refused: 2 accounts are authorised locally; --did or --handle is required to choose the account this command acts on\n",
 		stderr,
 	)
 	uploads, sends := fixture.transport.counts()

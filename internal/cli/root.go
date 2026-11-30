@@ -22,14 +22,15 @@ Usage:
   dottie targets categories
   dottie plan --from FILE [--json]
   dottie status
-  dottie position status [--did DID] [--vault HEX]
-  dottie push [--did DID] [--vault HEX] [--device-id ID] [--confirm HEX | --non-interactive]
-  dottie pull [--did DID] [--vault HEX] [--settings ID=(CATEGORY[,CATEGORY] | @PRESET)]... [--confirm HEX]
-  dottie sync [--did DID] [--vault HEX] [--confirm HEX]
+  dottie position status [--did DID | --handle HANDLE] [--vault HEX]
+  dottie push [--did DID | --handle HANDLE] [--vault HEX] [--device-id ID] [--confirm HEX | --non-interactive]
+  dottie pull [--did DID | --handle HANDLE] [--vault HEX] [--settings ID=(CATEGORY[,CATEGORY] | @PRESET)]... [--confirm HEX]
+  dottie sync [--did DID | --handle HANDLE] [--vault HEX] [--confirm HEX]
   dottie account login --handle HANDLE [--no-browser] [--timeout DURATION]
-  dottie account status (--did DID | --handle HANDLE) [--refresh]
-  dottie account logout (--did DID | --handle HANDLE) [--remote]
-  dottie account bootstrap --vault-name NAME --device-id ID (--did DID | --handle HANDLE)
+  dottie account default [--did DID | --handle HANDLE | --clear]
+  dottie account status [--did DID | --handle HANDLE] [--refresh]
+  dottie account logout [--did DID | --handle HANDLE] [--remote]
+  dottie account bootstrap --vault-name NAME --device-id ID [--did DID | --handle HANDLE]
 `
 
 func Run(args []string, stdout, stderr io.Writer) int {

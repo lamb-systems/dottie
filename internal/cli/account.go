@@ -104,11 +104,27 @@ func newAccountCommandWithFactories(
 		},
 		Action: func(ctx context.Context, command *urfave.Command) error {
 			if command.NArg() != 0 || command.String("vault-name") == "" || command.String("device-id") == "" {
-				return usageExit("account bootstrap requires --vault-name, --device-id and one of --did or --handle")
+				return usageExit("account bootstrap requires --vault-name and --device-id")
 			}
-			if command.IsSet("did") == command.IsSet("handle") || command.IsSet("did") && command.String("did") == "" ||
-				command.IsSet("handle") && command.String("handle") == "" {
-				return usageExit("account bootstrap requires exactly one non-empty --did or --handle")
+			didSet := command.IsSet("did")
+			handleSet := command.IsSet("handle")
+			if !didSet && !handleSet {
+				configured, err := loadDefaultAccountDID(sessionOptions.env)
+				if err != nil {
+					return err
+				}
+				if configured != "" {
+					if err := command.Set("did", configured); err != nil {
+						return err
+					}
+					didSet = true
+				}
+			}
+			if didSet == handleSet || didSet && command.String("did") == "" ||
+				handleSet && command.String("handle") == "" {
+				return usageExit(
+					"account bootstrap requires a configured default account DID or exactly one non-empty --did or --handle",
+				)
 			}
 			coordinator, closeResources, err := bootstrapFactory(ctx, command)
 			if err != nil {
@@ -168,12 +184,13 @@ func newAccountCommandWithFactories(
 	for _, command := range sessionCommands {
 		configure(command)
 	}
+	defaultAccount := configure(newAccountDefaultCommand(openKeyring, sessionOptions))
 
 	root := configure(&urfave.Command{
 		Name:     "account",
-		Commands: append([]*urfave.Command{bootstrap}, sessionCommands...),
+		Commands: append([]*urfave.Command{bootstrap, defaultAccount}, sessionCommands...),
 		Action: func(_ context.Context, _ *urfave.Command) error {
-			return usageExit("expected login, logout, status or bootstrap")
+			return usageExit("expected login, logout, status, default or bootstrap")
 		},
 		Writer: stdout, ErrWriter: stderr,
 	})

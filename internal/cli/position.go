@@ -21,7 +21,7 @@ func runPosition(
 	openKeyring accountKeyringFactory,
 ) int {
 	exitCode := 0
-	command := newPositionCommand(stdout, stderr, &exitCode, env, productionSessionDIDSource(openKeyring, env))
+	command := newPositionCommand(stdout, stderr, &exitCode, env, productionAccountDIDSource(openKeyring, env))
 	arguments := append([]string{"dottie"}, args...)
 	ctx := context.Background()
 	if err := command.Run(ctx, arguments); err != nil && exitCode == 0 {
@@ -34,7 +34,7 @@ func newPositionCommand(
 	stdout, stderr io.Writer,
 	exitCode *int,
 	env func(string) string,
-	dids sessionDIDSource,
+	dids accountDIDSource,
 ) *urfave.Command {
 	configure := func(command *urfave.Command) *urfave.Command {
 		command.Suggest = false
@@ -52,6 +52,7 @@ func newPositionCommand(
 		Usage: "inspect the local publication position store",
 		Flags: []urfave.Flag{
 			&urfave.StringFlag{Name: "did", Usage: "signed-in account DID", OnlyOnce: true},
+			&urfave.StringFlag{Name: "handle", Usage: "signed-in account handle", OnlyOnce: true},
 			&urfave.StringFlag{
 				Name:     "vault",
 				Usage:    "vault fingerprint (64 hexadecimal characters); defaults to the recorded binding",
@@ -92,16 +93,16 @@ func runPositionStatus(
 	ctx context.Context,
 	command *urfave.Command,
 	env func(string) string,
-	dids sessionDIDSource,
+	dids accountDIDSource,
 ) error {
 	if command.NArg() != 0 {
 		return usageExit("position status takes no positional arguments")
 	}
-	resolved, err := resolveAccountDID(ctx, command, dids)
+	origin, err := resolveAccountDID(ctx, command, dids)
 	if err != nil {
 		return accountDIDRefusal("position status", err)
 	}
-	if err := writeResolvedAccount(command, resolved); err != nil {
+	if err := writeResolvedAccount(command, origin); err != nil {
 		return err
 	}
 	did, err := syntax.ParseDID(command.String("did"))

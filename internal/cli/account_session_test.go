@@ -904,7 +904,7 @@ func TestAccountStatusCommandsPreservePendingStateDirectoryBytes(t *testing.T) {
 	require.NoError(t, second.Close())
 }
 
-func TestAccountRootHelpListsLoginLogoutStatusButTopLevelLoginStaysUnsupported(t *testing.T) {
+func TestAccountRootHelpListsLoginLogoutStatusDefaultButTopLevelLoginStaysUnsupported(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	root := newAccountCommand(
 		&stdout,
@@ -917,6 +917,7 @@ func TestAccountRootHelpListsLoginLogoutStatusButTopLevelLoginStaysUnsupported(t
 	assert.Contains(t, stdout.String(), "login")
 	assert.Contains(t, stdout.String(), "logout")
 	assert.Contains(t, stdout.String(), "status")
+	assert.Contains(t, stdout.String(), "default")
 	stdout.Reset()
 	stderr.Reset()
 	assert.Equal(t, 2, Run([]string{"login"}, &stdout, &stderr))

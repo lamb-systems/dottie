@@ -331,8 +331,10 @@ func pushTestSession(t *testing.T) pushSession {
 	return pushSession{Session: &atproto.Session{DID: pushTestDID, Scopes: atproto.VaultScopes()}}
 }
 
-func pushTestDIDs(dids ...string) sessionDIDSource {
-	return func(context.Context) ([]string, error) { return dids, nil }
+func pushTestDIDs(dids ...string) accountDIDSource {
+	return func(context.Context, string) (accountDIDSelection, error) {
+		return accountDIDSelection{Sessions: dids}, nil
+	}
 }
 
 func newPushTestCommand(
@@ -363,7 +365,7 @@ func newPushTestCommandWithDIDs(
 	session pushSession,
 	factoryCalls *int,
 	sessionErr error,
-	dids sessionDIDSource,
+	dids accountDIDSource,
 ) *urfave.Command {
 	t.Helper()
 	diag := assert.New(t)
@@ -756,7 +758,6 @@ func TestPushRefusesAnUnavailableSessionBeforeTheScopeCheck(t *testing.T) {
 
 func TestPushRequiresTheDIDSelector(t *testing.T) {
 	for _, args := range [][]string{
-		{"push", "--handle", "example.test"},
 		{"push", "--did", "did:plc:abcdefghijklmnopqrstuvwx", "--confirm", "not-hex"},
 		{"push", "--did", "did:plc:abcdefghijklmnopqrstuvwx", "extra"},
 	} {
@@ -1421,7 +1422,7 @@ func TestPushRefusesWithoutAnyAuthorisedSession(t *testing.T) {
 	assert.Empty(t, stdout.String())
 	assert.Equal(
 		t,
-		"dottie: push refused: no account is authorised locally; run dottie account login --handle HANDLE or pass --did DID\n",
+		"dottie: push refused: no account is authorised locally; run dottie account login --handle HANDLE, or pass --did DID or --handle HANDLE\n",
 		stderr.String(),
 	)
 }
@@ -1452,7 +1453,7 @@ func TestPushRefusesTwoAuthorisedSessionsWithoutDID(t *testing.T) {
 	assert.Empty(t, stdout.String())
 	assert.Equal(
 		t,
-		"dottie: push refused: 2 accounts are authorised locally; --did is required to choose the account this command acts on\n",
+		"dottie: push refused: 2 accounts are authorised locally; --did or --handle is required to choose the account this command acts on\n",
 		stderr.String(),
 	)
 	assert.Zero(t, factoryCalls, "the ambiguous refusal constructed the transport and reader")
@@ -1514,9 +1515,13 @@ func TestPushRefusesAnExplicitDIDWithNoStoredSession(t *testing.T) {
 	assert.Zero(t, factoryCalls, "a missing session constructed the transport and reader")
 }
 
-func TestPushStillRejectsTheHandleSelector(t *testing.T) {
+func TestPushUsesTheHandleSelectorOverAConfiguredDefault(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := 0
+	dids := func(_ context.Context, handle string) (accountDIDSelection, error) {
+		assert.Equal(t, "example.test", handle)
+		return accountDIDSelection{DID: pushTestDID}, nil
+	}
 	command := newPushTestCommandWithDIDs(
 		t,
 		&stdout,
@@ -1525,16 +1530,13 @@ func TestPushStillRejectsTheHandleSelector(t *testing.T) {
 		pushTestSession(t),
 		nil,
 		nil,
-		pushTestDIDs(pushTestDID),
+		dids,
 	)
 	code = runPushForTest(command, &code, "push", "--handle", "example.test")
-	require.Equal(t, 2, code)
-	assert.Empty(t, stdout.String())
-	assert.Equal(
-		t,
-		"dottie: usage: push requires --did; a handle cannot be resolved before the publication scope check\n",
-		stderr.String(),
-	)
+	require.Equal(t, 3, code, stderr.String())
+	assert.Contains(t, stdout.String(), "push: review required")
+	assert.NotContains(t, stdout.String(), "resolved from")
+	assert.Contains(t, stderr.String(), "review the publication above")
 }
 
 func TestPushKeepsAnAmbiguousFileSetSubmissionBlockingAfterTheCliReturns(t *testing.T) {
@@ -1664,7 +1666,9 @@ func TestPushNonInteractiveRefusesBothFlagsBeforeAccountResolution(t *testing.T)
 		calls++
 		return publicationPushSources{}, errors.New("sources must not be reached")
 	}
-	dids := func(context.Context) ([]string, error) { return nil, errors.New("no account is authorized") }
+	dids := func(context.Context, string) (accountDIDSelection, error) {
+		return accountDIDSelection{}, errors.New("no account is authorized")
+	}
 	command := newPushCommand(&stdout, &stderr, &code, sessions, sources, dids)
 	code = runPushForTest(
 		command, &code, "push", "--confirm", strings.Repeat("ab", 32), "--non-interactive",

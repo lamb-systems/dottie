@@ -46,7 +46,7 @@ func runPush(args []string, stdout, stderr io.Writer, openKeyring accountKeyring
 	code := 0
 	command := newPushCommand(stdout, stderr, &code,
 		productionPushSessionFactory(openKeyring, env), productionPushSourcesFactory(openKeyring, env),
-		productionSessionDIDSource(openKeyring, env))
+		productionAccountDIDSource(openKeyring, env))
 	arguments := append([]string{"dottie"}, args...)
 	ctx := context.Background()
 	if err := command.Run(ctx, arguments); err != nil && code == 0 {
@@ -60,7 +60,7 @@ func newPushCommand(
 	exitCode *int,
 	sessions pushSessionFactory,
 	sources pushSourcesFactory,
-	dids sessionDIDSource,
+	dids accountDIDSource,
 ) *urfave.Command {
 	configure := func(command *urfave.Command) *urfave.Command {
 		command.Suggest = false
@@ -118,7 +118,7 @@ func runPushCommand(
 	command *urfave.Command,
 	sessions pushSessionFactory,
 	sources pushSourcesFactory,
-	dids sessionDIDSource,
+	dids accountDIDSource,
 ) error {
 	if command.NArg() != 0 {
 		return usageExit("push takes no positional arguments")
@@ -127,18 +127,15 @@ func runPushCommand(
 	if nonInteractive && command.IsSet("confirm") {
 		return usageExit("push accepts --confirm or --non-interactive, not both")
 	}
-	if command.IsSet("handle") {
-		return usageExit("push requires --did; a handle cannot be resolved before the publication scope check")
-	}
 	if command.IsSet("vault") && command.String("vault") == "" ||
 		command.IsSet("device-id") && command.String("device-id") == "" {
 		return usageExit("vault or device selector value is missing")
 	}
-	resolved, err := resolveAccountDID(ctx, command, dids)
+	origin, err := resolveAccountDID(ctx, command, dids)
 	if err != nil {
 		return accountDIDRefusal("push", err)
 	}
-	if err := writeResolvedAccount(command, resolved); err != nil {
+	if err := writeResolvedAccount(command, origin); err != nil {
 		return err
 	}
 	var confirmation [32]byte

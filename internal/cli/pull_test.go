@@ -540,7 +540,7 @@ func newPullTestCommandWithDIDs(
 	sessionErr error,
 	reader *pullTestReader,
 	factoryCalls *int,
-	dids sessionDIDSource,
+	dids accountDIDSource,
 ) *urfave.Command {
 	t.Helper()
 	return newPullTestCommandWithVaults(
@@ -569,7 +569,7 @@ func newPullTestCommandWithVaults(
 	sessionErr error,
 	reader *pullTestReader,
 	factoryCalls *int,
-	dids sessionDIDSource,
+	dids accountDIDSource,
 	vaults pullVaultFactory,
 ) *urfave.Command {
 	t.Helper()
@@ -1244,7 +1244,6 @@ func TestPullRequiresTheAccountAndVaultSelectors(t *testing.T) {
 		args []string
 		want string
 	}{
-		{name: "handle instead of did", args: []string{"--did", pullTestDID, "--handle", "example.test", "--vault", pullTestVaultHex()}, want: "a handle cannot be resolved before the publication scope check"},
 		{name: "invalid did", args: []string{"--did", "not-a-did", "--vault", pullTestVaultHex()}, want: "--did must be a valid account DID"},
 		{name: "malformed vault", args: []string{"--did", pullTestDID, "--vault", "abcd"}, want: "--vault must be a 32-byte hexadecimal identifier"},
 		{name: "malformed confirmation", args: []string{"--did", pullTestDID, "--vault", pullTestVaultHex(), "--confirm", "abcd"}, want: "--confirm must be the 32-byte hexadecimal confirmation printed by dottie pull"},
@@ -2184,7 +2183,7 @@ func TestPullRefusesWithoutAnyAuthorisedSession(t *testing.T) {
 	assert.Empty(t, stdout.String())
 	assert.Equal(
 		t,
-		"dottie: pull refused: no account is authorised locally; run dottie account login --handle HANDLE or pass --did DID\n",
+		"dottie: pull refused: no account is authorised locally; run dottie account login --handle HANDLE, or pass --did DID or --handle HANDLE\n",
 		stderr.String(),
 	)
 	assert.Zero(t, factoryCalls, "the refusal constructed the provider reader")
@@ -2214,7 +2213,7 @@ func TestPullRefusesTwoAuthorisedSessionsWithoutDID(t *testing.T) {
 	assert.Empty(t, stdout.String())
 	assert.Equal(
 		t,
-		"dottie: pull refused: 2 accounts are authorised locally; --did is required to choose the account this command acts on\n",
+		"dottie: pull refused: 2 accounts are authorised locally; --did or --handle is required to choose the account this command acts on\n",
 		stderr.String(),
 	)
 	assert.Zero(t, factoryCalls, "the ambiguous refusal constructed the provider reader")

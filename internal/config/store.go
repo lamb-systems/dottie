@@ -366,16 +366,18 @@ func (guard *Guard) Release() {
 }
 
 func upgradeConfig(c Config) Config {
-	if c.Version != 1 {
-		return c
-	}
-	c = normalizeConfig(c)
-	for index := range c.Targets {
-		if c.Targets[index].Source == "gnome" && c.Targets[index].GNOMEPolicy == nil {
-			c.Targets[index].GNOMEPolicy = &GNOMEPolicy{Approval: GNOMEApprovalPending}
+	if c.Version == 1 {
+		c = normalizeConfig(c)
+		for index := range c.Targets {
+			if c.Targets[index].Source == "gnome" && c.Targets[index].GNOMEPolicy == nil {
+				c.Targets[index].GNOMEPolicy = &GNOMEPolicy{Approval: GNOMEApprovalPending}
+			}
 		}
+		c.Version = 2
 	}
-	c.Version = Version
+	if c.Version == 2 {
+		c.Version = Version
+	}
 	return c
 }
 

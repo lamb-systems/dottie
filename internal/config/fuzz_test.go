@@ -19,6 +19,8 @@ func FuzzLoad(f *testing.F) {
 		[]byte("config_version = 1\n[defaults]\nmode = 'review'\n[[targets]]\nid = 'gnome'\nsource = 'gnome'\n"),
 		[]byte("config_version = 1\nfuture_key = true\n"),
 		[]byte("config_version = 2\n"),
+		[]byte("config_version = 3\ndefault_did = 'did:plc:abcdefghijklmnopqrstuvwx'\n"),
+		[]byte("config_version = 3\ndefault_did = 'not-a-did'\n"),
 		[]byte("config_version = 'one'\n"),
 		[]byte("config_version = 1\n[[targets]]\nid = 'files'\nsource = 'files'\n[targets.root]\nbase = 'home'\npath = '../outside'\nkind = 'directory'\n"),
 		[]byte("config_version = 1\n[[targets]]\nid = 'files'\nsource = 'files'\n[targets.root]\nbase = 'home'\npath = '.'\nkind = 'directory'\n"),
@@ -79,7 +81,7 @@ func pathsAreWithin(root string, paths platform.Paths) bool {
 func knownInvalidTOML() []string {
 	return []string{
 		"config_version = 1\nfuture_key = true\n",
-		"config_version = 3\n",
+		"config_version = 4\n",
 		"config_version = 'one'\n",
 		"config_version = 1\n[defaults]\nmode = 'prompt'\n",
 		"config_version = 1\n[[targets]]\nid = 'files'\nsource = 'files'\n[targets.root]\nbase = 'home'\npath = '../outside'\nkind = 'directory'\n",
