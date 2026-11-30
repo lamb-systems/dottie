@@ -349,6 +349,13 @@ func accountTarget(
 ) (string, string, error) {
 	did := command.String("did")
 	handle := command.String("handle")
+	if !command.IsSet("did") && !command.IsSet("handle") {
+		configured, err := loadDefaultAccountDID(options.env)
+		if err != nil {
+			return "", "", err
+		}
+		did = configured
+	}
 	if (did == "") == (handle == "") {
 		return "", "", usageExit("provide exactly one of --did or --handle")
 	}

@@ -7,12 +7,14 @@ import (
 	"math"
 	"path/filepath"
 
+	"github.com/bluesky-social/indigo/atproto/syntax"
+
 	"github.com/lamb-systems/dottie/internal/ignore"
 	"github.com/lamb-systems/dottie/internal/model"
 	"github.com/lamb-systems/dottie/internal/platform"
 )
 
-const Version uint32 = 2
+const Version uint32 = 3
 const FileName = "config.toml"
 
 type Mode string
@@ -29,6 +31,7 @@ type Defaults struct {
 
 type Config struct {
 	Version           uint32   `toml:"config_version"`
+	DefaultDID        string   `toml:"default_did,omitempty"`
 	SelectionRevision uint64   `toml:"selection_revision,omitempty"`
 	ApprovalRevision  uint64   `toml:"approval_revision,omitempty"`
 	Defaults          Defaults `toml:"defaults,omitempty"`
@@ -69,8 +72,13 @@ func Default() Config {
 }
 
 func (c Config) Validate() error {
-	if c.Version != 1 && c.Version != Version {
+	if c.Version < 1 || c.Version > Version {
 		return fmt.Errorf("unsupported or missing config version %d", c.Version)
+	}
+	if c.DefaultDID != "" {
+		if _, err := syntax.ParseDID(c.DefaultDID); err != nil {
+			return errors.New("invalid default account DID")
+		}
 	}
 	if !validModeOrEmpty(c.Defaults.Mode) {
 		return errors.New("invalid default mode")

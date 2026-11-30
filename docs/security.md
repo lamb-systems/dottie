@@ -117,9 +117,9 @@ storage.
 
 Dottie has no log facility. Routine status, read, push, pull, sync and position output omits file
 contents, setting values, private keys, session material, relative entry locators and absolute
-home/config/cache/data/temp roots. The account DID appears only in the resolved-session line that a
-run without `--did` prints. Provider error text is reduced to a closed refusal-code allowlist and a
-fixed unknown label before it can reach output.
+home/config/cache/data/temp roots. The account DID appears only in the resolved-account line that a
+run without `--did` or `--handle` prints. Provider error text is reduced to a closed refusal-code
+allowlist and a fixed unknown label before it can reach output.
 
 A client cannot observe hosted provider logs or server-side storage. An owner-authorized read-only
 observation on a disposable identity found that `com.atproto.sync.listBlobs` required an
@@ -201,8 +201,9 @@ documentation, are not part of the current path.
 
 ## Bootstrap custody and local identity
 
-`account bootstrap --vault-name NAME --device-id ID (--did DID | --handle HANDLE)` requires a
-signed-in account. Before minting device keys or local state, it authenticates a repository revision
+`account bootstrap --vault-name NAME --device-id ID [--did DID | --handle HANDLE]` requires a
+signed-in account; an omitted selector falls back to the configured default account DID. Before
+minting device keys or local state, it authenticates a repository revision
 and refuses, with exit 3, an account whose repository already holds a Dottie publication: a record in
 the v2 `vaultSnapshotV2`/`vaultHeadV2` collections or in any retired v1 `vault*` collection. Records
 from other applications do not block bootstrap. Bootstrap writes no repository record: it derives the

@@ -49,6 +49,7 @@ CGO is optional. Without `gsettings` you get the files provider and nothing more
 
 ```
 dottie account login --handle you.example.com
+dottie account default --handle you.example.com   # or --did DID; selects it when no selector is given
 dottie targets add --id niri ~/.config/niri
 dottie targets add --preset neovim       # root and excludes come from the catalog
 dottie targets add --id desktop --preset gnome
@@ -88,10 +89,13 @@ write settings, adoption is refused before a token is printed. If your local fil
 published ones and there is no history to compare, pull refuses and names the files. It will not
 overwrite something you edited, and it will not merge.
 
-`push` and `pull` take `--did` only when more than one account is authorized. `--vault` is there for
-installs that know several vaults. Exit codes: `0` for a committed publication or a no-op, `2` for a
-usage error, `3` for a refusal, `4` for a partial or indeterminate outcome. A queued or
-indeterminate publication is never reported as success.
+`push`, `pull`, `sync` and `position status` use `--did` or `--handle` when given, then the DID
+stored by `dottie account default` (`--did DID` or `--handle HANDLE`), then the only authorized
+session. With several authorized accounts and no configured default, an account selector is
+required. `dottie account default` shows the stored value and `dottie account default --clear`
+removes it. `--vault` is there for installs that know several vaults. Exit codes: `0` for a
+committed publication or a no-op, `2` for a usage error, `3` for a refusal, `4` for a partial or
+indeterminate outcome. A queued or indeterminate publication is never reported as success.
 
 ## How it works
 

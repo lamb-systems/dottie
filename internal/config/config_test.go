@@ -75,7 +75,7 @@ func TestLoadUpgradesVersionOneWithoutInventingGNOMEApproval(t *testing.T) {
 
 	loaded, err := Load(paths)
 	require.NoError(t, err)
-	assert.Equal(t, uint32(2), loaded.Version)
+	assert.Equal(t, Version, loaded.Version)
 	require.Len(t, loaded.Targets, 1)
 	assert.Equal(t, model.SourceGNOME, loaded.Targets[0].Source)
 	assert.Equal(t, &GNOMEPolicy{Approval: GNOMEApprovalPending}, loaded.Targets[0].GNOMEPolicy)
@@ -91,9 +91,40 @@ func TestLoadUpgradesVersionOneWithoutInventingGNOMEApproval(t *testing.T) {
 	)
 	loaded, err = Load(filesOnly)
 	require.NoError(t, err)
-	assert.Equal(t, uint32(2), loaded.Version)
+	assert.Equal(t, Version, loaded.Version)
 	require.Len(t, loaded.Targets, 1)
 	assert.Nil(t, loaded.Targets[0].GNOMEPolicy)
+}
+
+func TestLoadUpgradesVersionTwoAndReadsDefaultDID(t *testing.T) {
+	paths := testPaths(t)
+	writeRawConfig(t, paths, "config_version = 2\n")
+
+	loaded, err := Load(paths)
+	require.NoError(t, err)
+	assert.Equal(t, Version, loaded.Version)
+	assert.Empty(t, loaded.DefaultDID)
+
+	withDefault := testPaths(t)
+	writeRawConfig(
+		t,
+		withDefault,
+		"config_version = 3\ndefault_did = 'did:plc:abcdefghijklmnopqrstuvwx'\n",
+	)
+	loaded, err = Load(withDefault)
+	require.NoError(t, err)
+	assert.Equal(t, Version, loaded.Version)
+	assert.Equal(t, "did:plc:abcdefghijklmnopqrstuvwx", loaded.DefaultDID)
+}
+
+func TestDefaultAccountDIDRoundTripsThroughUpdateAndLoad(t *testing.T) {
+	paths := testPaths(t)
+	current := Default()
+	current.DefaultDID = "did:plc:abcdefghijklmnopqrstuvwx"
+	seedConfig(t, paths, current)
+	loaded, err := Load(paths)
+	require.NoError(t, err)
+	assert.Equal(t, current.DefaultDID, loaded.DefaultDID)
 }
 
 func seedConfig(t *testing.T, paths platform.Paths, value Config) {
@@ -231,7 +262,12 @@ func TestLoadClosedSchemaAndValidation(t *testing.T) {
 			want: "targets.root.hook",
 		},
 		{name: "missing version", text: "[defaults]\nmode = 'review'\n", want: "version"},
-		{name: "unsupported version", text: "config_version = 3\n", want: "version"},
+		{name: "unsupported version", text: "config_version = 4\n", want: "version"},
+		{
+			name: "invalid default DID",
+			text: "config_version = 3\ndefault_did = 'not-a-did'\n",
+			want: "default account DID",
+		},
 		{name: "wrong type", text: "config_version = 'one'\n", want: "decode"},
 		{
 			name: "duplicate id",

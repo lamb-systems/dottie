@@ -120,7 +120,7 @@ func runPull(args []string, stdout, stderr io.Writer, openKeyring accountKeyring
 	command := newPullCommand(stdout, stderr, &code,
 		productionPushSessionFactory(openKeyring, env), productionPullRemoteFactory(openKeyring, env),
 		productionPullVaultFactory(openKeyring, env), productionPullApplySourcesFactory(env, manualGNOMESettings()),
-		productionSessionDIDSource(openKeyring, env), env)
+		productionAccountDIDSource(openKeyring, env), env)
 	arguments := append([]string{"dottie"}, args...)
 	ctx := context.Background()
 	if err := command.Run(ctx, arguments); err != nil && code == 0 {
@@ -136,7 +136,7 @@ func newPullCommand(
 	remotes pullRemoteFactory,
 	vaults pullVaultFactory,
 	applySources pullApplySourcesFactory,
-	dids sessionDIDSource,
+	dids accountDIDSource,
 	env func(string) string,
 ) *urfave.Command {
 	configure := func(command *urfave.Command) *urfave.Command {
@@ -192,20 +192,17 @@ func runPullCommand(
 	remotes pullRemoteFactory,
 	vaults pullVaultFactory,
 	applySources pullApplySourcesFactory,
-	dids sessionDIDSource,
+	dids accountDIDSource,
 	env func(string) string,
 ) error {
 	if command.NArg() != 0 {
 		return usageExit("pull takes no positional arguments")
 	}
-	if command.IsSet("handle") {
-		return usageExit("pull requires --did; a handle cannot be resolved before the publication scope check")
-	}
-	resolved, err := resolveAccountDID(ctx, command, dids)
+	origin, err := resolveAccountDID(ctx, command, dids)
 	if err != nil {
 		return accountDIDRefusal("pull", err)
 	}
-	if err := writeResolvedAccount(command, resolved); err != nil {
+	if err := writeResolvedAccount(command, origin); err != nil {
 		return err
 	}
 	var confirmation [32]byte

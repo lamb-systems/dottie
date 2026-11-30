@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/lamb-systems/dottie/internal/config"
 	"github.com/lamb-systems/dottie/internal/model"
 	"github.com/lamb-systems/dottie/internal/platform"
 	"github.com/lamb-systems/dottie/internal/publication"
@@ -36,6 +37,7 @@ func positionTestBinding() publicationstate.Binding {
 func positionTestDirectory(t *testing.T) string {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	paths, err := platform.Resolve(os.Getenv)
 	require.NoError(t, err)
@@ -230,6 +232,7 @@ func TestPositionStatusReportsAcceptedFloorWithoutLeakingIdentifiers(t *testing.
 
 func TestPositionStatusRefusesFreshInstallAsAbsent(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	paths, err := platform.Resolve(os.Getenv)
 	require.NoError(t, err)
@@ -252,6 +255,7 @@ func TestPositionStatusRefusesFreshInstallAsAbsent(t *testing.T) {
 
 func TestPositionStatusHelpNamesTheNestedCommand(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	var stdout, stderr strings.Builder
 	code := runPosition([]string{"status", "--help"}, &stdout, &stderr, os.Getenv, unusedPositionKeyring(t))
@@ -267,10 +271,6 @@ func TestPositionStatusRefusesUsageFaults(t *testing.T) {
 		name string
 		args []string
 	}{
-		{
-			name: "handle instead of did",
-			args: []string{"position", "status", "--handle", "example.test", "--vault", vaultHex},
-		},
 		{name: "unknown flag", args: []string{"position", "status", "--device-id", "laptop", "--vault", vaultHex}},
 		{name: "malformed did", args: []string{"position", "status", "--did", "not-a-did", "--vault", vaultHex}},
 		{name: "malformed vault", args: []string{"position", "status", "--did", binding.AccountDID, "--vault", "abc"}},
@@ -377,6 +377,7 @@ func TestPositionStatusUsesExplicitVaultOverride(t *testing.T) {
 
 func TestPositionStatusRefusesAbsentBindingWithoutVault(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	paths, err := platform.Resolve(os.Getenv)
 	require.NoError(t, err)
@@ -437,7 +438,7 @@ func runPositionForTest(t *testing.T, openKeyring accountKeyringFactory, args ..
 		&stderr,
 		&exitCode,
 		os.Getenv,
-		productionSessionDIDSource(openKeyring, os.Getenv),
+		productionAccountDIDSource(openKeyring, os.Getenv),
 	)
 	ctx := context.Background()
 	if err := command.Run(ctx, append([]string{"dottie"}, args...)); err != nil && exitCode == 0 {
@@ -461,8 +462,54 @@ func TestPositionStatusResolvesTheOnlyAuthorisedSessionWhenDIDIsOmitted(t *testi
 	)
 }
 
+func TestPositionStatusUsesConfiguredDefaultDIDWithMultipleSessions(t *testing.T) {
+	directory := positionTestDirectory(t)
+	binding := positionTestBinding()
+	store, _ := newPositionFloorStore(t, directory, binding)
+	require.NoError(t, store.Close())
+	paths, err := platform.Resolve(os.Getenv)
+	require.NoError(t, err)
+	current := config.Default()
+	current.DefaultDID = binding.AccountDID
+	require.NoError(t, writeCLIConfig(paths, current))
+	other := "did:plc:zyxwvutsrqponmlkjihgfedc"
+	code, stdout, stderr := runPositionForTest(t, positionSessionKeyring(t, other, binding.AccountDID), "status")
+	require.Equal(t, 0, code, stderr)
+	assert.Empty(t, stderr)
+	assert.Equal(
+		t,
+		"account: "+binding.AccountDID+" (resolved from the configured default; --did was omitted)\nposition: revision=1 generation=1 provenance=first sequence=0\n",
+		stdout,
+	)
+}
+
+func TestPositionStatusResolvesTheHandleSelector(t *testing.T) {
+	directory := positionTestDirectory(t)
+	binding := positionTestBinding()
+	store, _ := newPositionFloorStore(t, directory, binding)
+	require.NoError(t, store.Close())
+	var stdout, stderr bytes.Buffer
+	exitCode := 0
+	command := newPositionCommand(
+		&stdout,
+		&stderr,
+		&exitCode,
+		os.Getenv,
+		func(_ context.Context, handle string) (accountDIDSelection, error) {
+			assert.Equal(t, "example.test", handle)
+			return accountDIDSelection{DID: binding.AccountDID}, nil
+		},
+	)
+	err := command.Run(context.Background(), []string{"dottie", "status", "--handle", "example.test"})
+	require.NoError(t, err, stderr.String())
+	assert.Equal(t, 0, exitCode)
+	assert.Empty(t, stderr.String())
+	assert.Equal(t, "position: revision=1 generation=1 provenance=first sequence=0\n", stdout.String())
+}
+
 func TestPositionStatusRefusesWhenNoAccountIsAuthorisedAndDIDIsOmitted(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	paths, err := platform.Resolve(os.Getenv)
 	require.NoError(t, err)
@@ -471,7 +518,7 @@ func TestPositionStatusRefusesWhenNoAccountIsAuthorisedAndDIDIsOmitted(t *testin
 	assert.Empty(t, stdout)
 	assert.Equal(
 		t,
-		"dottie: position status refused: no account is authorised locally; run dottie account login --handle HANDLE or pass --did DID\n",
+		"dottie: position status refused: no account is authorised locally; run dottie account login --handle HANDLE, or pass --did DID or --handle HANDLE\n",
 		stderr,
 	)
 	_, statErr := os.Lstat(paths.PublicationStateDir())
@@ -480,6 +527,7 @@ func TestPositionStatusRefusesWhenNoAccountIsAuthorisedAndDIDIsOmitted(t *testin
 
 func TestPositionStatusRefusesTwoAuthorisedSessionsWithoutDID(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	paths, err := platform.Resolve(os.Getenv)
 	require.NoError(t, err)
@@ -489,7 +537,7 @@ func TestPositionStatusRefusesTwoAuthorisedSessionsWithoutDID(t *testing.T) {
 	assert.Empty(t, stdout)
 	assert.Equal(
 		t,
-		"dottie: position status refused: 2 accounts are authorised locally; --did is required to choose the account this command acts on\n",
+		"dottie: position status refused: 2 accounts are authorised locally; --did or --handle is required to choose the account this command acts on\n",
 		stderr,
 	)
 	_, statErr := os.Lstat(paths.PublicationStateDir())
@@ -515,6 +563,7 @@ func TestPositionStatusInspectsTheExplicitDIDWithoutConsultingSessions(t *testin
 
 func TestPositionStatusRefusesWhenTheStoredSessionsCannotBeListed(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	keyring := newMemoryOAuthKeyring()
 	keyring.loadErr = platform.ErrKeyringLocked

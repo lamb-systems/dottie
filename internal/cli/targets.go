@@ -762,7 +762,7 @@ func sameGNOMEPolicy(existing *config.GNOMEPolicy, wanted config.GNOMEPolicy) bo
 		sameStrings(provided, wanted.Categories)
 }
 
-const targetConfigUpdateAttempts = 3
+const configUpdateAttempts = 3
 
 func updateTargetsConfig(
 	ctx context.Context,
@@ -797,7 +797,7 @@ func updateTargetsConfig(
 		return unchanged, nil
 	}
 	var output string
-	err = retryConfigStale(targetConfigUpdateAttempts, func() error {
+	err = retryConfigStale(configUpdateAttempts, func() error {
 		output = ""
 		_, err := coordinator.UpdateConfig(ctx, func(current config.Config) (config.Config, error) {
 			next, result, updateErr := update(paths, current)

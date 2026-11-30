@@ -403,7 +403,7 @@ func runSync(args []string, stdout, stderr io.Writer, openKeyring accountKeyring
 		productionPullApplySourcesFactory(env, manualGNOMESettings()),
 		productionSyncPushPreviewFactory(env),
 		productionPushSourcesFactory(openKeyring, env),
-		productionSessionDIDSource(openKeyring, env),
+		productionAccountDIDSource(openKeyring, env),
 	)
 	arguments := append([]string{"dottie"}, args...)
 	ctx := context.Background()
@@ -422,7 +422,7 @@ func newSyncCommand(
 	applySources pullApplySourcesFactory,
 	previews syncPushPreviewFactory,
 	pushes pushSourcesFactory,
-	dids sessionDIDSource,
+	dids accountDIDSource,
 ) *urfave.Command {
 	configure := func(command *urfave.Command) *urfave.Command {
 		command.Suggest = false
@@ -440,6 +440,7 @@ func newSyncCommand(
 		Flags: []urfave.Flag{
 			&urfave.StringFlag{Name: "vault", Usage: "local vault fingerprint", OnlyOnce: true},
 			&urfave.StringFlag{Name: "did", Usage: "signed-in account DID", OnlyOnce: true},
+			&urfave.StringFlag{Name: "handle", Usage: "signed-in account handle", OnlyOnce: true},
 			&urfave.StringFlag{Name: "confirm", Usage: "confirmation printed by an earlier sync plan", OnlyOnce: true},
 			&urfave.StringSliceFlag{
 				Name: "drop-target", Usage: "leave an accepted target out of the next publication",
@@ -488,17 +489,17 @@ func runSyncCommand(
 	applySources pullApplySourcesFactory,
 	previews syncPushPreviewFactory,
 	pushes pushSourcesFactory,
-	dids sessionDIDSource,
+	dids accountDIDSource,
 	env func(string) string,
 ) error {
 	if command.NArg() != 0 {
 		return usageExit("sync takes no positional arguments")
 	}
-	resolved, err := resolveAccountDID(ctx, command, dids)
+	origin, err := resolveAccountDID(ctx, command, dids)
 	if err != nil {
 		return accountDIDRefusal("sync", err)
 	}
-	if err := writeResolvedAccount(command, resolved); err != nil {
+	if err := writeResolvedAccount(command, origin); err != nil {
 		return err
 	}
 	var confirmation [32]byte
