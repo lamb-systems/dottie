@@ -656,18 +656,12 @@ func preparePullApply(
 		}
 	}
 	if preparation.Adopted {
-		if err := commitPullAdoption(ctx, sources.Paths, adoption); err != nil {
+		committed, err := commitPullAdoption(ctx, sources.Paths, adoption)
+		if err != nil {
 			return pullApplyPreparation{}, err
 		}
-		reloaded, err := service.FileConfigPort{Paths: sources.Paths}.Snapshot(ctx)
-		if err != nil || !pullAdoptionApplied(reloaded.Config, adoption.Targets) {
-			return pullApplyPreparation{}, urfave.Exit(
-				"pull refused: the configuration does not carry the adopted target; nothing was applied",
-				3,
-			)
-		}
-		configuration = reloaded.Config
-		configurationToken = reloaded.Token
+		configuration = committed.Config
+		configurationToken = committed.Token
 		preparation.Sources.Configuration = configuration
 		request.Configuration = configuration
 		settingsRequest.Configuration = configuration
@@ -686,7 +680,11 @@ func preparePullApply(
 			Payloads: material.Payloads, Entries: material.Entries,
 		})
 		if err != nil {
-			return pullApplyPreparation{}, pullAcceptPositionStagingFailure(input.label(), err)
+			return pullApplyPreparation{}, pullAcceptPositionStagingFailure(
+				input.label(),
+				preparation.Adopted,
+				err,
+			)
 		}
 		preparation.Observation = observation
 		preparation.Staged = staged
@@ -1102,9 +1100,13 @@ func renderPullSkipped(lines []string) string {
 	return output.String()
 }
 
-func commitPullAdoption(ctx context.Context, paths platform.Paths, adoption *pullApplyTargetAdoption) error {
+func commitPullAdoption(
+	ctx context.Context,
+	paths platform.Paths,
+	adoption *pullApplyTargetAdoption,
+) (config.Snapshot, error) {
 	if adoption == nil {
-		return nil
+		return config.Snapshot{}, nil
 	}
 	snapshot, err := service.FileConfigPort{Paths: paths}.Update(
 		ctx,
@@ -1120,15 +1122,18 @@ func commitPullAdoption(ctx context.Context, paths platform.Paths, adoption *pul
 		},
 	)
 	if err != nil {
-		return urfave.Exit(
+		return config.Snapshot{}, urfave.Exit(
 			"pull refused: the adopted target could not be created ("+escapeField(err.Error())+"); nothing was applied",
 			3,
 		)
 	}
 	if !pullAdoptionApplied(snapshot.Config, adoption.Targets) {
-		return urfave.Exit("pull refused: the configuration does not carry the adopted target; nothing was applied", 3)
+		return config.Snapshot{}, urfave.Exit(
+			"pull refused: the configuration does not carry the adopted target; nothing was applied",
+			3,
+		)
 	}
-	return nil
+	return snapshot, nil
 }
 
 func pullAdoptionApplied(configuration config.Config, targets []config.Target) bool {
@@ -1605,7 +1610,11 @@ func pullAcceptStagingFailure(label string, err error) error {
 	return urfave.Exit(label+" refused: the applied material cannot be staged for accept; nothing was changed", 3)
 }
 
-func pullAcceptPositionStagingFailure(label string, err error) error {
+func pullAcceptPositionStagingFailure(label string, adopted bool, err error) error {
+	unchanged := "; nothing was changed"
+	if adopted {
+		unchanged = "; the adopted target was saved and nothing else was applied"
+	}
 	var refusal publicationStageRefusal
 	if errors.As(err, &refusal) {
 		if refusal.Reason() == "revision_moved" {
@@ -1617,12 +1626,12 @@ func pullAcceptPositionStagingFailure(label string, err error) error {
 		return urfave.Exit(
 			label+" refused: the verified position cannot be staged for acceptance ("+escapeField(
 				refusal.Stage()+"/"+refusal.Reason(),
-			)+"); nothing was changed",
+			)+")"+unchanged,
 			3,
 		)
 	}
 	return urfave.Exit(
-		label+" refused: the verified position cannot be staged for acceptance; nothing was changed",
+		label+" refused: the verified position cannot be staged for acceptance"+unchanged,
 		3,
 	)
 }

@@ -335,3 +335,95 @@ func TestPullRefusesASettingsPlanWithoutCommittingTheAdoption(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, inspection.Present, "a refused settings plan advanced the floor")
 }
+
+func TestPullRefusesASettingsAdoptionWithoutABackendBeforeAToken(t *testing.T) {
+	fixture := newPullTestFixture(t)
+	fixture.configure(t, config.Review)
+	view, reader := pullTestMixedView(t, fixture, []publication.SnapshotSetting{
+		pullTestPublishedSetting(t, "accent-color", &model.VariantValue{Type: "s", Text: "'blue'"}),
+	})
+	reader.mu.Lock()
+	reader.view = view
+	reader.mu.Unlock()
+
+	var stdout, stderr bytes.Buffer
+	code := 0
+	command := newPullTestCommand(
+		t, fixture, &stdout, &stderr, &code, pullTestSession(), nil, reader, nil,
+	)
+	code = runPullForTest(
+		command, &code,
+		"--did", pullTestDID, "--vault", pullTestVaultHex(), "--settings", "desktop=appearance",
+	)
+	require.Equal(t, 3, code, stdout.String())
+	assert.Equal(
+		t,
+		"dottie: pull refused: target desktop is a settings target and this build cannot apply settings; nothing was changed\n",
+		stderr.String(),
+	)
+	assert.NotContains(t, stdout.String(), "confirmation:")
+
+	stored, err := config.Load(fixture.paths)
+	require.NoError(t, err)
+	_, found := stored.Target("desktop")
+	assert.False(t, found, "a refused settings adoption saved the target")
+}
+
+func TestPullRefusesAPublishedSettingOnABackupOnlyTarget(t *testing.T) {
+	fixture := newPullTestFixture(t)
+	fixture.configure(t, config.Review)
+	policy, err := config.ApprovedGNOMEPolicy([]string{"appearance"})
+	require.NoError(t, err)
+	snapshot, err := service.FileConfigPort{Paths: fixture.paths}.Snapshot(t.Context())
+	require.NoError(t, err)
+	_, err = service.FileConfigPort{Paths: fixture.paths}.Update(
+		t.Context(), snapshot.Token,
+		func(current config.Config) (config.Config, error) {
+			current.Targets = append(current.Targets, config.Target{
+				ID: "desktop", Source: model.SourceGNOME, Mode: config.BackupOnly, GNOMEPolicy: &policy,
+			})
+			return current, nil
+		},
+	)
+	require.NoError(t, err)
+
+	view, reader := pullTestMixedView(t, fixture, []publication.SnapshotSetting{
+		pullTestPublishedSetting(t, "accent-color", &model.VariantValue{Type: "s", Text: "'blue'"}),
+	})
+	reader.mu.Lock()
+	reader.view = view
+	reader.mu.Unlock()
+	backend := newPullTestSettingsBackend()
+
+	var stdout, stderr bytes.Buffer
+	code := 0
+	command := newPullTestCommandWithSettings(
+		t, fixture, &stdout, &stderr, &code, reader, pullTestSettingsPort{backend: backend},
+	)
+	code = runPullForTest(command, &code, "--did", pullTestDID, "--vault", pullTestVaultHex())
+	require.Equal(t, 3, code, stdout.String())
+	assert.Contains(t, stderr.String(), "the published settings cannot be applied; nothing was changed")
+	assert.Empty(t, backend.sets, "a backup-only target wrote a setting")
+	assert.NotContains(t, stdout.String(), "confirmation:")
+}
+
+func TestPullReportsASkippedSettingsTarget(t *testing.T) {
+	fixture := newPullTestFixture(t)
+	fixture.configure(t, config.Review)
+	view, reader := pullTestMixedView(t, fixture, []publication.SnapshotSetting{
+		pullTestPublishedSetting(t, "accent-color", &model.VariantValue{Type: "s", Text: "'blue'"}),
+	})
+	reader.mu.Lock()
+	reader.view = view
+	reader.mu.Unlock()
+
+	var stdout, stderr bytes.Buffer
+	code := 0
+	command := newPullTestCommand(
+		t, fixture, &stdout, &stderr, &code, pullTestSession(), nil, reader, nil,
+	)
+	code = runPullForTest(command, &code, "--did", pullTestDID, "--vault", pullTestVaultHex())
+	require.Equal(t, 0, code, stderr.String())
+	assert.Contains(t, stdout.String(), "skip: ")
+	assert.Contains(t, stdout.String(), "settings target desktop is not configured")
+}

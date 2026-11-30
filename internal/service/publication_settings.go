@@ -88,6 +88,9 @@ func PlanPublicationSettings(
 		if !ok {
 			continue
 		}
+		if configured.ModeOrDefault(request.Configuration.Defaults) == config.BackupOnly {
+			return plan, ErrPublicationSettings
+		}
 		if err := ctx.Err(); err != nil {
 			return plan, err
 		}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -87,7 +88,7 @@ func newTargetsCommand(stdout, stderr io.Writer, env func(string) string, exitCo
 				presetSet:  command.IsSet("preset"),
 				categories: command.StringSlice("category"),
 			}
-			if err := validateAddOptions(options); err != nil {
+			if err := validateAddOptions(command, options, command.Args().Slice()); err != nil {
 				return err
 			}
 			selection, err := resolveAddSelection(options, command.Args().Slice())
@@ -153,10 +154,20 @@ func newTargetsCommand(stdout, stderr io.Writer, env func(string) string, exitCo
 		Flags:                     []urfave.Flag{idFlag, presetFlag, categoryFlag},
 		DisableSliceFlagSeparator: true,
 		Action: func(ctx context.Context, command *urfave.Command) error {
+			id := command.String("id")
+			values := []flagValue{
+				{name: "id", value: id},
+				{name: "preset", value: command.String("preset")},
+			}
+			for _, category := range command.StringSlice("category") {
+				values = append(values, flagValue{name: "category", value: category})
+			}
+			if err := rejectFlagValues(command, values); err != nil {
+				return err
+			}
 			if command.NArg() != 0 {
 				return usageExit("targets approve takes no positional arguments")
 			}
-			id := command.String("id")
 			if !command.IsSet("id") || id == "" {
 				return usageExit("targets approve requires --id")
 			}
@@ -276,6 +287,9 @@ func filesPresetRoot(p *preset.Preset) (preset.Root, error) {
 	if p == nil {
 		return preset.Root{}, urfave.Exit("files preset is required", 1)
 	}
+	if len(p.Roots) == 0 {
+		return preset.Root{}, urfave.Exit("preset "+escapeField(p.ID)+" declares no roots", 1)
+	}
 	if len(p.Roots) != 1 {
 		return preset.Root{}, urfave.Exit(
 			fmt.Sprintf(
@@ -357,7 +371,7 @@ func addFilesTarget(
 			continue
 		}
 		if (requestedID != "" && requestedID != existing.ID) || (options.modeSet && options.mode != existing.Mode) ||
-			(requestedExcludes && !sameStrings(root.Exclude, existingExcludes(existing.Root))) {
+			(requestedExcludes && !sameStringSet(root.Exclude, existingExcludes(existing.Root))) {
 			return current, "", urfave.Exit(
 				fmt.Sprintf(
 					"selection already belongs to %s; use 'targets mode' or 'targets remove' to change it",
@@ -397,6 +411,13 @@ func addSettingsTarget(
 			return current, "", urfave.Exit(
 				"target "+escapeField(options.id)+" is already a "+escapeField(string(existing.Source))+
 					" target; remove it first",
+				1,
+			)
+		}
+		if options.modeSet && options.mode != existing.ModeOrDefault(current.Defaults) {
+			return current, "", urfave.Exit(
+				"target "+escapeField(options.id)+" is already configured with mode "+
+					escapeField(string(existing.ModeOrDefault(current.Defaults)))+"; use 'targets mode' to change it",
 				1,
 			)
 		}
@@ -469,7 +490,16 @@ type addSelection struct {
 	categories []string
 }
 
-func validateAddOptions(options addOptions) error {
+func validateAddOptions(command *urfave.Command, options addOptions, arguments []string) error {
+	if err := rejectFlagValues(command, options.flagValues()); err != nil {
+		return err
+	}
+	if options.presetSet && len(options.categories) != 0 {
+		return usageExit("targets add takes --preset or --category, not both")
+	}
+	if options.presetSet && len(arguments) != 0 {
+		return usageExit("targets add takes a selection path or --preset, not both")
+	}
 	if options.idSet && options.id == "" {
 		return usageExit("missing value for --id")
 	}
@@ -495,6 +525,50 @@ func validateAddOptions(options addOptions) error {
 		return usageExit("missing value for --category")
 	}
 	return nil
+}
+
+func rejectFlagValues(command *urfave.Command, values []flagValue) error {
+	for _, candidate := range values {
+		if swallowsFlag(command, candidate.value) {
+			return usageExit("--" + candidate.name + " must not take another flag as its value; write --" +
+				candidate.name + "=VALUE")
+		}
+	}
+	return nil
+}
+
+func swallowsFlag(command *urfave.Command, value string) bool {
+	name, found := strings.CutPrefix(value, "--")
+	if !found || name == "" {
+		return false
+	}
+	for _, flag := range command.Flags {
+		if slices.Contains(flag.Names(), name) {
+			return true
+		}
+	}
+	return false
+}
+
+type flagValue struct {
+	name  string
+	value string
+}
+
+func (options addOptions) flagValues() []flagValue {
+	values := []flagValue{
+		{name: "id", value: options.id},
+		{name: "mode", value: string(options.mode)},
+		{name: "source", value: options.source},
+		{name: "preset", value: options.preset},
+	}
+	for _, category := range options.categories {
+		values = append(values, flagValue{name: "category", value: category})
+	}
+	for _, exclude := range options.excludes {
+		values = append(values, flagValue{name: "exclude", value: exclude})
+	}
+	return values
 }
 
 func resolveAddSelection(options addOptions, arguments []string) (addSelection, error) {
@@ -710,22 +784,61 @@ func updateTargetsConfig(
 	if err != nil {
 		return "", urfave.Exit(err.Error(), 1)
 	}
-	var output string
-	for range targetConfigUpdateAttempts {
-		output = ""
-		_, err = coordinator.UpdateConfig(ctx, func(current config.Config) (config.Config, error) {
-			updated, result, updateErr := update(paths, current)
-			output = result
-			return updated, updateErr
-		})
-		if !errors.Is(err, config.ErrConfigStale) {
-			break
-		}
+	snapshot, err := config.OpenSnapshot(paths)
+	if err != nil {
+		return "", urfave.Exit(err.Error(), 1)
 	}
+	previous := cloneTargetConfig(snapshot.Config)
+	updated, unchanged, err := update(paths, snapshot.Config)
+	if err != nil {
+		return "", err
+	}
+	if reflect.DeepEqual(updated, previous) {
+		return unchanged, nil
+	}
+	var output string
+	err = retryConfigStale(targetConfigUpdateAttempts, func() error {
+		output = ""
+		_, err := coordinator.UpdateConfig(ctx, func(current config.Config) (config.Config, error) {
+			next, result, updateErr := update(paths, current)
+			output = result
+			return next, updateErr
+		})
+		return err
+	})
 	if err != nil {
 		return "", err
 	}
 	return output, nil
+}
+
+func cloneTargetConfig(current config.Config) config.Config {
+	cloned := current
+	cloned.Targets = make([]config.Target, len(current.Targets))
+	for index, target := range current.Targets {
+		if target.Root != nil {
+			root := *target.Root
+			root.Exclude = append([]string(nil), target.Root.Exclude...)
+			target.Root = &root
+		}
+		if target.GNOMEPolicy != nil {
+			policy := *target.GNOMEPolicy
+			policy.Categories = append([]string(nil), target.GNOMEPolicy.Categories...)
+			target.GNOMEPolicy = &policy
+		}
+		cloned.Targets[index] = target
+	}
+	return cloned
+}
+
+func retryConfigStale(attempts int, run func() error) error {
+	var err error
+	for range attempts {
+		if err = run(); !errors.Is(err, config.ErrConfigStale) {
+			return err
+		}
+	}
+	return err
 }
 
 func escapeErrorMessage(value string) string {
@@ -778,6 +891,14 @@ func sameStrings(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+func sameStringSet(a, b []string) bool {
+	left := append([]string(nil), a...)
+	right := append([]string(nil), b...)
+	sort.Strings(left)
+	sort.Strings(right)
+	return sameStrings(left, right)
 }
 
 func sameRoot(a, b *config.Root) bool {

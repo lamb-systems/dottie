@@ -869,7 +869,12 @@ func TestPullApplyAdoptionCarriesPackedFilesAndSettingsTargets(t *testing.T) {
 
 	binding := pullTestFileSetBinding()
 	token := pullAdoptionConfirmationToken(binding, 0, false, []byte{0x01}, 0, adoption)
-	assert.Equal(t, token, pullAdoptionConfirmationToken(binding, 0, false, []byte{0x01}, 0, adoption))
+	assert.NotEqual(
+		t,
+		token,
+		pullAdoptionConfirmationToken(binding, 1, false, []byte{0x01}, 0, adoption),
+		"the token does not bind the accepted floor revision",
+	)
 	widened := pullApplyPlanRequest{
 		Settings: []pullSettingsSelection{{TargetID: "desktop", Categories: []string{"appearance", "clock", "fonts"}}},
 	}
@@ -882,7 +887,8 @@ func TestPullApplyAdoptionCarriesPackedFilesAndSettingsTargets(t *testing.T) {
 		"the token does not bind the approved category set",
 	)
 
-	require.NoError(t, commitPullAdoption(context.Background(), paths, adoption))
+	_, err = commitPullAdoption(context.Background(), paths, adoption)
+	require.NoError(t, err)
 	stored, err := config.Load(paths)
 	require.NoError(t, err)
 	require.Len(t, stored.Targets, 2)
