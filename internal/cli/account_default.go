@@ -21,7 +21,11 @@ func newAccountDefaultCommand(
 		Usage: "set, show or clear the account DID used when neither --did nor --handle is given",
 		Flags: []urfave.Flag{
 			&urfave.StringFlag{Name: "did", Usage: "account DID to select by default", OnlyOnce: true},
-			&urfave.StringFlag{Name: "handle", Usage: "account handle to resolve and select by default", OnlyOnce: true},
+			&urfave.StringFlag{
+				Name:     "handle",
+				Usage:    "account handle to resolve and select by default",
+				OnlyOnce: true,
+			},
 			&urfave.BoolFlag{Name: "clear", Usage: "remove the configured default account DID", OnlyOnce: true},
 		},
 		Action: func(ctx context.Context, command *urfave.Command) error {

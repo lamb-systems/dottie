@@ -263,7 +263,11 @@ func TestLoadClosedSchemaAndValidation(t *testing.T) {
 		},
 		{name: "missing version", text: "[defaults]\nmode = 'review'\n", want: "version"},
 		{name: "unsupported version", text: "config_version = 4\n", want: "version"},
-		{name: "invalid default DID", text: "config_version = 3\ndefault_did = 'not-a-did'\n", want: "default account DID"},
+		{
+			name: "invalid default DID",
+			text: "config_version = 3\ndefault_did = 'not-a-did'\n",
+			want: "default account DID",
+		},
 		{name: "wrong type", text: "config_version = 'one'\n", want: "decode"},
 		{
 			name: "duplicate id",
