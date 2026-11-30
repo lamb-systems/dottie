@@ -900,10 +900,6 @@ func validatePublicationApplyDestination(directory, path string) error {
 	return nil
 }
 
-func publicationApplyParents(fileSystem files.ApplyFileSystem, root, key string) error {
-	return publicationApplyExistingParents(fileSystem, root, key, false)
-}
-
 func publicationApplyDeclaresDirectory(content map[model.EntryKey]model.Entry) bool {
 	for _, entry := range content {
 		if entry.File != nil && entry.File.Kind == model.FileDirectory {
@@ -911,10 +907,6 @@ func publicationApplyDeclaresDirectory(content map[model.EntryKey]model.Entry) b
 		}
 	}
 	return false
-}
-
-func publicationApplyFileSetParents(fileSystem files.ApplyFileSystem, root, key string) error {
-	return publicationApplyExistingParents(fileSystem, root, key, true)
 }
 
 func publicationApplyParentsAbsent(fileSystem files.ApplyFileSystem, root, key string) bool {
@@ -1364,7 +1356,7 @@ func publicationApplyCreateDestination(
 		return publicationstate.JournalAnchor{}, err
 	}
 	parent := ""
-	for _, part := range strings.Split(relative, string(filepath.Separator)) {
+	for part := range strings.SplitSeq(relative, string(filepath.Separator)) {
 		if parent == "" {
 			parent = part
 		} else {

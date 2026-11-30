@@ -1694,8 +1694,11 @@ func TestApplyPublicationProvisionsAMissingSingleFileTarget(t *testing.T) {
 	}
 	request := PublicationApplyRequest{
 		Journal: journal, Vault: [32]byte{0x09}, FloorRevision: 1,
-		Configuration: configuration, BaseSnapshot: model.Snapshot{Version: model.SnapshotVersion}, RemoteSnapshot: remote,
-		Roots: map[string]string{target.ID: selected}, Local: local,
+		Configuration:  configuration,
+		BaseSnapshot:   model.Snapshot{Version: model.SnapshotVersion},
+		RemoteSnapshot: remote,
+		Roots:          map[string]string{target.ID: selected},
+		Local:          local,
 	}
 
 	plan, err := PlanPublicationApply(context.Background(), request)
