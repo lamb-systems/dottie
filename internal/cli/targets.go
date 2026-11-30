@@ -150,7 +150,7 @@ func newTargetsCommand(stdout, stderr io.Writer, env func(string) string, exitCo
 
 	approve := commandOptions(&urfave.Command{
 		Name:                      "approve",
-		Flags:                     []urfave.Flag{idFlag, categoryFlag},
+		Flags:                     []urfave.Flag{idFlag, presetFlag, categoryFlag},
 		DisableSliceFlagSeparator: true,
 		Action: func(ctx context.Context, command *urfave.Command) error {
 			if command.NArg() != 0 {
@@ -160,12 +160,9 @@ func newTargetsCommand(stdout, stderr io.Writer, env func(string) string, exitCo
 			if !command.IsSet("id") || id == "" {
 				return usageExit("targets approve requires --id")
 			}
-			categories := command.StringSlice("category")
-			if len(categories) == 0 {
-				return usageExit("targets approve requires at least one --category")
-			}
-			if slices.Contains(categories, "") {
-				return usageExit("missing value for --category")
+			categories, err := approveCategories(command)
+			if err != nil {
+				return err
 			}
 			output, err := updateTargetsConfig(
 				ctx,
@@ -624,6 +621,35 @@ func listGNOMECategories() (string, error) {
 	return output.String(), nil
 }
 
+func approveCategories(command *urfave.Command) ([]string, error) {
+	presetID := command.String("preset")
+	presetSet := command.IsSet("preset")
+	if presetSet && presetID == "" {
+		return nil, usageExit("missing value for --preset")
+	}
+	categories := command.StringSlice("category")
+	if slices.Contains(categories, "") {
+		return nil, usageExit("missing value for --category")
+	}
+	if presetSet && len(categories) != 0 {
+		return nil, usageExit("targets approve takes --preset or --category, not both")
+	}
+	if !presetSet && len(categories) == 0 {
+		return nil, usageExit("targets approve requires --preset or --category")
+	}
+	if !presetSet {
+		return categories, nil
+	}
+	selected, err := preset.Lookup(presetID)
+	if err != nil {
+		return nil, urfave.Exit(err.Error(), 1)
+	}
+	if selected.Source != model.SourceGNOME {
+		return nil, urfave.Exit("preset "+escapeField(selected.ID)+" is not a GNOME preset", 1)
+	}
+	return selected.Categories, nil
+}
+
 func approveGNOMETarget(id string, categories []string, current config.Config) (config.Config, string, error) {
 	policy, err := config.ApprovedGNOMEPolicy(categories)
 	if err != nil {
@@ -644,10 +670,10 @@ func approveGNOMETarget(id string, categories []string, current config.Config) (
 		current.Targets[index].GNOMEPolicy = &policy
 		return current, "approved " + escapeField(id) + " (" + summary + ")\n", nil
 	}
-	current.Targets = append(current.Targets, config.Target{
-		ID: id, Source: model.SourceGNOME, GNOMEPolicy: &policy,
-	})
-	return current, "added " + escapeField(id) + " (gnome, " + summary + ")\n", nil
+	return current, "", urfave.Exit(
+		"unknown target "+escapeField(id)+"; use 'targets add --source gnome' to create it",
+		1,
+	)
 }
 
 func sameGNOMEPolicy(existing *config.GNOMEPolicy, wanted config.GNOMEPolicy) bool {

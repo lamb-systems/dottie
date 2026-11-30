@@ -50,7 +50,7 @@ CGO is optional. Without `gsettings` you get the files provider and nothing more
 ```
 dottie account login --handle you.example.com
 dottie targets add --id niri ~/.config/niri
-dottie targets add --preset neovim            # the same, with the root and excludes from the catalog
+dottie targets add --preset neovim       # root and excludes come from the catalog
 dottie targets add --id desktop --preset gnome
 dottie account bootstrap --vault-name main --device-id laptop
 dottie push
@@ -60,7 +60,9 @@ dottie push --non-interactive
 ```
 
 `--preset` reads a reviewed entry from the catalog Dottie ships, so the files roots, their excludes
-and the GNOME category set come from data instead of flags.
+and the GNOME category set come from data instead of flags. `targets add` is the only command that
+creates a target; `targets approve` changes the categories of an existing settings target, with
+`--preset` or with `--category`, and refuses an id that is not configured yet.
 
 On the second machine, log in and run `pull`. It finds the vault from what you published, so there
 is no fingerprint to copy across. A packed position names the targets it carries: files targets come
@@ -75,9 +77,9 @@ mode `0755`. A published path whose containing path lies outside both bases is s
 instead of guessed, so `pull` on a machine with an empty home provisions the whole published list.
 A settings target is adopted only when you name it with
 `--settings <id>=CATEGORY[,CATEGORY]` or `<id>=@PRESET`, which resolves against the local category
-catalog into the approved key set and digest shown in the plan; the preset alias is shorthand for the
-same local resolution, and the record still cannot choose categories. Anything else is reported and skipped, and a target
-that already matches a configured one is left alone.
+catalog into the approved key set and digest shown in the plan; the preset alias is shorthand for
+the same local resolution, and the record still cannot choose categories. Anything else is reported
+and skipped, and a target that already matches a configured one is left alone.
 
 Repeat the same `--settings` value on the confirmation run: the token binds the selection it
 resolved. If the resulting configuration would have to apply a settings target and your build cannot

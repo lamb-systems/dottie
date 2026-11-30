@@ -151,7 +151,9 @@ roots are resolved and validated before that confirmation but their contents are
 plan that reads a target is composed only after adoption is confirmed, and its confirmation binds
 the resolved root or the derived settings policy. A preset named in the command is local catalog data:
 it supplies the roots, excludes or category set that go through those same checks, and the record
-still cannot choose categories. Adopted targets use review mode and no excludes,
+still cannot choose categories. A settings target's categories change only through
+`targets approve`, which bumps the approval revision the next plan binds; neither a record nor a
+preset can do it implicitly, and no command widens a policy as a side effect of another one. Adopted targets use review mode and no excludes,
 targets that cannot be resolved are skipped and reported rather than adopted, and the sync path
 refuses adoption because its push half is already composed. An existing target is left alone: the
 published portable root must equal the local one, so a record cannot redirect it, and a root that

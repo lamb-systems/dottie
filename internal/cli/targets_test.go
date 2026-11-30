@@ -262,6 +262,9 @@ func TestTargetsUsageErrors(t *testing.T) {
 		{"add", "--category", "fonts", "/tmp/path"},
 		{"add", "--source", "gnome", "--id", "d", "--preset", "gnome", "--exclude", "x"},
 		{"add", "--source", "gnome", "--id", "d", "--preset", "gnome", "--category", "fonts"},
+		{"approve", "--id", "d"},
+		{"approve", "--id", "d", "--preset="},
+		{"approve", "--id", "d", "--preset", "gnome", "--category", "fonts"},
 		{"remove"},
 		{"remove", "x", "extra"},
 		{"mode", "x"},
@@ -550,20 +553,14 @@ func TestTargetsCategoriesListTheCatalog(t *testing.T) {
 	}
 }
 
-func TestTargetsApproveCreatesAndReapprovesAGNOMETarget(t *testing.T) {
+func TestTargetsApproveReapprovesAGNOMETarget(t *testing.T) {
 	paths, env := cliEnvironment(t)
-	code, out, stderr := invokeTargets(
-		env,
-		"approve",
-		"--id", "desktop",
-		"--category", "appearance",
-		"--category", "clock",
-	)
+	code, out, stderr := invokeTargets(env, "add", "--id", "desktop", "--preset", "gnome")
 	require.Equal(t, 0, code, stderr)
-	assert.True(
+	assert.Contains(
 		t,
-		strings.HasPrefix(out, "added desktop (gnome, categories=appearance,clock, matrix=1, digest="),
 		out,
+		"added desktop (gnome, categories=appearance,clock,fonts, matrix=1, digest=",
 	)
 
 	stored, err := config.Load(paths)
@@ -575,9 +572,9 @@ func TestTargetsApproveCreatesAndReapprovesAGNOMETarget(t *testing.T) {
 	require.NotNil(t, target.GNOMEPolicy)
 	policy := *target.GNOMEPolicy
 	assert.Equal(t, config.GNOMEApprovalApproved, policy.Approval)
-	assert.Equal(t, []string{"appearance", "clock"}, policy.Categories)
+	assert.Equal(t, []string{"appearance", "clock", "fonts"}, policy.Categories)
 	assert.Equal(t, matrix.Version, policy.MatrixVersion)
-	keys, err := matrix.SelectCategories([]string{"appearance", "clock"})
+	keys, err := matrix.SelectCategories([]string{"appearance", "clock", "fonts"})
 	require.NoError(t, err)
 	digest, err := matrix.KeySetDigest(keys)
 	require.NoError(t, err)
@@ -589,6 +586,17 @@ func TestTargetsApproveCreatesAndReapprovesAGNOMETarget(t *testing.T) {
 	beforeSnapshot, err := config.OpenSnapshot(paths)
 	require.NoError(t, err)
 
+	code, out, stderr = invokeTargets(env, "approve", "--id", "desktop", "--preset", "gnome")
+	require.Equal(t, 0, code, stderr)
+	assert.True(
+		t,
+		strings.HasPrefix(out, "already approved desktop (categories=appearance,clock,fonts, matrix=1, digest="),
+		out,
+	)
+	after, err := os.ReadFile(configPath)
+	require.NoError(t, err)
+	assert.Equal(t, before, after, "a matching approval rewrote the config")
+
 	code, out, stderr = invokeTargets(
 		env,
 		"approve",
@@ -597,14 +605,11 @@ func TestTargetsApproveCreatesAndReapprovesAGNOMETarget(t *testing.T) {
 		"--category", "appearance",
 	)
 	require.Equal(t, 0, code, stderr)
-	assert.True(t, strings.HasPrefix(out, "already approved desktop ("), out)
-	after, err := os.ReadFile(configPath)
-	require.NoError(t, err)
-	assert.Equal(t, before, after, "a matching approval rewrote the config")
-
-	code, out, stderr = invokeTargets(env, "approve", "--id", "desktop", "--category", "fonts")
-	require.Equal(t, 0, code, stderr)
-	assert.True(t, strings.HasPrefix(out, "approved desktop (categories=fonts, matrix=1, digest="), out)
+	assert.True(
+		t,
+		strings.HasPrefix(out, "approved desktop (categories=appearance,clock, matrix=1, digest="),
+		out,
+	)
 	changedSnapshot, err := config.OpenSnapshot(paths)
 	require.NoError(t, err)
 	assert.Equal(
@@ -613,6 +618,83 @@ func TestTargetsApproveCreatesAndReapprovesAGNOMETarget(t *testing.T) {
 		changedSnapshot.Approval.Revision,
 		"a changed policy did not bump the approval revision",
 	)
+
+	code, out, stderr = invokeTargets(
+		env,
+		"approve",
+		"--id", "desktop",
+		"--category", "appearance",
+		"--category", "clock",
+	)
+	require.Equal(t, 0, code, stderr)
+	assert.True(t, strings.HasPrefix(out, "already approved desktop ("), out)
+	repeatedSnapshot, err := config.OpenSnapshot(paths)
+	require.NoError(t, err)
+	assert.Equal(
+		t,
+		changedSnapshot.Approval.Revision,
+		repeatedSnapshot.Approval.Revision,
+		"a redundant approval bumped the approval revision",
+	)
+}
+
+func TestTargetsApproveClearsAPendingPolicy(t *testing.T) {
+	paths, env := cliEnvironment(t)
+	current := config.Default()
+	current.Targets = []config.Target{{
+		ID:          "desktop",
+		Source:      model.SourceGNOME,
+		GNOMEPolicy: &config.GNOMEPolicy{Approval: config.GNOMEApprovalPending},
+	}}
+	require.NoError(t, writeCLIConfig(paths, current))
+	beforeSnapshot, err := config.OpenSnapshot(paths)
+	require.NoError(t, err)
+
+	code, out, stderr := invokeTargets(env, "approve", "--id", "desktop", "--preset", "gnome")
+	require.Equal(t, 0, code, stderr)
+	assert.True(
+		t,
+		strings.HasPrefix(out, "approved desktop (categories=appearance,clock,fonts, matrix=1, digest="),
+		out,
+	)
+
+	stored, err := config.Load(paths)
+	require.NoError(t, err)
+	require.Len(t, stored.Targets, 1)
+	require.NotNil(t, stored.Targets[0].GNOMEPolicy)
+	assert.Equal(t, config.GNOMEApprovalApproved, stored.Targets[0].GNOMEPolicy.Approval)
+	assert.Equal(t, []string{"appearance", "clock", "fonts"}, stored.Targets[0].GNOMEPolicy.Categories)
+	changedSnapshot, err := config.OpenSnapshot(paths)
+	require.NoError(t, err)
+	assert.Equal(
+		t,
+		beforeSnapshot.Approval.Revision+1,
+		changedSnapshot.Approval.Revision,
+		"clearing a pending policy did not bump the approval revision",
+	)
+}
+
+func TestTargetsApproveRefusesAnUnknownTarget(t *testing.T) {
+	paths, env := cliEnvironment(t)
+	code, out, stderr := invokeTargets(env, "approve", "--id", "ghost", "--category", "appearance")
+	assert.Equal(t, 1, code)
+	assert.Empty(t, out)
+	assert.Contains(t, stderr, "unknown target ghost; use 'targets add --source gnome'")
+	stored, err := config.Load(paths)
+	require.NoError(t, err)
+	assert.Empty(t, stored.Targets, "approve created a target")
+}
+
+func TestTargetsApproveRefusesPresetsItCannotApprove(t *testing.T) {
+	_, env := cliEnvironment(t)
+	code, out, stderr := invokeTargets(env, "approve", "--id", "desktop", "--preset", "neovim")
+	assert.Equal(t, 1, code)
+	assert.Empty(t, out)
+	assert.Contains(t, stderr, "preset neovim is not a GNOME preset")
+
+	code, _, stderr = invokeTargets(env, "approve", "--id", "desktop", "--preset", "nope")
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stderr, "unknown preset")
 }
 
 func TestTargetsApproveRefusesAFileTargetAndUnknownCategories(t *testing.T) {
