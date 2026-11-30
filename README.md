@@ -50,12 +50,20 @@ CGO is optional. Without `gsettings` you get the files provider and nothing more
 ```
 dottie account login --handle you.example.com
 dottie targets add --id niri ~/.config/niri
+dottie targets add --preset neovim       # root and excludes come from the catalog
+dottie targets add --id desktop --preset gnome
 dottie account bootstrap --vault-name main --device-id laptop
 dottie push
 dottie push --confirm <token from the previous output>
 # or, in one step:
 dottie push --non-interactive
 ```
+
+`--preset` reads a reviewed entry from the catalog Dottie ships, so the files roots, their excludes
+and the GNOME category set come from data instead of flags. Within `dottie targets`, only `add`
+creates a target and a confirmed `pull` can also adopt one; `targets approve` changes the categories
+of an existing settings target, with `--preset` or with `--category`, and refuses an id that is not
+configured yet.
 
 On the second machine, log in and run `pull`. It finds the vault from what you published, so there
 is no fingerprint to copy across. A packed position names the targets it carries: files targets come
@@ -69,12 +77,14 @@ inside HOME or the XDG configuration home, and apply creates the missing directo
 mode `0755`. A published path whose containing path lies outside both bases is skipped and reported
 instead of guessed, so `pull` on a machine with an empty home provisions the whole published list.
 A settings target is adopted only when you name it with
-`--settings <id>=CATEGORY[,CATEGORY]`, which resolves against the local catalog into the approved
-category set and key digest shown in the plan. Anything else is reported and skipped, and a target
-that already matches a configured one is left alone.
+`--settings <id>=CATEGORY[,CATEGORY]` or `<id>=@PRESET`, which resolves against the local category
+catalog into the category set, matrix version and key digest shown in the plan; the preset alias is
+shorthand for the same local resolution, and the record still cannot choose categories. Anything else is reported
+and skipped, and a target that already matches a configured one is left alone.
 
-If the resulting configuration would have to apply a settings target and your build cannot write
-settings, adoption is refused before a token is printed. If your local files differ from the
+Repeat the same `--settings` value on the confirmation run: the token binds the selection it
+resolved. If the resulting configuration would have to apply a settings target and your build cannot
+write settings, adoption is refused before a token is printed. If your local files differ from the
 published ones and there is no history to compare, pull refuses and names the files. It will not
 overwrite something you edited, and it will not merge.
 
@@ -172,7 +182,8 @@ upside is that losing your machine's keys does not lose the data: your account c
 - Applying settings needs a build with the GNOME backend. `pull`, and the pull half of `sync`,
   applies a published settings target beside the files targets. The plan lists the approved keys it
   will set or reset, each intent is journaled, the written value is verified, and the floor advances
-  only afterwards. Without the backend the whole pull refuses before a token is printed. A key the
+  only afterwards. Without the backend the whole pull refuses before a token is printed. A target in
+  `backup-only` mode is never written: a published setting for one refuses the pull. A key the
   desktop locks is a refusal, never a match or a reset. Keys changed by a concurrent external
   writer can be overwritten, which `docs/adr/017-settings-apply.md` records as the limit.
 - Carrying a target forward preserves it, not its owner. A peer that still configures a target you

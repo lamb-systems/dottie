@@ -145,11 +145,16 @@ grant local path access on its own. Adoption happens only on its own pull confir
 canonicalization `targets add` performs: a files root must resolve inside HOME or XDG_CONFIG_HOME,
 must not overlap Dottie's own directories or an existing target, and the adopted target is stored
 at its resolved path. A settings target is adopted only when the user names it on the pull command
-with a category selection, which resolves from the local catalog into the approved key set and
-digest the plan shows; the record cannot choose categories, approval or a matrix version. Proposed
+with a category selection, which resolves from the local catalog into the category set, matrix
+version and key digest the plan shows; the record cannot choose categories, approval or a matrix
+version. Proposed
 roots are resolved and validated before that confirmation but their contents are not captured: the
 plan that reads a target is composed only after adoption is confirmed, and its confirmation binds
-the resolved root or the derived settings policy. Adopted targets use review mode and no excludes,
+the resolved root or the derived settings policy. A preset named in the command is local catalog data:
+it supplies the roots, excludes or category set that go through those same checks, and the record
+still cannot choose categories. A settings target's categories change only through
+`targets approve`, which bumps the approval revision the next plan binds; neither a record nor a
+preset can do it implicitly, and no command widens a policy as a side effect of another one. Adopted targets use review mode and no excludes,
 targets that cannot be resolved are skipped and reported rather than adopted, and the sync path
 refuses adoption because its push half is already composed. An existing target is left alone: the
 published portable root must equal the local one, so a record cannot redirect it, and a root that

@@ -14,16 +14,17 @@ Usage:
   dottie help
   dottie version
   dottie targets list
-  dottie targets add [--id ID] [--mode MODE] [--exclude PATTERN]... <absolute-path>
+  dottie targets add [--source SOURCE] [--id ID] [--mode MODE] [--exclude PATTERN]... (PATH | --preset PRESET)
+  dottie targets add --source gnome --id ID [--mode MODE] (--preset PRESET | --category CATEGORY)...
   dottie targets remove <id>
   dottie targets mode <id> <auto-apply|review|backup-only>
-  dottie targets approve --id ID --category CATEGORY [--category CATEGORY]...
+  dottie targets approve --id ID (--preset PRESET | --category CATEGORY)...
   dottie targets categories
   dottie plan --from FILE [--json]
   dottie status
   dottie position status [--did DID] [--vault HEX]
   dottie push [--did DID] [--vault HEX] [--device-id ID] [--confirm HEX | --non-interactive]
-  dottie pull [--did DID] [--vault HEX] [--settings ID=CATEGORY[,CATEGORY]]... [--confirm HEX]
+  dottie pull [--did DID] [--vault HEX] [--settings ID=(CATEGORY[,CATEGORY] | @PRESET)]... [--confirm HEX]
   dottie sync [--did DID] [--vault HEX] [--confirm HEX]
   dottie account login --handle HANDLE [--no-browser] [--timeout DURATION]
   dottie account status (--did DID | --handle HANDLE) [--refresh]

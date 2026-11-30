@@ -22,6 +22,7 @@ import (
 	"github.com/lamb-systems/dottie/internal/config"
 	"github.com/lamb-systems/dottie/internal/model"
 	"github.com/lamb-systems/dottie/internal/platform"
+	"github.com/lamb-systems/dottie/internal/preset"
 	"github.com/lamb-systems/dottie/internal/publication"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
 	"github.com/lamb-systems/dottie/internal/remote/atproto"
@@ -158,7 +159,7 @@ func newPullCommand(
 			&urfave.StringFlag{Name: "handle", Usage: "signed-in account handle", OnlyOnce: true},
 			&urfave.StringFlag{Name: "confirm", Usage: "confirmation printed by an earlier apply plan", OnlyOnce: true},
 			&urfave.StringSliceFlag{
-				Name: "settings", Usage: "GNOME target and categories to adopt, id=CATEGORY[,CATEGORY]",
+				Name: "settings", Usage: "GNOME target and categories to adopt, id=CATEGORY[,CATEGORY] or id=@PRESET",
 			},
 		},
 		Action: func(ctx context.Context, command *urfave.Command) error {
@@ -220,6 +221,10 @@ func runPullCommand(
 		return usageExit("--did must be a valid account DID")
 	}
 	settings, err := parsePullSettings(command.StringSlice("settings"))
+	if err != nil {
+		return err
+	}
+	settings, err = resolvePullSettingsPresets(settings)
 	if err != nil {
 		return err
 	}
@@ -454,6 +459,7 @@ type pullApplyPlanRequest struct {
 type pullSettingsSelection struct {
 	TargetID   string
 	Categories []string
+	Preset     string
 }
 
 func (input pullApplyPlanRequest) label() string {
@@ -624,23 +630,6 @@ func preparePullApply(
 	preparation.Request = request
 	preparation.Material = material
 	preparation.Plan = plan
-	if preparation.Adopted {
-		if err := commitPullAdoption(ctx, sources.Paths, adoption); err != nil {
-			return pullApplyPreparation{}, err
-		}
-		reloaded, err := service.FileConfigPort{Paths: sources.Paths}.Snapshot(ctx)
-		if err != nil || !pullAdoptionApplied(reloaded.Config, adoption.Targets) {
-			return pullApplyPreparation{}, urfave.Exit(
-				"pull refused: the configuration does not carry the adopted target; nothing was applied",
-				3,
-			)
-		}
-		configuration = reloaded.Config
-		configurationToken = reloaded.Token
-		preparation.Sources.Configuration = configuration
-		request.Configuration = configuration
-		preparation.Request = request
-	}
 	settingsRequest := service.PublicationSettingsRequest{
 		Vault: input.Vault, FloorRevision: input.Floor.Revision, Configuration: configuration,
 		Record: material.Record, RecordCID: material.RecordCID, Backend: sources.Settings,
@@ -666,6 +655,18 @@ func preparePullApply(
 			)
 		}
 	}
+	if preparation.Adopted {
+		committed, err := commitPullAdoption(ctx, sources.Paths, adoption)
+		if err != nil {
+			return pullApplyPreparation{}, err
+		}
+		configuration = committed.Config
+		configurationToken = committed.Token
+		preparation.Sources.Configuration = configuration
+		request.Configuration = configuration
+		settingsRequest.Configuration = configuration
+		preparation.Request = request
+	}
 	preparation.SettingsRequest = settingsRequest
 	preparation.SettingsPlan = settingsPlan
 	observation := pullApplyObservation(input.View)
@@ -679,7 +680,11 @@ func preparePullApply(
 			Payloads: material.Payloads, Entries: material.Entries,
 		})
 		if err != nil {
-			return pullApplyPreparation{}, pullAcceptPositionStagingFailure(input.label(), err)
+			return pullApplyPreparation{}, pullAcceptPositionStagingFailure(
+				input.label(),
+				preparation.Adopted,
+				err,
+			)
 		}
 		preparation.Observation = observation
 		preparation.Staged = staged
@@ -978,19 +983,52 @@ func parsePullSettings(values []string) ([]pullSettingsSelection, error) {
 	for _, value := range values {
 		id, list, ok := strings.Cut(value, "=")
 		if !ok || id == "" || list == "" {
-			return nil, usageExit("--settings must be id=CATEGORY[,CATEGORY]")
+			return nil, usageExit("--settings must be id=CATEGORY[,CATEGORY] or id=@PRESET")
 		}
 		if _, duplicate := seen[id]; duplicate {
 			return nil, usageExit("--settings names target " + escapeField(id) + " more than once")
 		}
 		seen[id] = struct{}{}
+		if presetID, aliased := strings.CutPrefix(list, "@"); aliased {
+			if presetID == "" || strings.Contains(presetID, ",") {
+				return nil, usageExit("--settings must be id=CATEGORY[,CATEGORY] or id=@PRESET")
+			}
+			selections = append(selections, pullSettingsSelection{TargetID: id, Preset: presetID})
+			continue
+		}
 		categories := strings.Split(list, ",")
-		if slices.Contains(categories, "") {
-			return nil, usageExit("--settings must be id=CATEGORY[,CATEGORY]")
+		if slices.Contains(categories, "") || slices.ContainsFunc(categories, func(category string) bool {
+			return strings.HasPrefix(category, "@")
+		}) {
+			return nil, usageExit("--settings must be id=CATEGORY[,CATEGORY] or id=@PRESET")
 		}
 		selections = append(selections, pullSettingsSelection{TargetID: id, Categories: categories})
 	}
 	return selections, nil
+}
+
+func resolvePullSettingsPresets(selections []pullSettingsSelection) ([]pullSettingsSelection, error) {
+	resolved := make([]pullSettingsSelection, 0, len(selections))
+	for _, selection := range selections {
+		if selection.Preset == "" {
+			resolved = append(resolved, selection)
+			continue
+		}
+		selected, err := preset.Lookup(selection.Preset)
+		if err != nil {
+			return nil, urfave.Exit("pull refused: "+escapeField(err.Error()), 3)
+		}
+		if selected.Source != model.SourceGNOME {
+			return nil, urfave.Exit(
+				"pull refused: preset "+escapeField(selected.ID)+" is not a GNOME preset; nothing was changed",
+				3,
+			)
+		}
+		selection.Categories = append([]string(nil), selected.Categories...)
+		selection.Preset = ""
+		resolved = append(resolved, selection)
+	}
+	return resolved, nil
 }
 
 func pullAdoptionFailure(input pullApplyPlanRequest, err error) error {
@@ -1062,9 +1100,13 @@ func renderPullSkipped(lines []string) string {
 	return output.String()
 }
 
-func commitPullAdoption(ctx context.Context, paths platform.Paths, adoption *pullApplyTargetAdoption) error {
+func commitPullAdoption(
+	ctx context.Context,
+	paths platform.Paths,
+	adoption *pullApplyTargetAdoption,
+) (config.Snapshot, error) {
 	if adoption == nil {
-		return nil
+		return config.Snapshot{}, nil
 	}
 	snapshot, err := service.FileConfigPort{Paths: paths}.Update(
 		ctx,
@@ -1080,15 +1122,18 @@ func commitPullAdoption(ctx context.Context, paths platform.Paths, adoption *pul
 		},
 	)
 	if err != nil {
-		return urfave.Exit(
+		return config.Snapshot{}, urfave.Exit(
 			"pull refused: the adopted target could not be created ("+escapeField(err.Error())+"); nothing was applied",
 			3,
 		)
 	}
 	if !pullAdoptionApplied(snapshot.Config, adoption.Targets) {
-		return urfave.Exit("pull refused: the configuration does not carry the adopted target; nothing was applied", 3)
+		return config.Snapshot{}, urfave.Exit(
+			"pull refused: the configuration does not carry the adopted target; nothing was applied",
+			3,
+		)
 	}
-	return nil
+	return snapshot, nil
 }
 
 func pullAdoptionApplied(configuration config.Config, targets []config.Target) bool {
@@ -1565,7 +1610,11 @@ func pullAcceptStagingFailure(label string, err error) error {
 	return urfave.Exit(label+" refused: the applied material cannot be staged for accept; nothing was changed", 3)
 }
 
-func pullAcceptPositionStagingFailure(label string, err error) error {
+func pullAcceptPositionStagingFailure(label string, adopted bool, err error) error {
+	unchanged := "; nothing was changed"
+	if adopted {
+		unchanged = "; the adopted target was saved and nothing else was applied"
+	}
 	var refusal publicationStageRefusal
 	if errors.As(err, &refusal) {
 		if refusal.Reason() == "revision_moved" {
@@ -1577,12 +1626,12 @@ func pullAcceptPositionStagingFailure(label string, err error) error {
 		return urfave.Exit(
 			label+" refused: the verified position cannot be staged for acceptance ("+escapeField(
 				refusal.Stage()+"/"+refusal.Reason(),
-			)+"); nothing was changed",
+			)+")"+unchanged,
 			3,
 		)
 	}
 	return urfave.Exit(
-		label+" refused: the verified position cannot be staged for acceptance; nothing was changed",
+		label+" refused: the verified position cannot be staged for acceptance"+unchanged,
 		3,
 	)
 }

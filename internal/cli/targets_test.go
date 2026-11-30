@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unicode"
 
 	"github.com/stretchr/testify/assert"
@@ -17,6 +20,7 @@ import (
 	"github.com/lamb-systems/dottie/internal/config"
 	"github.com/lamb-systems/dottie/internal/model"
 	"github.com/lamb-systems/dottie/internal/platform"
+	"github.com/lamb-systems/dottie/internal/preset"
 	"github.com/lamb-systems/dottie/internal/source/gnome/matrix"
 )
 
@@ -169,10 +173,8 @@ func TestTargetsAddConsentDivergenceRejected(t *testing.T) {
 
 func TestTargetsRejectWholeHomeSelfCaptureAndOverlap(t *testing.T) {
 	paths, env := cliEnvironment(t)
+	require.NoError(t, os.MkdirAll(paths.AppConfigDir(), 0o700))
 	for _, candidate := range []string{paths.Home, paths.AppConfigDir()} {
-		if strings.HasSuffix(candidate, "dottie") {
-			require.NoError(t, os.MkdirAll(candidate, 0o700))
-		}
 		code, _, stderr := invokeTargets(env, "add", candidate)
 		assert.Equal(t, 1, code, "add %q exit code: %s", candidate, stderr)
 	}
@@ -249,6 +251,21 @@ func TestTargetsUsageErrors(t *testing.T) {
 		{"add", "--id", "x", "--id", "y", "/tmp/path"},
 		{"add", "--mode", "review", "--mode", "backup-only", "/tmp/path"},
 		{"add", "/tmp/path", "/tmp/extra"},
+		{"add", "--source", "bogus", "/tmp/path"},
+		{"add", "--source=", "/tmp/path"},
+		{"add", "--preset=", "/tmp/path"},
+		{"add", "--category=", "/tmp/path"},
+		{"add", "--source", "gnome", "--id", "d", "/tmp/path"},
+		{"add", "--source", "gnome", "--id", "d"},
+		{"add", "--source", "gnome", "--preset", "gnome"},
+		{"add", "--source", "files", "--preset", "gnome"},
+		{"add", "--preset", "neovim", "/tmp/path"},
+		{"add", "--category", "fonts", "/tmp/path"},
+		{"add", "--source", "gnome", "--id", "d", "--preset", "gnome", "--exclude", "x"},
+		{"add", "--source", "gnome", "--id", "d", "--preset", "gnome", "--category", "fonts"},
+		{"approve", "--id", "d"},
+		{"approve", "--id", "d", "--preset="},
+		{"approve", "--id", "d", "--preset", "gnome", "--category", "fonts"},
 		{"remove"},
 		{"remove", "x", "extra"},
 		{"mode", "x"},
@@ -537,20 +554,14 @@ func TestTargetsCategoriesListTheCatalog(t *testing.T) {
 	}
 }
 
-func TestTargetsApproveCreatesAndReapprovesAGNOMETarget(t *testing.T) {
+func TestTargetsApproveReapprovesAGNOMETarget(t *testing.T) {
 	paths, env := cliEnvironment(t)
-	code, out, stderr := invokeTargets(
-		env,
-		"approve",
-		"--id", "desktop",
-		"--category", "appearance",
-		"--category", "clock",
-	)
+	code, out, stderr := invokeTargets(env, "add", "--id", "desktop", "--preset", "gnome")
 	require.Equal(t, 0, code, stderr)
-	assert.True(
+	assert.Contains(
 		t,
-		strings.HasPrefix(out, "added desktop (gnome, categories=appearance,clock, matrix=1, digest="),
 		out,
+		"added desktop (gnome, categories=appearance,clock,fonts, matrix=1, digest=",
 	)
 
 	stored, err := config.Load(paths)
@@ -562,9 +573,9 @@ func TestTargetsApproveCreatesAndReapprovesAGNOMETarget(t *testing.T) {
 	require.NotNil(t, target.GNOMEPolicy)
 	policy := *target.GNOMEPolicy
 	assert.Equal(t, config.GNOMEApprovalApproved, policy.Approval)
-	assert.Equal(t, []string{"appearance", "clock"}, policy.Categories)
+	assert.Equal(t, []string{"appearance", "clock", "fonts"}, policy.Categories)
 	assert.Equal(t, matrix.Version, policy.MatrixVersion)
-	keys, err := matrix.SelectCategories([]string{"appearance", "clock"})
+	keys, err := matrix.SelectCategories([]string{"appearance", "clock", "fonts"})
 	require.NoError(t, err)
 	digest, err := matrix.KeySetDigest(keys)
 	require.NoError(t, err)
@@ -576,6 +587,17 @@ func TestTargetsApproveCreatesAndReapprovesAGNOMETarget(t *testing.T) {
 	beforeSnapshot, err := config.OpenSnapshot(paths)
 	require.NoError(t, err)
 
+	code, out, stderr = invokeTargets(env, "approve", "--id", "desktop", "--preset", "gnome")
+	require.Equal(t, 0, code, stderr)
+	assert.True(
+		t,
+		strings.HasPrefix(out, "already approved desktop (categories=appearance,clock,fonts, matrix=1, digest="),
+		out,
+	)
+	after, err := os.ReadFile(configPath)
+	require.NoError(t, err)
+	assert.Equal(t, before, after, "a matching approval rewrote the config")
+
 	code, out, stderr = invokeTargets(
 		env,
 		"approve",
@@ -584,14 +606,11 @@ func TestTargetsApproveCreatesAndReapprovesAGNOMETarget(t *testing.T) {
 		"--category", "appearance",
 	)
 	require.Equal(t, 0, code, stderr)
-	assert.True(t, strings.HasPrefix(out, "already approved desktop ("), out)
-	after, err := os.ReadFile(configPath)
-	require.NoError(t, err)
-	assert.Equal(t, before, after, "a matching approval rewrote the config")
-
-	code, out, stderr = invokeTargets(env, "approve", "--id", "desktop", "--category", "fonts")
-	require.Equal(t, 0, code, stderr)
-	assert.True(t, strings.HasPrefix(out, "approved desktop (categories=fonts, matrix=1, digest="), out)
+	assert.True(
+		t,
+		strings.HasPrefix(out, "approved desktop (categories=appearance,clock, matrix=1, digest="),
+		out,
+	)
 	changedSnapshot, err := config.OpenSnapshot(paths)
 	require.NoError(t, err)
 	assert.Equal(
@@ -600,6 +619,83 @@ func TestTargetsApproveCreatesAndReapprovesAGNOMETarget(t *testing.T) {
 		changedSnapshot.Approval.Revision,
 		"a changed policy did not bump the approval revision",
 	)
+
+	code, out, stderr = invokeTargets(
+		env,
+		"approve",
+		"--id", "desktop",
+		"--category", "appearance",
+		"--category", "clock",
+	)
+	require.Equal(t, 0, code, stderr)
+	assert.True(t, strings.HasPrefix(out, "already approved desktop ("), out)
+	repeatedSnapshot, err := config.OpenSnapshot(paths)
+	require.NoError(t, err)
+	assert.Equal(
+		t,
+		changedSnapshot.Approval.Revision,
+		repeatedSnapshot.Approval.Revision,
+		"a redundant approval bumped the approval revision",
+	)
+}
+
+func TestTargetsApproveClearsAPendingPolicy(t *testing.T) {
+	paths, env := cliEnvironment(t)
+	current := config.Default()
+	current.Targets = []config.Target{{
+		ID:          "desktop",
+		Source:      model.SourceGNOME,
+		GNOMEPolicy: &config.GNOMEPolicy{Approval: config.GNOMEApprovalPending},
+	}}
+	require.NoError(t, writeCLIConfig(paths, current))
+	beforeSnapshot, err := config.OpenSnapshot(paths)
+	require.NoError(t, err)
+
+	code, out, stderr := invokeTargets(env, "approve", "--id", "desktop", "--preset", "gnome")
+	require.Equal(t, 0, code, stderr)
+	assert.True(
+		t,
+		strings.HasPrefix(out, "approved desktop (categories=appearance,clock,fonts, matrix=1, digest="),
+		out,
+	)
+
+	stored, err := config.Load(paths)
+	require.NoError(t, err)
+	require.Len(t, stored.Targets, 1)
+	require.NotNil(t, stored.Targets[0].GNOMEPolicy)
+	assert.Equal(t, config.GNOMEApprovalApproved, stored.Targets[0].GNOMEPolicy.Approval)
+	assert.Equal(t, []string{"appearance", "clock", "fonts"}, stored.Targets[0].GNOMEPolicy.Categories)
+	changedSnapshot, err := config.OpenSnapshot(paths)
+	require.NoError(t, err)
+	assert.Equal(
+		t,
+		beforeSnapshot.Approval.Revision+1,
+		changedSnapshot.Approval.Revision,
+		"clearing a pending policy did not bump the approval revision",
+	)
+}
+
+func TestTargetsApproveRefusesAnUnknownTarget(t *testing.T) {
+	paths, env := cliEnvironment(t)
+	code, out, stderr := invokeTargets(env, "approve", "--id", "ghost", "--category", "appearance")
+	assert.Equal(t, 1, code)
+	assert.Empty(t, out)
+	assert.Contains(t, stderr, "unknown target ghost; use 'targets add --source gnome'")
+	stored, err := config.Load(paths)
+	require.NoError(t, err)
+	assert.Empty(t, stored.Targets, "approve created a target")
+}
+
+func TestTargetsApproveRefusesPresetsItCannotApprove(t *testing.T) {
+	_, env := cliEnvironment(t)
+	code, out, stderr := invokeTargets(env, "approve", "--id", "desktop", "--preset", "neovim")
+	assert.Equal(t, 1, code)
+	assert.Empty(t, out)
+	assert.Contains(t, stderr, "preset neovim is not a GNOME preset")
+
+	code, _, stderr = invokeTargets(env, "approve", "--id", "desktop", "--preset", "nope")
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stderr, "unknown preset")
 }
 
 func TestTargetsApproveRefusesAFileTargetAndUnknownCategories(t *testing.T) {
@@ -624,4 +720,382 @@ func TestTargetsApproveRefusesAFileTargetAndUnknownCategories(t *testing.T) {
 	code, _, stderr = invokeTargets(env, "approve", "--category", "appearance")
 	assert.Equal(t, 2, code)
 	assert.Contains(t, stderr, "--id")
+}
+
+func TestTargetsAddSettingsTargetFromThePresetCatalog(t *testing.T) {
+	paths, env := cliEnvironment(t)
+	code, out, stderr := invokeTargets(env, "add", "--id", "desktop", "--preset", "gnome")
+	require.Equal(t, 0, code, stderr)
+	assert.True(
+		t,
+		strings.HasPrefix(out, "added desktop (gnome, categories=appearance,clock,fonts, matrix=1, digest="),
+		out,
+	)
+	assert.Contains(t, out, ", mode review)\n", out)
+
+	stored, err := config.Load(paths)
+	require.NoError(t, err)
+	require.Len(t, stored.Targets, 1)
+	target := stored.Targets[0]
+	assert.Equal(t, "desktop", target.ID)
+	assert.Equal(t, model.SourceGNOME, target.Source)
+	assert.Empty(t, target.Mode, "mode was defaulted into the configuration")
+	want, err := config.ApprovedGNOMEPolicy([]string{"appearance", "fonts", "clock"})
+	require.NoError(t, err)
+	require.NotNil(t, target.GNOMEPolicy)
+	assert.Equal(t, want, *target.GNOMEPolicy, "preset policy")
+
+	configPath := filepath.Join(paths.AppConfigDir(), config.FileName)
+	before, err := os.ReadFile(configPath)
+	require.NoError(t, err)
+	code, out, stderr = invokeTargets(env, "add", "--id", "desktop", "--preset", "gnome")
+	require.Equal(t, 0, code, stderr)
+	assert.True(t, strings.HasPrefix(out, "already approved desktop ("), out)
+	after, err := os.ReadFile(configPath)
+	require.NoError(t, err)
+	assert.Equal(t, before, after, "a matching add rewrote the configuration")
+
+	code, out, stderr = invokeTargets(
+		env,
+		"add", "--source", "gnome", "--id", "desktop",
+		"--category", "fonts", "--category", "appearance", "--category", "clock",
+	)
+	require.Equal(t, 0, code, stderr)
+	assert.True(t, strings.HasPrefix(out, "already approved desktop ("), out)
+
+	code, _, stderr = invokeTargets(env, "add", "--source", "gnome", "--id", "desktop", "--category", "fonts")
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stderr, "use 'targets approve'")
+}
+
+func TestTargetsAddFilesTargetFromAPreset(t *testing.T) {
+	paths, env := cliEnvironment(t)
+	code, out, stderr := invokeTargets(env, "add", "--preset", "neovim")
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, "added neovim (files:xdg-config/nvim, mode review)\n", out)
+
+	stored, err := config.Load(paths)
+	require.NoError(t, err)
+	require.Len(t, stored.Targets, 1)
+	target := stored.Targets[0]
+	assert.Equal(t, "neovim", target.ID)
+	require.NotNil(t, target.Root)
+	assert.Equal(t, model.RootXDGConfig, target.Root.Base)
+	assert.Equal(t, "nvim", target.Root.Path)
+	assert.Equal(t, model.SelectionDirectory, target.Root.Kind)
+	assert.Equal(t, []string{".git", ".git/**"}, target.Root.Exclude)
+
+	code, _, stderr = invokeTargets(env, "add", "--preset", "neovim", "--exclude", "vendor")
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stderr, "already belongs to neovim")
+}
+
+func TestTargetsAddFilesTargetFromAPresetOverridesTheIDAndMergesExcludes(t *testing.T) {
+	paths, env := cliEnvironment(t)
+	code, out, stderr := invokeTargets(env, "add", "--preset", "neovim", "--id", "mine", "--exclude", "vendor")
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, "added mine (files:xdg-config/nvim, mode review)\n", out)
+
+	stored, err := config.Load(paths)
+	require.NoError(t, err)
+	require.Len(t, stored.Targets, 1)
+	assert.Equal(t, "mine", stored.Targets[0].ID)
+	assert.Equal(t, []string{".git", ".git/**", "vendor"}, stored.Targets[0].Root.Exclude)
+}
+
+func TestTargetsAddFilesTargetFromAPresetRefusesAnEscapingRoot(t *testing.T) {
+	paths, env := cliEnvironment(t)
+	outside := t.TempDir()
+	require.NoError(t, os.Symlink(outside, filepath.Join(paths.ConfigHome, "nvim")))
+
+	code, out, stderr := invokeTargets(env, "add", "--preset", "neovim")
+	assert.Equal(t, 1, code)
+	assert.Empty(t, out)
+	assert.Contains(t, stderr, "inside HOME or XDG_CONFIG_HOME")
+	stored, err := config.Load(paths)
+	require.NoError(t, err)
+	assert.Empty(t, stored.Targets, "a refused escaping root wrote a target")
+}
+
+func TestTargetsAddSettingsTargetRefusesAnIDUsedByFiles(t *testing.T) {
+	paths, env := cliEnvironment(t)
+	selected := filepath.Join(paths.Home, "dotfiles")
+	require.NoError(t, os.Mkdir(selected, 0o700))
+	code, _, stderr := invokeTargets(env, "add", "--id", "desktop", selected)
+	require.Equal(t, 0, code, stderr)
+
+	code, _, stderr = invokeTargets(env, "add", "--id", "desktop", "--preset", "gnome")
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stderr, "already a files target")
+}
+
+func TestFilesPresetRootRefusesMoreThanOneRoot(t *testing.T) {
+	twoRoots := preset.Preset{ID: "pair", Roots: []preset.Root{
+		{Base: model.RootHome, Path: "a", Kind: model.SelectionDirectory},
+		{Base: model.RootHome, Path: "b", Kind: model.SelectionDirectory},
+	}}
+	_, err := filesPresetRoot(&twoRoots)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "multi-root files presets are not supported")
+
+	single := preset.Preset{ID: "one", Roots: []preset.Root{
+		{Base: model.RootHome, Path: "a", Kind: model.SelectionDirectory},
+	}}
+	root, err := filesPresetRoot(&single)
+	require.NoError(t, err)
+	assert.Equal(t, "a", root.Path)
+}
+
+func TestTargetsAddRefusesUnknownPresetsAndCategories(t *testing.T) {
+	_, env := cliEnvironment(t)
+	code, _, stderr := invokeTargets(env, "add", "--preset", "nope")
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stderr, `unknown preset "nope" (known ids: gnome, kitty, neovim, sway)`)
+
+	code, _, stderr = invokeTargets(env, "add", "--source", "gnome", "--id", "d", "--category", "bogus")
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stderr, `known categories: appearance, clock, fonts`)
+}
+
+func TestTargetsRejectsAFlagValueThatSwallowsAnotherFlag(t *testing.T) {
+	paths, env := cliEnvironment(t)
+	for _, args := range [][]string{
+		{"add", "--id", "--source", "--preset", "neovim"},
+		{"add", "--preset", "--category", "gnome"},
+		{"add", "--id", "--mode", "/tmp/path"},
+		{"approve", "--id", "--category", "appearance"},
+		{"approve", "--id", "desktop", "--category", "--preset"},
+	} {
+		code, out, stderr := invokeTargets(env, args...)
+		assert.Equal(t, 2, code, "args %v exit code", args)
+		assert.Empty(t, out, "args %v output", args)
+		assert.Contains(t, stderr, "must not take another flag as its value", "args %v error", args)
+	}
+	_, err := os.Stat(filepath.Join(paths.AppConfigDir(), config.FileName))
+	assert.True(t, os.IsNotExist(err), "a rejected flag value wrote config state: %v", err)
+}
+
+func TestTargetsAddSettingsTargetRefusesADivergentMode(t *testing.T) {
+	paths, env := cliEnvironment(t)
+	code, _, stderr := invokeTargets(
+		env, "add", "--id", "desktop", "--preset", "gnome", "--mode", "auto-apply",
+	)
+	require.Equal(t, 0, code, stderr)
+
+	code, out, stderr := invokeTargets(
+		env, "add", "--id", "desktop", "--preset", "gnome", "--mode", "backup-only",
+	)
+	assert.Equal(t, 1, code)
+	assert.Empty(t, out)
+	assert.Contains(t, stderr, "is already configured with mode auto-apply; use 'targets mode' to change it")
+
+	code, _, stderr = invokeTargets(env, "add", "--id", "desktop", "--preset", "gnome")
+	assert.Equal(t, 0, code, stderr)
+
+	stored, err := config.Load(paths)
+	require.NoError(t, err)
+	require.Len(t, stored.Targets, 1)
+	assert.Equal(t, config.AutoApply, stored.Targets[0].Mode, "the mode drifted")
+}
+
+func TestTargetsIdempotentAddLeavesTheConfigFileUntouched(t *testing.T) {
+	paths, env := cliEnvironment(t)
+	code, _, stderr := invokeTargets(env, "add", "--id", "desktop", "--preset", "gnome")
+	require.Equal(t, 0, code, stderr)
+
+	configPath := filepath.Join(paths.AppConfigDir(), config.FileName)
+	handEdited := append([]byte("# kept by a no-op\n"), mustReadFile(t, configPath)...)
+	require.NoError(t, os.WriteFile(configPath, handEdited, 0o600))
+	stamp := time.Unix(1700000000, 0)
+	require.NoError(t, os.Chtimes(configPath, stamp, stamp))
+
+	code, out, stderr := invokeTargets(env, "add", "--id", "desktop", "--preset", "gnome")
+	require.Equal(t, 0, code, stderr)
+	assert.True(t, strings.HasPrefix(out, "already approved desktop ("), out)
+	assert.Equal(t, handEdited, mustReadFile(t, configPath), "a no-op add rewrote the configuration")
+	info, err := os.Stat(configPath)
+	require.NoError(t, err)
+	assert.Equal(t, stamp.Unix(), info.ModTime().Unix(), "a no-op add replaced the configuration file")
+}
+
+func TestTargetsCategoriesListTheCatalogWithKeyCounts(t *testing.T) {
+	_, env := cliEnvironment(t)
+	code, out, stderr := invokeTargets(env, "categories")
+	require.Equal(t, 0, code, stderr)
+	catalog, err := matrix.Categories()
+	require.NoError(t, err)
+	var want strings.Builder
+	for _, category := range catalog {
+		fmt.Fprintf(&want, "%s\tkeys=%d\n", escapeField(category.ID), len(category.Keys))
+	}
+	assert.Equal(t, want.String(), out)
+}
+
+func TestTargetsAddFilesTargetFromAPresetDedupesExcludes(t *testing.T) {
+	paths, env := cliEnvironment(t)
+	code, out, stderr := invokeTargets(
+		env, "add", "--preset", "neovim", "--exclude", ".git", "--exclude", ".git",
+	)
+	require.Equal(t, 0, code, stderr)
+	assert.Contains(t, out, "added neovim (files:xdg-config/nvim, mode review)", out)
+
+	stored, err := config.Load(paths)
+	require.NoError(t, err)
+	require.Len(t, stored.Targets, 1)
+	require.NotNil(t, stored.Targets[0].Root)
+	assert.Equal(t, []string{".git", ".git/**"}, stored.Targets[0].Root.Exclude, "the exclude union was not deduped")
+
+	code, out, stderr = invokeTargets(env, "add", "--preset", "neovim")
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, "already selected neovim\n", out)
+}
+
+func TestTargetsAddRefusesASecondTargetWithTheSameID(t *testing.T) {
+	paths, env := cliEnvironment(t)
+	first := filepath.Join(paths.Home, "first")
+	second := filepath.Join(paths.Home, "second")
+	require.NoError(t, os.Mkdir(first, 0o700))
+	require.NoError(t, os.Mkdir(second, 0o700))
+
+	code, _, stderr := invokeTargets(env, "add", "--id", "shared", first)
+	require.Equal(t, 0, code, stderr)
+	code, out, stderr := invokeTargets(env, "add", "--id", "shared", second)
+	assert.Equal(t, 1, code)
+	assert.Empty(t, out)
+	assert.Contains(t, stderr, "is already used by")
+}
+
+func TestTargetsAddFilesTargetFromAPresetRefusesAnInBaseSymlink(t *testing.T) {
+	paths, env := cliEnvironment(t)
+	elsewhere := filepath.Join(paths.Home, "dotfiles", "nvim")
+	require.NoError(t, os.MkdirAll(elsewhere, 0o700))
+	link := filepath.Join(paths.ConfigHome, "nvim")
+	require.NoError(t, os.MkdirAll(paths.ConfigHome, 0o700))
+	require.NoError(t, os.Symlink(elsewhere, link))
+
+	code, out, stderr := invokeTargets(env, "add", "--preset", "neovim")
+	assert.Equal(t, 1, code)
+	assert.Empty(t, out)
+	assert.Contains(t, stderr, "cannot be added as files:xdg-config/nvim")
+	stored, err := config.Load(paths)
+	require.NoError(t, err)
+	assert.Empty(t, stored.Targets, "a refused preset root wrote a target")
+}
+
+func TestFilesPresetRootRefusesEmptyAndMultiRootPresets(t *testing.T) {
+	_, err := filesPresetRoot(&preset.Preset{ID: "empty"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "preset empty declares no roots")
+	assert.NotContains(t, err.Error(), "multi-root")
+
+	_, err = filesPresetRoot(&preset.Preset{ID: "two", Roots: []preset.Root{{Path: "a"}, {Path: "b"}}})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "declares 2 roots; multi-root files presets are not supported")
+
+	_, err = filesPresetRoot(nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "files preset is required")
+}
+
+func TestTargetsAddSettingsTargetFromCategories(t *testing.T) {
+	paths, env := cliEnvironment(t)
+	code, out, stderr := invokeTargets(env, "add", "--source", "gnome", "--id", "desktop", "--category", "clock")
+	require.Equal(t, 0, code, stderr)
+	assert.Contains(t, out, ", mode review)", out)
+
+	stored, err := config.Load(paths)
+	require.NoError(t, err)
+	require.Len(t, stored.Targets, 1)
+	require.NotNil(t, stored.Targets[0].GNOMEPolicy)
+	want, err := config.ApprovedGNOMEPolicy([]string{"clock"})
+	require.NoError(t, err)
+	assert.Equal(t, want, *stored.Targets[0].GNOMEPolicy)
+}
+
+func TestTargetsAddSettingsTargetStoresAnExplicitModeAndListInheritsTheDefault(t *testing.T) {
+	paths, env := cliEnvironment(t)
+	code, _, stderr := invokeTargets(env, "add", "--id", "desktop", "--preset", "gnome", "--mode", "backup-only")
+	require.Equal(t, 0, code, stderr)
+
+	stored, err := config.Load(paths)
+	require.NoError(t, err)
+	require.Len(t, stored.Targets, 1)
+	assert.Equal(t, config.BackupOnly, stored.Targets[0].Mode)
+
+	inherited := config.Default()
+	inherited.Defaults.Mode = config.BackupOnly
+	inherited.Targets = []config.Target{{
+		ID: "inherits", Source: model.SourceFiles,
+		Root: &config.Root{Base: model.RootHome, Path: "inherits", Kind: model.SelectionDirectory},
+	}}
+	require.NoError(t, writeCLIConfig(paths, inherited))
+	code, out, stderr := invokeTargets(env, "list")
+	require.Equal(t, 0, code, stderr)
+	assert.Contains(t, out, "inherits\tbackup-only\tfiles:home/inherits\texcludes=0\n", out)
+}
+
+func TestTargetsApproveRefreshesAStalePolicy(t *testing.T) {
+	paths, env := cliEnvironment(t)
+	policy, err := config.ApprovedGNOMEPolicy([]string{"appearance", "clock", "fonts"})
+	require.NoError(t, err)
+	policy.KeyDigest = strings.Repeat("0", len(policy.KeyDigest))
+	current := config.Default()
+	current.Targets = []config.Target{{ID: "desktop", Source: model.SourceGNOME, GNOMEPolicy: &policy}}
+	require.NoError(t, writeCLIConfig(paths, current))
+	beforeSnapshot, err := config.OpenSnapshot(paths)
+	require.NoError(t, err)
+
+	code, out, stderr := invokeTargets(env, "approve", "--id", "desktop", "--preset", "gnome")
+	require.Equal(t, 0, code, stderr)
+	assert.True(t, strings.HasPrefix(out, "approved desktop (categories=appearance,clock,fonts"), out)
+
+	stored, err := config.Load(paths)
+	require.NoError(t, err)
+	require.Len(t, stored.Targets, 1)
+	require.NotNil(t, stored.Targets[0].GNOMEPolicy)
+	assert.NotEqual(t, strings.Repeat("0", len(policy.KeyDigest)), stored.Targets[0].GNOMEPolicy.KeyDigest)
+	afterSnapshot, err := config.OpenSnapshot(paths)
+	require.NoError(t, err)
+	assert.Equal(
+		t,
+		beforeSnapshot.Approval.Revision+1,
+		afterSnapshot.Approval.Revision,
+		"refreshing a stale policy did not bump the approval revision",
+	)
+}
+
+func TestRetryConfigStale(t *testing.T) {
+	calls := 0
+	err := retryConfigStale(3, func() error {
+		calls++
+		if calls < 3 {
+			return config.ErrConfigStale
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 3, calls, "the retry loop did not retry a stale configuration")
+
+	calls = 0
+	err = retryConfigStale(3, func() error {
+		calls++
+		return errors.New("boom")
+	})
+	require.Error(t, err)
+	assert.Equal(t, 1, calls, "a non-stale error was retried")
+
+	calls = 0
+	err = retryConfigStale(3, func() error {
+		calls++
+		return config.ErrConfigStale
+	})
+	require.ErrorIs(t, err, config.ErrConfigStale)
+	assert.Equal(t, 3, calls, "the retry loop did not stop after its attempts")
+}
+
+func mustReadFile(t *testing.T, path string) []byte {
+	t.Helper()
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	return content
 }
