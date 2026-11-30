@@ -5,10 +5,13 @@ override GIO_MIN_VERSION := 2.40
 GOTOOLCHAIN ?= local
 export GOTOOLCHAIN CC PKG_CONFIG
 
-.PHONY: build test test-race vet lint fmt fmt-check check verify fuzz fuzz-smoke native-check test-gnome test-gnome-race known-defects acceptance
+.PHONY: build test test-race vet lint lint-install lint-version fmt fmt-check check verify fuzz fuzz-smoke native-check test-gnome test-gnome-race known-defects acceptance
 
 FUZZ_TIME ?= 30s
 FUZZ_SMOKE_TIME ?= 5s
+
+GOLANGCI_LINT ?= golangci-lint
+override GOLANGCI_LINT_VERSION := 2.15.0
 
 build:
 	$(GO) build -trimpath -o bin/dottie ./cmd/dottie
@@ -23,7 +26,18 @@ vet:
 	$(GO) vet ./...
 
 lint:
-	golangci-lint run
+	$(GOLANGCI_LINT) run
+
+lint-install:
+	$(GO) install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v$(GOLANGCI_LINT_VERSION)
+
+lint-version:
+	@actual="$$($(GOLANGCI_LINT) --version 2>/dev/null | sed -n 's/^.* has version \([^ ]*\) .*$$/\1/p')"; \
+	if [ "$$actual" != "$(GOLANGCI_LINT_VERSION)" ]; then \
+		printf 'golangci-lint: pinned %s, found %s\n' '$(GOLANGCI_LINT_VERSION)' "$${actual:-nothing}" >&2; \
+		printf 'install the pinned build with make lint-install, or point GOLANGCI_LINT at it\n' >&2; \
+		exit 1; \
+	fi
 
 fmt:
 	gofmt -w cmd internal
