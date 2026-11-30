@@ -278,3 +278,60 @@ func TestPullRefusesAPublishedSettingsTargetWithoutASettingsBackend(t *testing.T
 	require.NoError(t, err)
 	assert.False(t, inspection.Present)
 }
+
+func TestPullRefusesASettingsPlanWithoutCommittingTheAdoption(t *testing.T) {
+	fixture := newPullTestFixture(t)
+	fixture.configure(t, config.Review)
+	view, reader := pullTestMixedView(t, fixture, []publication.SnapshotSetting{{
+		SchemaID: "org.gnome.desktop.interface",
+		Path:     "/org/gnome/desktop/interface/",
+		Key:      "clock-format",
+		State:    model.SettingPresent,
+		Value:    &model.VariantValue{Type: "s", Text: "'24h'"},
+	}})
+	reader.mu.Lock()
+	reader.view = view
+	reader.mu.Unlock()
+	backend := newPullTestSettingsBackend()
+
+	var stdout, stderr bytes.Buffer
+	code := 0
+	command := newPullTestCommandWithSettings(
+		t, fixture, &stdout, &stderr, &code, reader, pullTestSettingsPort{backend: backend},
+	)
+	code = runPullForTest(
+		command, &code,
+		"--did", pullTestDID, "--vault", pullTestVaultHex(), "--settings", "desktop=appearance",
+	)
+	require.Equal(t, 0, code, stderr.String())
+	token := pullTestConfirmation(t, stdout.String())
+	stored, err := config.Load(fixture.paths)
+	require.NoError(t, err)
+	_, found := stored.Target("desktop")
+	assert.False(t, found, "the unconfirmed adoption wrote the target")
+
+	stdout.Reset()
+	stderr.Reset()
+	code = 0
+	command = newPullTestCommandWithSettings(
+		t, fixture, &stdout, &stderr, &code, reader, pullTestSettingsPort{backend: backend},
+	)
+	code = runPullForTest(
+		command, &code,
+		"--did", pullTestDID, "--vault", pullTestVaultHex(), "--settings", "desktop=appearance",
+		"--confirm", token,
+	)
+	require.Equal(t, 3, code, stdout.String())
+	assert.Contains(t, stderr.String(), "the published settings cannot be applied")
+	stored, err = config.Load(fixture.paths)
+	require.NoError(t, err)
+	_, found = stored.Target("desktop")
+	assert.False(t, found, "a refused settings plan committed the adopted target anyway")
+	assert.Empty(t, backend.sets, "a refused plan wrote settings")
+
+	inspection, err := publicationstate.Inspect(
+		context.Background(), fixture.paths.PublicationStateDir(), fixture.binding,
+	)
+	require.NoError(t, err)
+	assert.False(t, inspection.Present, "a refused settings plan advanced the floor")
+}

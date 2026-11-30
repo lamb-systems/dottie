@@ -149,7 +149,9 @@ with a category selection, which resolves from the local catalog into the approv
 digest the plan shows; the record cannot choose categories, approval or a matrix version. Proposed
 roots are resolved and validated before that confirmation but their contents are not captured: the
 plan that reads a target is composed only after adoption is confirmed, and its confirmation binds
-the resolved root or the derived settings policy. Adopted targets use review mode and no excludes,
+the resolved root or the derived settings policy. A preset named in the command is local catalog data:
+it supplies the roots, excludes or category set that go through those same checks, and the record
+still cannot choose categories. Adopted targets use review mode and no excludes,
 targets that cannot be resolved are skipped and reported rather than adopted, and the sync path
 refuses adoption because its push half is already composed. An existing target is left alone: the
 published portable root must equal the local one, so a record cannot redirect it, and a root that

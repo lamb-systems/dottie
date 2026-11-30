@@ -17,6 +17,7 @@ import (
 	"github.com/lamb-systems/dottie/internal/config"
 	"github.com/lamb-systems/dottie/internal/model"
 	"github.com/lamb-systems/dottie/internal/platform"
+	"github.com/lamb-systems/dottie/internal/preset"
 	"github.com/lamb-systems/dottie/internal/source/gnome/matrix"
 )
 
@@ -249,6 +250,18 @@ func TestTargetsUsageErrors(t *testing.T) {
 		{"add", "--id", "x", "--id", "y", "/tmp/path"},
 		{"add", "--mode", "review", "--mode", "backup-only", "/tmp/path"},
 		{"add", "/tmp/path", "/tmp/extra"},
+		{"add", "--source", "bogus", "/tmp/path"},
+		{"add", "--source=", "/tmp/path"},
+		{"add", "--preset=", "/tmp/path"},
+		{"add", "--category=", "/tmp/path"},
+		{"add", "--source", "gnome", "--id", "d", "/tmp/path"},
+		{"add", "--source", "gnome", "--id", "d"},
+		{"add", "--source", "gnome", "--preset", "gnome"},
+		{"add", "--source", "files", "--preset", "gnome"},
+		{"add", "--preset", "neovim", "/tmp/path"},
+		{"add", "--category", "fonts", "/tmp/path"},
+		{"add", "--source", "gnome", "--id", "d", "--preset", "gnome", "--exclude", "x"},
+		{"add", "--source", "gnome", "--id", "d", "--preset", "gnome", "--category", "fonts"},
 		{"remove"},
 		{"remove", "x", "extra"},
 		{"mode", "x"},
@@ -624,4 +637,135 @@ func TestTargetsApproveRefusesAFileTargetAndUnknownCategories(t *testing.T) {
 	code, _, stderr = invokeTargets(env, "approve", "--category", "appearance")
 	assert.Equal(t, 2, code)
 	assert.Contains(t, stderr, "--id")
+}
+
+func TestTargetsAddSettingsTargetFromThePresetCatalog(t *testing.T) {
+	paths, env := cliEnvironment(t)
+	code, out, stderr := invokeTargets(env, "add", "--id", "desktop", "--preset", "gnome")
+	require.Equal(t, 0, code, stderr)
+	assert.True(
+		t,
+		strings.HasPrefix(out, "added desktop (gnome, categories=appearance,clock,fonts, matrix=1, digest="),
+		out,
+	)
+	assert.Contains(t, out, ", mode review)\n", out)
+
+	stored, err := config.Load(paths)
+	require.NoError(t, err)
+	require.Len(t, stored.Targets, 1)
+	target := stored.Targets[0]
+	assert.Equal(t, "desktop", target.ID)
+	assert.Equal(t, model.SourceGNOME, target.Source)
+	assert.Empty(t, target.Mode, "mode was defaulted into the configuration")
+	want, err := config.ApprovedGNOMEPolicy([]string{"appearance", "fonts", "clock"})
+	require.NoError(t, err)
+	require.NotNil(t, target.GNOMEPolicy)
+	assert.Equal(t, want, *target.GNOMEPolicy, "preset policy")
+
+	configPath := filepath.Join(paths.AppConfigDir(), config.FileName)
+	before, err := os.ReadFile(configPath)
+	require.NoError(t, err)
+	code, out, stderr = invokeTargets(env, "add", "--id", "desktop", "--preset", "gnome")
+	require.Equal(t, 0, code, stderr)
+	assert.True(t, strings.HasPrefix(out, "already approved desktop ("), out)
+	after, err := os.ReadFile(configPath)
+	require.NoError(t, err)
+	assert.Equal(t, before, after, "a matching add rewrote the configuration")
+
+	code, out, stderr = invokeTargets(
+		env,
+		"add", "--source", "gnome", "--id", "desktop",
+		"--category", "fonts", "--category", "appearance", "--category", "clock",
+	)
+	require.Equal(t, 0, code, stderr)
+	assert.True(t, strings.HasPrefix(out, "already approved desktop ("), out)
+
+	code, _, stderr = invokeTargets(env, "add", "--source", "gnome", "--id", "desktop", "--category", "fonts")
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stderr, "use 'targets approve'")
+}
+
+func TestTargetsAddFilesTargetFromAPreset(t *testing.T) {
+	paths, env := cliEnvironment(t)
+	code, out, stderr := invokeTargets(env, "add", "--preset", "neovim")
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, "added neovim (files:xdg-config/nvim, mode review)\n", out)
+
+	stored, err := config.Load(paths)
+	require.NoError(t, err)
+	require.Len(t, stored.Targets, 1)
+	target := stored.Targets[0]
+	assert.Equal(t, "neovim", target.ID)
+	require.NotNil(t, target.Root)
+	assert.Equal(t, model.RootXDGConfig, target.Root.Base)
+	assert.Equal(t, "nvim", target.Root.Path)
+	assert.Equal(t, model.SelectionDirectory, target.Root.Kind)
+	assert.Equal(t, []string{".git", ".git/**"}, target.Root.Exclude)
+
+	code, _, stderr = invokeTargets(env, "add", "--preset", "neovim", "--exclude", "vendor")
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stderr, "already belongs to neovim")
+}
+
+func TestTargetsAddFilesTargetFromAPresetOverridesTheIDAndMergesExcludes(t *testing.T) {
+	paths, env := cliEnvironment(t)
+	code, out, stderr := invokeTargets(env, "add", "--preset", "neovim", "--id", "mine", "--exclude", "vendor")
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, "added mine (files:xdg-config/nvim, mode review)\n", out)
+
+	stored, err := config.Load(paths)
+	require.NoError(t, err)
+	require.Len(t, stored.Targets, 1)
+	assert.Equal(t, "mine", stored.Targets[0].ID)
+	assert.Equal(t, []string{".git", ".git/**", "vendor"}, stored.Targets[0].Root.Exclude)
+}
+
+func TestTargetsAddFilesTargetFromAPresetRefusesAnEscapingRoot(t *testing.T) {
+	paths, env := cliEnvironment(t)
+	outside := t.TempDir()
+	require.NoError(t, os.Symlink(outside, filepath.Join(paths.ConfigHome, "nvim")))
+
+	code, _, stderr := invokeTargets(env, "add", "--preset", "neovim")
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stderr, "inside HOME or XDG_CONFIG_HOME")
+}
+
+func TestTargetsAddSettingsTargetRefusesAnIDUsedByFiles(t *testing.T) {
+	paths, env := cliEnvironment(t)
+	selected := filepath.Join(paths.Home, "dotfiles")
+	require.NoError(t, os.Mkdir(selected, 0o700))
+	code, _, stderr := invokeTargets(env, "add", "--id", "desktop", selected)
+	require.Equal(t, 0, code, stderr)
+
+	code, _, stderr = invokeTargets(env, "add", "--id", "desktop", "--preset", "gnome")
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stderr, "already a files target")
+}
+
+func TestFilesPresetRootRefusesMoreThanOneRoot(t *testing.T) {
+	twoRoots := preset.Preset{ID: "pair", Roots: []preset.Root{
+		{Base: model.RootHome, Path: "a", Kind: model.SelectionDirectory},
+		{Base: model.RootHome, Path: "b", Kind: model.SelectionDirectory},
+	}}
+	_, err := filesPresetRoot(&twoRoots)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "multi-root files presets are not supported")
+
+	single := preset.Preset{ID: "one", Roots: []preset.Root{
+		{Base: model.RootHome, Path: "a", Kind: model.SelectionDirectory},
+	}}
+	root, err := filesPresetRoot(&single)
+	require.NoError(t, err)
+	assert.Equal(t, "a", root.Path)
+}
+
+func TestTargetsAddRefusesUnknownPresetsAndCategories(t *testing.T) {
+	_, env := cliEnvironment(t)
+	code, _, stderr := invokeTargets(env, "add", "--preset", "nope")
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stderr, `unknown preset "nope" (known ids: gnome, kitty, neovim, sway)`)
+
+	code, _, stderr = invokeTargets(env, "add", "--source", "gnome", "--id", "d", "--category", "bogus")
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stderr, `known categories: appearance, clock, fonts`)
 }

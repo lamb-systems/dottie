@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	urfave "github.com/urfave/cli/v3"
 
 	"github.com/lamb-systems/dottie/internal/config"
 	"github.com/lamb-systems/dottie/internal/model"
@@ -1288,4 +1290,61 @@ func TestPullAppliesAPackedHeadOverAnEntriesBaseWithPackedSemantics(t *testing.T
 	info, err := os.Lstat(fixture.targetPath("private"))
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+}
+
+func TestPullSettingsPresetAliasParsesAndResolves(t *testing.T) {
+	selections, err := parsePullSettings([]string{"desktop=@gnome", "other=appearance,clock"})
+	require.NoError(t, err)
+	assert.Equal(t, []pullSettingsSelection{
+		{TargetID: "desktop", Preset: "gnome"},
+		{TargetID: "other", Categories: []string{"appearance", "clock"}},
+	}, selections)
+
+	resolved, err := resolvePullSettingsPresets(selections)
+	require.NoError(t, err)
+	assert.Equal(t, []pullSettingsSelection{
+		{TargetID: "desktop", Categories: []string{"appearance", "fonts", "clock"}},
+		{TargetID: "other", Categories: []string{"appearance", "clock"}},
+	}, resolved)
+
+	for _, value := range [][]string{
+		{"desktop=@"},
+		{"desktop=@gnome,clock"},
+		{"desktop=clock,@gnome"},
+		{"desktop=@gnome", "desktop=clock"},
+	} {
+		_, err := parsePullSettings(value)
+		require.Error(t, err, "%v", value)
+		assert.Contains(t, err.Error(), "usage:", "%v", value)
+	}
+}
+
+func TestPullSettingsPresetAliasRefusesAnUnusablePreset(t *testing.T) {
+	for _, presetID := range []string{"nope", "neovim"} {
+		_, err := resolvePullSettingsPresets([]pullSettingsSelection{{TargetID: "desktop", Preset: presetID}})
+		require.Error(t, err, presetID)
+		exit, ok := errors.AsType[urfave.ExitCoder](err)
+		require.True(t, ok, presetID)
+		assert.Equal(t, 3, exit.ExitCode(), presetID)
+		assert.Contains(t, err.Error(), "pull refused: ", presetID)
+	}
+}
+
+func TestPullAcceptsASettingsPresetAliasOnAFileSetPosition(t *testing.T) {
+	fixture := newPullTestFixture(t)
+	fileSet := newCLIFileSetPublication(t, fixture.binding)
+	reader := fileSetTestReader(fileSet)
+
+	code, stdout, stderr := runPullFileSetStep(
+		t,
+		fixture,
+		reader,
+		"--did", pullTestDID,
+		"--vault", pullTestVaultHex(),
+		"--settings", "desktop=@gnome",
+	)
+	require.Equal(t, 3, code, stdout)
+	assert.Contains(t, stderr, "the published position names no settings target desktop")
+	assert.NotContains(t, stderr, "unknown preset")
+	assert.NotContains(t, stderr, "usage:")
 }

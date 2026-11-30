@@ -50,12 +50,17 @@ CGO is optional. Without `gsettings` you get the files provider and nothing more
 ```
 dottie account login --handle you.example.com
 dottie targets add --id niri ~/.config/niri
+dottie targets add --preset neovim            # the same, with the root and excludes from the catalog
+dottie targets add --id desktop --preset gnome
 dottie account bootstrap --vault-name main --device-id laptop
 dottie push
 dottie push --confirm <token from the previous output>
 # or, in one step:
 dottie push --non-interactive
 ```
+
+`--preset` reads a reviewed entry from the catalog Dottie ships, so the files roots, their excludes
+and the GNOME category set come from data instead of flags.
 
 On the second machine, log in and run `pull`. It finds the vault from what you published, so there
 is no fingerprint to copy across. A packed position names the targets it carries: files targets come
@@ -69,12 +74,14 @@ inside HOME or the XDG configuration home, and apply creates the missing directo
 mode `0755`. A published path whose containing path lies outside both bases is skipped and reported
 instead of guessed, so `pull` on a machine with an empty home provisions the whole published list.
 A settings target is adopted only when you name it with
-`--settings <id>=CATEGORY[,CATEGORY]`, which resolves against the local catalog into the approved
-category set and key digest shown in the plan. Anything else is reported and skipped, and a target
+`--settings <id>=CATEGORY[,CATEGORY]` or `<id>=@PRESET`, which resolves against the local category
+catalog into the approved key set and digest shown in the plan; the preset alias is shorthand for the
+same local resolution, and the record still cannot choose categories. Anything else is reported and skipped, and a target
 that already matches a configured one is left alone.
 
-If the resulting configuration would have to apply a settings target and your build cannot write
-settings, adoption is refused before a token is printed. If your local files differ from the
+Repeat the same `--settings` value on the confirmation run: the token binds the selection it
+resolved. If the resulting configuration would have to apply a settings target and your build cannot
+write settings, adoption is refused before a token is printed. If your local files differ from the
 published ones and there is no history to compare, pull refuses and names the files. It will not
 overwrite something you edited, and it will not merge.
 

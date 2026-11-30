@@ -15,6 +15,7 @@ import (
 	"github.com/lamb-systems/dottie/internal/config"
 	"github.com/lamb-systems/dottie/internal/model"
 	"github.com/lamb-systems/dottie/internal/platform"
+	"github.com/lamb-systems/dottie/internal/preset"
 	"github.com/lamb-systems/dottie/internal/service"
 	"github.com/lamb-systems/dottie/internal/source/gnome/matrix"
 	"github.com/lamb-systems/dottie/internal/state"
@@ -49,6 +50,9 @@ func newTargetsCommand(stdout, stderr io.Writer, env func(string) string, exitCo
 	modeFlag := &urfave.StringFlag{Name: "mode", Usage: "target consent mode", OnlyOnce: true}
 	excludeFlag := &urfave.StringSliceFlag{Name: "exclude", Usage: "file exclusion pattern"}
 	categoryFlag := &urfave.StringSliceFlag{Name: "category", Usage: "GNOME category identifier"}
+	sourceFlag := &urfave.StringFlag{Name: "source", Usage: "target source: files or gnome", OnlyOnce: true}
+	presetFlag := &urfave.StringFlag{Name: "preset", Usage: "preset identifier", OnlyOnce: true}
+	addCategoryFlag := &urfave.StringSliceFlag{Name: "category", Usage: "GNOME category identifier"}
 
 	list := commandOptions(&urfave.Command{
 		Name: "list",
@@ -65,41 +69,36 @@ func newTargetsCommand(stdout, stderr io.Writer, env func(string) string, exitCo
 	})
 
 	add := commandOptions(&urfave.Command{
-		Name:                      "add",
-		Flags:                     []urfave.Flag{idFlag, modeFlag, excludeFlag},
+		Name: "add",
+		Flags: []urfave.Flag{
+			idFlag, modeFlag, excludeFlag, sourceFlag, presetFlag, addCategoryFlag,
+		},
 		DisableSliceFlagSeparator: true,
 		Action: func(ctx context.Context, command *urfave.Command) error {
 			options := addOptions{
-				id:       command.String("id"),
-				idSet:    command.IsSet("id"),
-				mode:     config.Mode(command.String("mode")),
-				modeSet:  command.IsSet("mode"),
-				excludes: command.StringSlice("exclude"),
+				id:         command.String("id"),
+				idSet:      command.IsSet("id"),
+				mode:       config.Mode(command.String("mode")),
+				modeSet:    command.IsSet("mode"),
+				excludes:   command.StringSlice("exclude"),
+				source:     command.String("source"),
+				sourceSet:  command.IsSet("source"),
+				preset:     command.String("preset"),
+				presetSet:  command.IsSet("preset"),
+				categories: command.StringSlice("category"),
 			}
-			if options.idSet && options.id == "" {
-				return usageExit("missing value for --id")
+			if err := validateAddOptions(options); err != nil {
+				return err
 			}
-			if options.modeSet && options.mode == "" {
-				return usageExit("missing value for --mode")
-			}
-			if slices.Contains(options.excludes, "") {
-				return usageExit("missing value for --exclude")
-			}
-			if options.modeSet && !validMode(options.mode) {
-				return urfave.Exit(modeError{value: string(options.mode)}.Error(), 1)
-			}
-			if command.NArg() != 1 {
-				return usageExit("targets add requires exactly one selection path")
-			}
-			selectionPath := command.Args().First()
-			if !filepath.IsAbs(selectionPath) {
-				return usageExit("selection path must be absolute")
+			selection, err := resolveAddSelection(options, command.Args().Slice())
+			if err != nil {
+				return err
 			}
 			output, err := updateTargetsConfig(
 				ctx,
 				env,
 				func(paths platform.Paths, current config.Config) (config.Config, string, error) {
-					return addTarget(options, selectionPath, paths, current)
+					return addTarget(options, selection, paths, current)
 				},
 			)
 			if err != nil {
@@ -276,20 +275,77 @@ func listTargets(current config.Config) string {
 	return output.String()
 }
 
+func filesPresetRoot(p *preset.Preset) (preset.Root, error) {
+	if p == nil {
+		return preset.Root{}, urfave.Exit("files preset is required", 1)
+	}
+	if len(p.Roots) != 1 {
+		return preset.Root{}, urfave.Exit(
+			fmt.Sprintf(
+				"preset %s declares %d roots; multi-root files presets are not supported",
+				escapeField(p.ID),
+				len(p.Roots),
+			),
+			1,
+		)
+	}
+	return p.Roots[0], nil
+}
+
 func addTarget(
 	options addOptions,
-	selectionPath string,
+	selection addSelection,
 	paths platform.Paths,
 	current config.Config,
 ) (config.Config, string, error) {
-	root, err := config.ResolveSelection(paths, selectionPath)
-	if err != nil {
-		return current, "", urfave.Exit(err.Error(), 1)
+	if selection.source == sourceGNOME {
+		return addSettingsTarget(options, selection, paths, current)
 	}
-	root.Exclude = append([]string(nil), options.excludes...)
-	root.Exclude = uniqueStrings(root.Exclude)
-	id := options.id
-	if !options.idSet {
+	return addFilesTarget(options, selection, paths, current)
+}
+
+func addFilesTarget(
+	options addOptions,
+	selection addSelection,
+	paths platform.Paths,
+	current config.Config,
+) (config.Config, string, error) {
+	var root config.Root
+	requestedID := options.id
+	requestedExcludes := len(options.excludes) > 0
+	if selection.preset != nil {
+		declared := selection.preset.Roots[0]
+		absolute := filepath.Join(rootBasePath(paths, declared.Base), filepath.FromSlash(declared.Path))
+		resolved, err := config.ResolveSelectionForAdoption(paths, absolute, declared.Kind)
+		if err != nil {
+			return current, "", urfave.Exit(err.Error(), 1)
+		}
+		if resolved.Base != declared.Base || resolved.Path != declared.Path || resolved.Kind != declared.Kind {
+			return current, "", urfave.Exit(
+				"preset "+escapeField(selection.preset.ID)+" root resolves to files:"+
+					escapeField(string(resolved.Base)+"/"+resolved.Path)+" here and cannot be added as files:"+
+					escapeField(string(declared.Base)+"/"+declared.Path),
+				1,
+			)
+		}
+		root = resolved
+		root.Exclude = uniqueStrings(
+			append(append([]string(nil), declared.Exclude...), options.excludes...),
+		)
+		requestedExcludes = true
+		if !options.idSet {
+			requestedID = selection.preset.ID
+		}
+	} else {
+		resolved, err := config.ResolveSelection(paths, selection.path)
+		if err != nil {
+			return current, "", urfave.Exit(err.Error(), 1)
+		}
+		root = resolved
+		root.Exclude = uniqueStrings(append([]string(nil), options.excludes...))
+	}
+	id := requestedID
+	if id == "" {
 		id = config.DeriveID(root.Base, root.Path)
 	}
 	target := config.Target{ID: id, Source: model.SourceFiles, Root: &root}
@@ -303,8 +359,8 @@ func addTarget(
 		if !sameRoot(existing.Root, target.Root) {
 			continue
 		}
-		if (options.idSet && options.id != existing.ID) || (options.modeSet && options.mode != existing.Mode) ||
-			(len(options.excludes) > 0 && !sameStrings(uniqueStrings(options.excludes), existingExcludes(existing.Root))) {
+		if (requestedID != "" && requestedID != existing.ID) || (options.modeSet && options.mode != existing.Mode) ||
+			(requestedExcludes && !sameStrings(root.Exclude, existingExcludes(existing.Root))) {
 			return current, "", urfave.Exit(
 				fmt.Sprintf(
 					"selection already belongs to %s; use 'targets mode' or 'targets remove' to change it",
@@ -329,6 +385,62 @@ func addTarget(
 	), nil
 }
 
+func addSettingsTarget(
+	options addOptions,
+	selection addSelection,
+	paths platform.Paths,
+	current config.Config,
+) (config.Config, string, error) {
+	policy, err := config.ApprovedGNOMEPolicy(selection.categories)
+	if err != nil {
+		return current, "", urfave.Exit(err.Error(), 1)
+	}
+	if existing, found := current.Target(options.id); found {
+		if existing.Source != model.SourceGNOME {
+			return current, "", urfave.Exit(
+				"target "+escapeField(options.id)+" is already a "+escapeField(string(existing.Source))+
+					" target; remove it first",
+				1,
+			)
+		}
+		if sameGNOMEPolicy(existing.GNOMEPolicy, policy) {
+			return current, "already approved " + escapeField(options.id) + " (" +
+				gnomePolicySummary(policy) + ")\n", nil
+		}
+		return current, "", urfave.Exit(
+			"target "+escapeField(options.id)+" already exists; use 'targets approve' to change its categories",
+			1,
+		)
+	}
+	target := config.Target{ID: options.id, Source: model.SourceGNOME, GNOMEPolicy: &policy}
+	if options.modeSet {
+		target.Mode = options.mode
+	}
+	if err := (config.Config{Version: config.Version, Targets: []config.Target{target}}).Validate(); err != nil {
+		return current, "", urfave.Exit(err.Error(), 1)
+	}
+	if err := config.CheckAddition(current, paths, target); err != nil {
+		return current, "", urfave.Exit(err.Error(), 1)
+	}
+	current.Targets = append(current.Targets, target)
+	mode := target.ModeOrDefault(current.Defaults)
+	return current, fmt.Sprintf(
+		"added %s (gnome, %s, mode %s)\n",
+		escapeField(options.id),
+		gnomePolicySummary(policy),
+		escapeField(string(mode)),
+	), nil
+}
+
+func gnomePolicySummary(policy config.GNOMEPolicy) string {
+	return fmt.Sprintf(
+		"categories=%s, matrix=%d, digest=%s",
+		escapeField(strings.Join(policy.Categories, ",")),
+		policy.MatrixVersion,
+		escapeField(policy.KeyDigest),
+	)
+}
+
 type modeError struct{ value string }
 
 func (e modeError) Error() string {
@@ -336,11 +448,135 @@ func (e modeError) Error() string {
 }
 
 type addOptions struct {
-	id       string
-	idSet    bool
-	mode     config.Mode
-	modeSet  bool
-	excludes []string
+	id         string
+	idSet      bool
+	mode       config.Mode
+	modeSet    bool
+	excludes   []string
+	source     string
+	sourceSet  bool
+	preset     string
+	presetSet  bool
+	categories []string
+}
+
+const (
+	sourceFiles = "files"
+	sourceGNOME = "gnome"
+)
+
+type addSelection struct {
+	source     string
+	path       string
+	preset     *preset.Preset
+	categories []string
+}
+
+func validateAddOptions(options addOptions) error {
+	if options.idSet && options.id == "" {
+		return usageExit("missing value for --id")
+	}
+	if options.modeSet && options.mode == "" {
+		return usageExit("missing value for --mode")
+	}
+	if slices.Contains(options.excludes, "") {
+		return usageExit("missing value for --exclude")
+	}
+	if options.modeSet && !validMode(options.mode) {
+		return urfave.Exit(modeError{value: string(options.mode)}.Error(), 1)
+	}
+	if options.sourceSet && options.source == "" {
+		return usageExit("missing value for --source")
+	}
+	if options.sourceSet && options.source != sourceFiles && options.source != sourceGNOME {
+		return usageExit("unknown source " + escapeField(options.source) + "; use files or gnome")
+	}
+	if options.presetSet && options.preset == "" {
+		return usageExit("missing value for --preset")
+	}
+	if slices.Contains(options.categories, "") {
+		return usageExit("missing value for --category")
+	}
+	return nil
+}
+
+func resolveAddSelection(options addOptions, arguments []string) (addSelection, error) {
+	selection := addSelection{source: sourceFiles}
+	if options.presetSet {
+		selected, err := preset.Lookup(options.preset)
+		if err != nil {
+			return addSelection{}, urfave.Exit(err.Error(), 1)
+		}
+		selection.preset = &selected
+		selection.source = string(selected.Source)
+	}
+	if options.sourceSet && selection.source != options.source {
+		if selection.preset != nil {
+			return addSelection{}, usageExit(
+				"preset " + escapeField(selection.preset.ID) + " declares source " +
+					escapeField(string(selection.preset.Source)) + ", not " + escapeField(options.source),
+			)
+		}
+		selection.source = options.source
+	}
+	if selection.source == sourceGNOME {
+		return resolveGNOMEAddSelection(options, selection, arguments)
+	}
+	return resolveFilesAddSelection(options, selection, arguments)
+}
+
+func resolveGNOMEAddSelection(
+	options addOptions,
+	selection addSelection,
+	arguments []string,
+) (addSelection, error) {
+	if len(arguments) != 0 {
+		return addSelection{}, usageExit("targets add --source gnome takes no selection path")
+	}
+	if !options.idSet {
+		return addSelection{}, usageExit("targets add --source gnome requires --id")
+	}
+	if selection.preset != nil && len(options.categories) != 0 {
+		return addSelection{}, usageExit("targets add takes --preset or --category, not both")
+	}
+	if selection.preset == nil && len(options.categories) == 0 {
+		return addSelection{}, usageExit("targets add --source gnome requires --preset or --category")
+	}
+	if len(options.excludes) != 0 {
+		return addSelection{}, usageExit("targets add --source gnome does not take --exclude")
+	}
+	if selection.preset != nil {
+		selection.categories = append([]string(nil), selection.preset.Categories...)
+		return selection, nil
+	}
+	selection.categories = append([]string(nil), options.categories...)
+	return selection, nil
+}
+
+func resolveFilesAddSelection(options addOptions, selection addSelection, arguments []string) (
+	addSelection,
+	error,
+) {
+	if len(options.categories) != 0 {
+		return addSelection{}, usageExit("targets add --category requires --source gnome")
+	}
+	if selection.preset != nil {
+		if len(arguments) != 0 {
+			return addSelection{}, usageExit("targets add takes a selection path or --preset, not both")
+		}
+		if _, err := filesPresetRoot(selection.preset); err != nil {
+			return addSelection{}, err
+		}
+		return selection, nil
+	}
+	if len(arguments) != 1 {
+		return addSelection{}, usageExit("targets add requires exactly one selection path")
+	}
+	if !filepath.IsAbs(arguments[0]) {
+		return addSelection{}, usageExit("selection path must be absolute")
+	}
+	selection.path = arguments[0]
+	return selection, nil
 }
 
 func validMode(mode config.Mode) bool {
@@ -393,12 +629,7 @@ func approveGNOMETarget(id string, categories []string, current config.Config) (
 	if err != nil {
 		return current, "", urfave.Exit(err.Error(), 1)
 	}
-	summary := fmt.Sprintf(
-		"categories=%s, matrix=%d, digest=%s",
-		escapeField(strings.Join(policy.Categories, ",")),
-		policy.MatrixVersion,
-		escapeField(policy.KeyDigest),
-	)
+	summary := gnomePolicySummary(policy)
 	for index := range current.Targets {
 		target := current.Targets[index]
 		if target.ID != id {
