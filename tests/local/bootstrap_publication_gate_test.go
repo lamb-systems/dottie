@@ -3,10 +3,7 @@
 package local_test
 
 import (
-	"bytes"
 	"context"
-	"crypto/ed25519"
-	"errors"
 	"os"
 	"path/filepath"
 	"sort"
@@ -25,7 +22,6 @@ import (
 	"github.com/lamb-systems/dottie/internal/remote/atproto/atprototest"
 	"github.com/lamb-systems/dottie/internal/service"
 	"github.com/lamb-systems/dottie/internal/state"
-	"github.com/lamb-systems/dottie/internal/vault"
 )
 
 const (
@@ -51,56 +47,6 @@ var bootstrapGateLegacyCollections = []string{
 	atproto.VaultCertificateNSID,
 	atproto.VaultCheckpointNSID,
 	atproto.VaultAttestationNSID,
-}
-
-type bootstrapGateKeyring struct {
-	items map[string]vault.DeviceMaterial
-}
-
-func (keyring *bootstrapGateKeyring) LoadDeviceKeys(
-	_ context.Context,
-	vaultID [32]byte,
-	deviceID string,
-) (vault.DeviceMaterial, error) {
-	if vaultID == ([32]byte{}) {
-		return vault.DeviceMaterial{}, platform.ErrKeyringItemNotFound
-	}
-	device, exists := keyring.items[deviceID]
-	if !exists {
-		return vault.DeviceMaterial{}, platform.ErrKeyringItemNotFound
-	}
-	return device, nil
-}
-
-func (keyring *bootstrapGateKeyring) StoreDeviceKeys(
-	_ context.Context,
-	vaultID [32]byte,
-	device vault.DeviceMaterial,
-) error {
-	if vaultID == ([32]byte{}) || device.DeviceID == "" {
-		return errors.New("invalid synthetic device keys")
-	}
-	keyring.items[device.DeviceID] = device
-	return nil
-}
-
-func (keyring *bootstrapGateKeyring) LoadDeviceKeysForVault(
-	_ context.Context,
-	vaultID [32]byte,
-) ([]vault.DeviceMaterial, error) {
-	if vaultID == ([32]byte{}) || len(keyring.items) == 0 {
-		return nil, platform.ErrKeyringItemNotFound
-	}
-	devices := make([]vault.DeviceMaterial, 0, len(keyring.items))
-	for _, device := range keyring.items {
-		devices = append(devices, device)
-	}
-	return devices, nil
-}
-
-func (keyring *bootstrapGateKeyring) DeleteDeviceKeys(_ context.Context, _ [32]byte, deviceID string) error {
-	delete(keyring.items, deviceID)
-	return nil
 }
 
 type bootstrapGatePreflight struct {
@@ -205,10 +151,9 @@ func TestBootstrappedAccountPublishesOnlyV2AndPullsIntoASecondHome(t *testing.T)
 	stateStore, err := state.Open(source.paths)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, stateStore.Close()) })
-	keyring := &bootstrapGateKeyring{items: make(map[string]vault.DeviceMaterial)}
 	clock := func() time.Time { return time.Unix(1_800_000_000, 0) }
 	coordinator, err := service.NewCoordinator(service.Dependencies{
-		Config: service.FileConfigPort{Paths: source.paths}, State: stateStore, DeviceKeys: keyring,
+		Config: service.FileConfigPort{Paths: source.paths}, State: stateStore,
 		GenesisPreflight: bootstrapGatePreflight{reader: reader, transport: pds, did: bootstrapGateDID},
 		Paths:            source.paths, Clock: clock,
 	})
@@ -218,18 +163,9 @@ func TestBootstrappedAccountPublishesOnlyV2AndPullsIntoASecondHome(t *testing.T)
 	require.NoError(t, err)
 	require.Contains(t, seeded.Membership(), atproto.RecordKey{Collection: "app.bsky.actor.profile", RKey: "self"})
 	require.NoError(t, coordinator.PreflightVault(ctx))
-	signing, recipient, err := vault.GenerateDeviceKeys()
-	require.NoError(t, err)
-	t.Cleanup(func() { clear(signing) })
-	device := vault.DeviceMaterial{
-		DeviceID:  bootstrapGateDeviceID,
-		KeyID:     bytes.Clone(signing.Public().(ed25519.PublicKey)),
-		Signing:   signing,
-		Recipient: recipient,
-	}
 	result, err := coordinator.InitializeVault(
 		ctx,
-		service.BootstrapRequest{VaultName: bootstrapGateVault, Device: device},
+		service.BootstrapRequest{VaultName: bootstrapGateVault, DeviceID: bootstrapGateDeviceID},
 	)
 	require.NoError(t, err)
 	require.Equal(t, service.BootstrapLocalIdentityRecorded, result.Outcome)
@@ -258,7 +194,7 @@ func TestBootstrappedAccountPublishesOnlyV2AndPullsIntoASecondHome(t *testing.T)
 		Binding: binding, DID: bootstrapGateDID, Reader: reader, Transport: pds, BlobUploadLimit: 1 << 20,
 	})
 	require.NoError(t, err)
-	blobs := atproto.VaultReader{Transport: pds, Budgets: atproto.DefaultBudgets()}
+	blobs := atproto.BlobReader{Transport: pds, Budgets: atproto.DefaultBudgets()}
 	published, err := service.NewPublicationReader(service.PublicationReaderConfig{
 		Binding: binding, DID: bootstrapGateDID,
 		Session: &atproto.Session{DID: bootstrapGateDID, Scopes: atproto.VaultScopes()},
@@ -405,7 +341,7 @@ func joinBootstrapGatePosition(
 	home *bootstrapGateHome,
 	binding publicationstate.Binding,
 	adapter *service.ATProtoMaterialTransport,
-	blobs atproto.VaultReader,
+	blobs atproto.BlobReader,
 ) publicationstate.Floor {
 	t.Helper()
 	view, err := adapter.ReadView(ctx)
@@ -440,7 +376,7 @@ func pullBootstrapGate(
 	home *bootstrapGateHome,
 	binding publicationstate.Binding,
 	adapter *service.ATProtoMaterialTransport,
-	blobs atproto.VaultReader,
+	blobs atproto.BlobReader,
 ) struct {
 	Plan     service.PublicationApplyPlan
 	Report   service.PublicationApplyReport
@@ -505,7 +441,7 @@ func bootstrapGateMaterialRead(
 	_ context.Context,
 	view publicationstate.SuppliedRepositoryView,
 	floor publicationstate.Floor,
-	blobs atproto.VaultReader,
+	blobs atproto.BlobReader,
 ) bootstrapGateMaterial {
 	t.Helper()
 	require.NotEmpty(t, view.Snapshots)

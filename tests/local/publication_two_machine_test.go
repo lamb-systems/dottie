@@ -368,7 +368,7 @@ func newPublicationTwoMachineFixture(t *testing.T) *publicationTwoMachineFixture
 	session := &atproto.Session{DID: publicationTwoMachineDID, Scopes: atproto.VaultScopes()}
 	publicationReader, err := service.NewPublicationReader(service.PublicationReaderConfig{
 		Binding: binding, DID: publicationTwoMachineDID, Session: session, Adapter: adapter,
-		Blobs: atproto.VaultReader{Transport: pds, Budgets: atproto.DefaultBudgets()},
+		Blobs: atproto.BlobReader{Transport: pds, Budgets: atproto.DefaultBudgets()},
 	})
 	require.NoError(t, err)
 	stateHome := filepath.Join(root, "coordinator")
@@ -640,7 +640,7 @@ func (fixture *publicationTwoMachineFixture) resolveRecord(
 	t.Helper()
 	return resolvedRecord(
 		t,
-		atproto.VaultReader{Transport: fixture.pds, Budgets: atproto.DefaultBudgets()},
+		atproto.BlobReader{Transport: fixture.pds, Budgets: atproto.DefaultBudgets()},
 		publicationTwoMachineDID,
 		record,
 	)

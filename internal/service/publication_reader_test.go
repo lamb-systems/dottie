@@ -118,7 +118,7 @@ func (fixture *publicationReaderFixture) readerWith(
 	t.Helper()
 	reader, err := NewPublicationReader(PublicationReaderConfig{
 		Binding: binding, DID: did, Session: session, Adapter: adapter,
-		Blobs: atproto.VaultReader{Transport: fixture.transport, Budgets: atproto.DefaultBudgets()},
+		Blobs: atproto.BlobReader{Transport: fixture.transport, Budgets: atproto.DefaultBudgets()},
 	})
 	require.NoError(t, err)
 	return reader

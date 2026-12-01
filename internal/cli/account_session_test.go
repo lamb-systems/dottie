@@ -31,7 +31,6 @@ import (
 	"github.com/lamb-systems/dottie/internal/platform"
 	"github.com/lamb-systems/dottie/internal/remote/atproto"
 	"github.com/lamb-systems/dottie/internal/state"
-	"github.com/lamb-systems/dottie/internal/vault"
 )
 
 const (
@@ -52,7 +51,7 @@ type memoryOAuthKeyring struct {
 
 func newMemoryOAuthKeyring() *memoryOAuthKeyring {
 	return &memoryOAuthKeyring{
-		memoryAccountKeyring: &memoryAccountKeyring{items: map[string]vault.DeviceMaterial{}},
+		memoryAccountKeyring: &memoryAccountKeyring{},
 		items:                make(map[string][]byte),
 	}
 }

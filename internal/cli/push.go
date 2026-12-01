@@ -638,11 +638,9 @@ func openPublicationPushSources(
 			DID:     identity.DID,
 			Session: session.Session,
 			Adapter: adapter,
-			Blobs: atproto.VaultReader{
-				Transport:        transport,
-				ObservationStore: store,
-				Budgets:          atproto.DefaultBudgets(),
-				Clock:            time.Now,
+			Blobs: atproto.BlobReader{
+				Transport: transport,
+				Budgets:   atproto.DefaultBudgets(),
 			},
 		})
 		if err != nil {

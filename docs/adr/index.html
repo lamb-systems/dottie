@@ -20,20 +20,23 @@ code { font-size: .9em }
 <p>Each record states the constraint that forced a decision, what was decided, what becomes true as a
 result, and which alternatives were rejected. Where a decision came after a wrong turn, the turn is
 recorded.</p>
+<p>The encrypted-snapshot and device-authority track (records 004, 005, 007, 014 and 015) was
+withdrawn, and its code is no longer in the tree. Records 006, 009, 010, 011, 012 and 013 keep their
+reasoning about repository verification, providers, visible states, growth and release; anything in
+them that describes an envelope, a device certificate, a checkpoint, an epoch key or a recovery kit
+describes that withdrawn track and not the shipped tool.</p>
 <ul>
-  <li><a href="004-admission-before-upload.md">004 Admit a snapshot before uploading it, on the encrypted length</a></li>
-  <li><a href="005-confidentiality-and-epochs.md">005 One defense per threat, and none of them is implemented</a></li>
   <li><a href="006-publication-contract.md">006 What a verified revision proves, and what publication records</a></li>
-  <li><a href="007-three-authorities.md">007 Account, device and recovery authority are separate</a></li>
   <li><a href="008-dependencies-and-native-boundary.md">008 Dependencies, and the two build boundaries</a></li>
   <li><a href="009-provider-support-and-evidence.md">009 Describe providers, do not label them</a></li>
   <li><a href="010-spaces.md">010 Spaces stays out of scope, with a dated reassessment</a></li>
   <li><a href="011-operator-visible-states.md">011 "local only" is not one state</a></li>
   <li><a href="012-resource-growth.md">012 Bounded proofs, bounded growth, safe pruning</a></li>
   <li><a href="013-feasibility-verdict.md">013 The feasibility verdict, in three permissions</a></li>
-  <li><a href="014-vault-state-machine.md">014 The vault authorization and key state machine</a></li>
-  <li><a href="015-envelope-and-primitives.md">015 Snapshot envelope, primitives and signed bytes</a></li>
   <li><a href="016-per-target-payloads.md">016 Publish payloads per target, not per snapshot</a></li>
+  <li><a href="017-settings-apply.md">017 Apply GNOME settings by converging to an accepted image</a></li>
+  <li><a href="018-carry-forward.md">018 Carry forward the targets a machine does not configure</a></li>
+  <li><a href="019-non-interactive-publication.md">019 Publish without the token round trip, by typed flag</a></li>
 </ul>
 <p>Decisions 001 to 003 predate this directory. Source:
 <a href="https://github.com/lamb-systems/dottie/tree/main/docs/adr">github.com/lamb-systems/dottie</a>.</p>

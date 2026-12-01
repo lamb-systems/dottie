@@ -69,14 +69,6 @@ func (coordinator *Coordinator) UpdateConfig(
 	return updated.Config, nil
 }
 
-func (coordinator *Coordinator) RecordCheckpoint(ctx context.Context, checkpoint state.VaultCheckpoint) error {
-	if err := coordinator.lock(ctx); err != nil {
-		return err
-	}
-	defer coordinator.mu.Unlock()
-	return coordinator.deps.State.PutVaultCheckpoint(ctx, checkpoint)
-}
-
 func (coordinator *Coordinator) RecordBase(ctx context.Context, targetID string, entries []model.Entry) error {
 	if err := coordinator.lock(ctx); err != nil {
 		return err

@@ -2023,7 +2023,7 @@ func productionPullRemoteFactory(openKeyring accountKeyringFactory, env func(str
 		if err != nil {
 			return fail(err)
 		}
-		blobs := atproto.VaultReader{Transport: transport, Budgets: atproto.DefaultBudgets()}
+		blobs := atproto.BlobReader{Transport: transport, Budgets: atproto.DefaultBudgets()}
 		publicationReader, err := service.NewPublicationReader(service.PublicationReaderConfig{
 			Binding: binding, DID: identity.DID, Session: session.Session, Adapter: adapter,
 			Blobs: blobs,

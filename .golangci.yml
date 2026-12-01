@@ -803,6 +803,6 @@ linters:
       # t.Fatalf so the owner can read the artifact after the run. t.TempDir()
       # cannot take a chosen root and deletes its directory when the test ends,
       # which would destroy exactly what these calls are for.
-      - path: 'internal/publicationstate/incoming_material_schema_test\.go|internal/remote/atproto/fence_live_test\.go'
+      - path: 'internal/publicationstate/incoming_material_schema_test\.go'
         linters: [ usetesting ]
         text: 'os\.MkdirTemp\(\) could be replaced by t\.TempDir\(\)'

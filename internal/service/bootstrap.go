@@ -2,12 +2,12 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 
-	"github.com/lamb-systems/dottie/internal/platform"
 	"github.com/lamb-systems/dottie/internal/state"
-	"github.com/lamb-systems/dottie/internal/vault"
 )
 
 type BootstrapOutcome string
@@ -19,18 +19,12 @@ const (
 
 type BootstrapRequest struct {
 	VaultName string
-	Device    vault.DeviceMaterial
+	DeviceID  string
 }
 
 type BootstrapResult struct {
-	Outcome   BootstrapOutcome
-	Bootstrap vault.BootstrapResult
-}
-
-type bootstrapDeviceKeyStore interface {
-	DeviceKeySource
-	StoreDeviceKeys(context.Context, [32]byte, vault.DeviceMaterial) error
-	DeleteDeviceKeys(context.Context, [32]byte, string) error
+	Outcome BootstrapOutcome
+	Vault   [32]byte
 }
 
 func (coordinator *Coordinator) PreflightVault(ctx context.Context) error {
@@ -62,33 +56,33 @@ func (coordinator *Coordinator) initializeVaultLocked(
 	if coordinator.deps.State == nil {
 		return BootstrapResult{}, errors.New("bootstrap coordinator state port is unavailable")
 	}
-	keyStore, ok := coordinator.deps.DeviceKeys.(bootstrapDeviceKeyStore)
-	if !ok {
-		return BootstrapResult{}, errors.New("device key store does not support bootstrap custody")
-	}
 	if request.VaultName == "" {
 		return BootstrapResult{}, errors.New("bootstrap vault name is required")
 	}
-	boot, err := vault.Bootstrap(request.VaultName, request.Device)
+	if request.DeviceID == "" {
+		return BootstrapResult{}, errors.New("bootstrap device id is required")
+	}
+	vaultID, err := newLocalVaultID(request.VaultName)
 	if err != nil {
 		return BootstrapResult{}, err
 	}
-	result := BootstrapResult{Outcome: BootstrapNotRecorded, Bootstrap: boot}
-	if _, err := keyStore.LoadDeviceKeys(ctx, boot.Vault, request.Device.DeviceID); err == nil {
-		return result, errors.New("device keys already exist for this vault and device")
-	} else if !errors.Is(err, platform.ErrKeyringItemNotFound) {
-		return result, fmt.Errorf("load existing device keys: %w", err)
-	}
-	if err := keyStore.StoreDeviceKeys(ctx, boot.Vault, request.Device); err != nil {
-		_ = keyStore.DeleteDeviceKeys(ctx, boot.Vault, request.Device.DeviceID)
-		return result, fmt.Errorf("store device keys before bootstrap: %w", err)
-	}
+	result := BootstrapResult{Outcome: BootstrapNotRecorded, Vault: vaultID}
 	if err := coordinator.deps.State.PutVaultSelection(ctx, state.VaultSelection{
-		Vault: boot.Vault, DeviceID: request.Device.DeviceID, RecordedAt: coordinator.deps.Clock().Unix(),
+		Vault: vaultID, DeviceID: request.DeviceID, RecordedAt: coordinator.deps.Clock().Unix(),
 	}); err != nil {
-		_ = keyStore.DeleteDeviceKeys(ctx, boot.Vault, request.Device.DeviceID)
 		return result, fmt.Errorf("record the local vault selection: %w", err)
 	}
 	result.Outcome = BootstrapLocalIdentityRecorded
 	return result, nil
+}
+
+func newLocalVaultID(vaultName string) ([32]byte, error) {
+	seed := make([]byte, 32)
+	if _, err := rand.Read(seed); err != nil {
+		return [32]byte{}, fmt.Errorf("mint a local vault identity: %w", err)
+	}
+	preimage := append([]byte("dottie/v2/vault\x00"), []byte(vaultName)...)
+	preimage = append(preimage, 0)
+	preimage = append(preimage, seed...)
+	return sha256.Sum256(preimage), nil
 }

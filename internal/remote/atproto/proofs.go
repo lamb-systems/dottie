@@ -43,11 +43,13 @@ var (
 	ErrPublicationQueued        = errors.New(
 		"publication remains queued pending provider availability or authorization",
 	)
-	ErrPublicationUnavailable    = errors.New("publication outcome could not be verified")
-	ErrPublicationRejected       = errors.New("publication was rejected")
-	ErrPublicationSuperseded     = errors.New("publication was committed but its head was superseded")
-	ErrPublicationRetryFenceLost = errors.New("publication retry lost its commit fence")
-	ErrPublicationState          = errors.New("publication attempt state could not be persisted")
+	ErrPublicationUnavailable          = errors.New("publication outcome could not be verified")
+	ErrPublicationRejected             = errors.New("publication was rejected")
+	ErrPublicationSuperseded           = errors.New("publication was committed but its head was superseded")
+	ErrPublicationRetryFenceLost       = errors.New("publication retry lost its commit fence")
+	ErrPublicationState                = errors.New("publication attempt state could not be persisted")
+	ErrBlobUploadLimitUnadvertised     = errors.New("provider blob upload limit is unadvertised")
+	ErrCandidateExceedsBlobUploadLimit = errors.New("candidate exceeds provider blob upload limit")
 )
 
 type ReadStatusError struct {

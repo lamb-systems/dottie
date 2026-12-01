@@ -13,7 +13,6 @@ import (
 	"github.com/lamb-systems/dottie/internal/model"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
 	"github.com/lamb-systems/dottie/internal/service"
-	"github.com/lamb-systems/dottie/internal/vault"
 )
 
 func TestPrivacyRenderersRespectPerSurfaceDisclosure(t *testing.T) {
@@ -57,8 +56,8 @@ func TestPrivacyRenderersRespectPerSurfaceDisclosure(t *testing.T) {
 		},
 	}
 	bootstrap := service.BootstrapResult{
-		Outcome:   service.BootstrapLocalIdentityRecorded,
-		Bootstrap: vault.BootstrapResult{Vault: [32]byte{0x01}, Anchor: [32]byte{0x02}},
+		Outcome: service.BootstrapLocalIdentityRecorded,
+		Vault:   [32]byte{0x01},
 	}
 
 	table := []struct {

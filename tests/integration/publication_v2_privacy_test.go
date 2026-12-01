@@ -138,7 +138,7 @@ type publicationPrivacyFixture struct {
 	binding       publicationstate.Binding
 	adapter       *service.ATProtoMaterialTransport
 	reader        *service.PublicationReader
-	blobs         atproto.VaultReader
+	blobs         atproto.BlobReader
 	coordinator   *service.Coordinator
 	store         *publicationstate.Store
 	records       *publicationPrivacyProposalStore
@@ -188,7 +188,7 @@ func newPublicationPrivacyFixture(
 		BlobUploadLimit: publicationPrivacyBlobLimit,
 	})
 	require.NoError(t, err)
-	blobs := atproto.VaultReader{Transport: pds, Budgets: atproto.DefaultBudgets()}
+	blobs := atproto.BlobReader{Transport: pds, Budgets: atproto.DefaultBudgets()}
 	session := &atproto.Session{DID: publicationPrivacyDID, Scopes: atproto.VaultScopes()}
 	publicationReader, err := service.NewPublicationReader(service.PublicationReaderConfig{
 		Binding: binding, DID: publicationPrivacyDID, Session: session, Adapter: adapter, Blobs: blobs,

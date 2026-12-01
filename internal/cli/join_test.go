@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -25,7 +24,6 @@ import (
 	"github.com/lamb-systems/dottie/internal/remote/atproto/atprototest"
 	"github.com/lamb-systems/dottie/internal/service"
 	"github.com/lamb-systems/dottie/internal/state"
-	"github.com/lamb-systems/dottie/internal/vault"
 )
 
 const (
@@ -35,41 +33,7 @@ const (
 	joinGateTargetID = "dotfiles"
 )
 
-type joinGateKeyring struct {
-	devices map[string]vault.DeviceMaterial
-}
-
-func (keyring *joinGateKeyring) StoreDeviceKeys(
-	_ context.Context,
-	vaultID [32]byte,
-	device vault.DeviceMaterial,
-) error {
-	if vaultID == ([32]byte{}) || device.DeviceID == "" {
-		return errors.New("invalid synthetic device keys")
-	}
-	if _, exists := keyring.devices[device.DeviceID]; exists {
-		return errors.New("synthetic device keys already exist")
-	}
-	keyring.devices[device.DeviceID] = device
-	return nil
-}
-
-func (keyring *joinGateKeyring) LoadDeviceKeys(
-	_ context.Context,
-	vaultID [32]byte,
-	deviceID string,
-) (vault.DeviceMaterial, error) {
-	device, ok := keyring.devices[deviceID]
-	if !ok || vaultID == ([32]byte{}) {
-		return vault.DeviceMaterial{}, platform.ErrKeyringItemNotFound
-	}
-	return device, nil
-}
-
-func (keyring *joinGateKeyring) DeleteDeviceKeys(_ context.Context, _ [32]byte, deviceID string) error {
-	delete(keyring.devices, deviceID)
-	return nil
-}
+type joinGateKeyring struct{}
 
 func (keyring *joinGateKeyring) Close() error { return nil }
 
@@ -120,7 +84,7 @@ func newJoinGate(t *testing.T) *joinGate {
 	}
 	root := t.TempDir()
 	return &joinGate{
-		pds: pds, identity: identity, keyring: &joinGateKeyring{devices: map[string]vault.DeviceMaterial{}},
+		pds: pds, identity: identity, keyring: &joinGateKeyring{},
 		a: newJoinGateMachine(t, root, "machine-a"), b: newJoinGateMachine(t, root, "machine-b"),
 	}
 }
@@ -203,7 +167,7 @@ func (gate *joinGate) bootstrap(t *testing.T, machine *joinGateMachine) string {
 			return nil, func() {}, err
 		}
 		coordinator, err := service.NewCoordinator(service.Dependencies{
-			State: store, DeviceKeys: gate.keyring, Clock: time.Now,
+			State: store, Clock: time.Now,
 			GenesisPreflight: joinGatePreflight{identity: gate.identity, transport: gate.pds},
 		})
 		if err != nil {
@@ -277,11 +241,9 @@ func (gate *joinGate) pushSources(ctx context.Context) (publicationPushSources, 
 		DID:     joinGateDID,
 		Session: gate.session(),
 		Adapter: adapter,
-		Blobs: atproto.VaultReader{
-			Transport:        gate.pds,
-			ObservationStore: store,
-			Budgets:          atproto.DefaultBudgets(),
-			Clock:            time.Now,
+		Blobs: atproto.BlobReader{
+			Transport: gate.pds,
+			Budgets:   atproto.DefaultBudgets(),
 		},
 	})
 	if err != nil {
@@ -308,7 +270,7 @@ func (gate *joinGate) pullRemotes(
 	if err != nil {
 		return pullRemote{}, err
 	}
-	blobs := atproto.VaultReader{Transport: gate.pds, Budgets: atproto.DefaultBudgets()}
+	blobs := atproto.BlobReader{Transport: gate.pds, Budgets: atproto.DefaultBudgets()}
 	reader, err := service.NewPublicationReader(service.PublicationReaderConfig{
 		Binding: binding, DID: joinGateDID, Session: gate.session(), Adapter: adapter, Blobs: blobs,
 	})
