@@ -20,7 +20,7 @@ type PublicationReaderConfig struct {
 	DID     string
 	Session *atproto.Session
 	Adapter *ATProtoMaterialTransport
-	Blobs   atproto.VaultReader
+	Blobs   atproto.BlobReader
 }
 
 type PublicationReader struct {
@@ -28,7 +28,7 @@ type PublicationReader struct {
 	did     string
 	session *atproto.Session
 	adapter *ATProtoMaterialTransport
-	blobs   atproto.VaultReader
+	blobs   atproto.BlobReader
 }
 
 type AcceptedPublication struct {

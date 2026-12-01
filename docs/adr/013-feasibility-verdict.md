@@ -1,6 +1,10 @@
 # 013 — The feasibility verdict, in three permissions
 
-Status: accepted, 2026-10-31.
+Status: accepted, 2026-10-31. Superseded in part: the encrypted-snapshot and device-authority track
+this record sets conditions for was withdrawn, and its code is no longer in the tree. The shipped
+profile is the v2 plaintext publication described in `docs/security.md`, which the conditions below
+do not gate. They are kept as the acceptance test that track would have had to pass, and as the reason
+it is not described as a present protection.
 
 ## Context
 

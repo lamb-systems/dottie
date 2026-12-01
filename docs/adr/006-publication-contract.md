@@ -1,7 +1,9 @@
 # 006 — What a verified revision proves, and what publication must record
 
 Status: accepted, 2026-10-31. Amended by ADR 014, which adopts this record's durable attempt contract and
-outcome taxonomy as the normative recovery path for vault transitions.
+outcome taxonomy as the normative recovery path for vault transitions. ADR 014 was withdrawn with the
+encrypted track; the durable attempt contract and outcome taxonomy it adopted from this record are what
+the v2 material publisher uses.
 
 ## Context
 

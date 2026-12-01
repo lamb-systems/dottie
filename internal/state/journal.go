@@ -5,13 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
-
-	"github.com/lamb-systems/dottie/internal/model"
 )
 
 const (
@@ -196,130 +192,29 @@ func (s *Store) PruneJournalBackupIfEligible(ctx context.Context, id string, now
 	if err := validateID(id, "journal id"); err != nil {
 		return false, err
 	}
-	s.payloadMu.Lock()
-	defer s.payloadMu.Unlock()
-	var reference string
-	var remove, pruned bool
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
-		var state, stage, source string
-		var createdAt int64
-		var retentionVault, retentionSnapshot, retentionPolicyDigest, retentionControlCID []byte
-		var retentionEpoch sql.NullInt64
-		var retentionBindingVersion int
-		if err := tx.QueryRowContext(ctx, "SELECT state, stage, backup_ref, created_at, source, vault, epoch, snapshot_cid, policy_digest, control_cid, retention_binding_version FROM apply_journal WHERE id = ?", id).
-			Scan(&state, &stage, &reference, &createdAt, &source, &retentionVault, &retentionEpoch, &retentionSnapshot, &retentionPolicyDigest, &retentionControlCID, &retentionBindingVersion); err != nil {
-			return err
-		}
-		if reference == "" {
-			return nil
-		}
-		rolledBack := state == "rolled-back" && stage == JournalStageRolledBack
-		aged := (state == "applied" && stage == JournalStageVerified || rolledBack) &&
-			!now.Before(time.Unix(createdAt, 0).Add(JournalBackupRetention))
-		if !rolledBack && !aged {
-			return errors.New(
-				"journal backup can only be pruned after verified rollback or seven-day expiry of a verified apply",
-			)
-		}
-		if !validRetentionJournalBinding(
-			retentionVault,
-			retentionEpoch,
-			retentionSnapshot,
-			retentionPolicyDigest,
-			retentionControlCID,
-			retentionBindingVersion,
-		) {
-			return nil
-		}
-		deviceID, err := selectedRetentionDeviceTx(ctx, tx, retentionVault)
-		if err != nil {
-			return err
-		}
-		if deviceID == "" {
-			return nil
-		}
-		var boundaryEpoch int64
-		if err := tx.QueryRowContext(ctx, "SELECT epoch FROM vault_checkpoints WHERE vault = ?", retentionVault).
-			Scan(&boundaryEpoch); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return nil
-			}
-			return err
-		}
-		if boundaryEpoch < 0 || retentionEpoch.Int64 >= boundaryEpoch {
-			return nil
-		}
-		associated, err := retentionBackupAssociationTx(
+	var state, stage, reference string
+	var createdAt int64
+	if err := s.query(ctx, func(conn *sql.Conn) error {
+		return conn.QueryRowContext(
 			ctx,
-			tx,
-			retentionVault,
-			deviceID,
-			retentionEpoch.Int64,
-			retentionSnapshot,
-			retentionPolicyDigest,
-			retentionControlCID,
-			reference,
+			"SELECT state, stage, backup_ref, created_at FROM apply_journal WHERE id = ?",
+			id,
+		).Scan(&state, &stage, &reference, &createdAt)
+	}); err != nil {
+		return false, err
+	}
+	if reference == "" {
+		return false, nil
+	}
+	rolledBack := state == "rolled-back" && stage == JournalStageRolledBack
+	aged := (state == "applied" && stage == JournalStageVerified || rolledBack) &&
+		!now.Before(time.Unix(createdAt, 0).Add(JournalBackupRetention))
+	if !rolledBack && !aged {
+		return false, errors.New(
+			"journal backup can only be pruned after verified rollback or seven-day expiry of a verified apply",
 		)
-		if err != nil {
-			return err
-		}
-		if !associated {
-			return nil
-		}
-		var retainedReferences int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM retention_recovery_material AS material
-JOIN retention_recovery_points AS point
-  ON point.vault = material.vault AND point.device_id = material.device_id
- AND point.epoch = material.epoch AND point.snapshot_cid = material.snapshot_cid
-WHERE material.backup_ref = ? OR material.payload_ref = ?`, reference, reference).Scan(&retainedReferences); err != nil {
-			return err
-		}
-		if retainedReferences != 0 {
-			return nil
-		}
-		name, err := payloadName(reference)
-		if err != nil {
-			return err
-		}
-		if _, err := readPayload(filepath.Join(s.payloadDir, name), reference); err != nil {
-			return err
-		}
-		query := "UPDATE apply_journal SET backup_ref = '' WHERE id = ? AND state = ?"
-		if source == string(model.SourceGNOME) {
-			query = "UPDATE apply_journal SET backup_ref = '', preimage_value_type = '', preimage_value_text = '', postimage_value_type = '', postimage_value_text = '' WHERE id = ? AND state = ?"
-		}
-		if _, err := tx.ExecContext(ctx, query, id, state); err != nil {
-			return err
-		}
-		pruned = true
-		var references int
-		if err := tx.QueryRowContext(ctx, `SELECT
-(SELECT count(*) FROM applied_base WHERE payload_ref = ?) +
-(SELECT count(*) FROM outbound_intent WHERE payload_ref = ?) +
-(SELECT count(*) FROM conflicts WHERE local_payload_ref = ? OR remote_payload_ref = ?) +
-(SELECT count(*) FROM apply_journal WHERE backup_ref = ?) +
-(SELECT count(*) FROM retention_recovery_material AS material
- JOIN retention_recovery_points AS point
-   ON point.vault = material.vault AND point.device_id = material.device_id
-  AND point.epoch = material.epoch AND point.snapshot_cid = material.snapshot_cid
- WHERE material.backup_ref = ? OR material.payload_ref = ?)`, reference, reference, reference, reference, reference, reference, reference).Scan(&references); err != nil {
-			return err
-		}
-		remove = references == 0
-		return nil
-	})
-	if err != nil || !pruned || !remove {
-		return pruned, err
 	}
-	name, err := payloadName(reference)
-	if err != nil {
-		return pruned, err
-	}
-	path := filepath.Join(s.payloadDir, name)
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return pruned, err
-	}
-	return pruned, syncDirectory(s.payloadDir)
+	return false, nil
 }
 
 func (s *Store) JournalBackupUsage(ctx context.Context) (JournalBackupUsage, error) {

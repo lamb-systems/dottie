@@ -1,9 +1,10 @@
 # Security model
 
-Dottie's current security model is an account-authorized plaintext publication model. The v1
-envelope, device-role, checkpoint, retention and archive material recorded later in this document is
-historical: it is not a present protection and no current command exercises it. Use the current
-boundaries below to decide whether to publish configuration with this tree.
+Dottie's security model is an account-authorized plaintext publication model. The v1 envelope,
+device-role, checkpoint, retention and archive track is gone: its code was deleted, not disabled, and
+no command, table or keyring item on that path exists any more. Where this document still mentions it,
+it is to say what is absent. Use the boundaries below to decide whether to publish configuration with
+this tree.
 
 ## Current v2 access model
 
@@ -36,15 +37,15 @@ way to omit an accepted target, and the drop selection is bound into the review 
 or into the `--non-interactive` invocation that supplies both.
 `sync` computes the same carry from the verified terminal record before it shows a confirmation, binds
 the carried and dropped ids into its token, and re-checks both after its pull half, so a moved carry or
-drop set publishes nothing. A drop that cannot be processed refuses instead of reporting success. It
-does not load a Dottie device key. The reader verifies
+drop set publishes nothing. A drop that cannot be processed refuses instead of reporting success.
+Reading takes the account session and nothing else. The reader verifies
 account identity, publication scopes, record membership in a signed commit, the head/snapshot
 chain, each payload CID and size, and the payload format. Those checks establish repository-scoped authenticity and
-integrity, not global freshness or device authorization.
+integrity, not global freshness.
 
 `dottie push` resolves the vault it acts on from local evidence: an explicit `--vault`, the recorded local vault
 selection, or the stored publication binding recorded for the same account. It prepares a candidate under the same
-account authority. It does not load a Dottie device key to publish. The review, repair and
+account authority. Publishing takes no second credential. The review, repair and
 accepted-floor checks around a publication remain mandatory, but they are local policy checks; the
 publication authority is the authenticated account session. `push --non-interactive` removes only the
 pause between review and submission: it prints the review and then publishes the reconciled candidate
@@ -54,10 +55,8 @@ per-candidate confirmation step.
 
 Consequences:
 
-- Losing every Dottie device key is not, by itself, loss of access to the published plaintext
-  position. The account session can retrieve it.
-- Holding a Dottie device key does not add publication authority on the v2 path, and losing one does
-  not remove it.
+- The account session is the only credential. There is no second key whose loss or theft changes
+  what a machine can publish.
 - The account session is the confidentiality and availability authority for the published copy.
   Losing account access, or losing provider-held data, is the data-loss boundary.
 - Repository signatures establish account repository authority. They do not establish which Dottie
@@ -180,8 +179,8 @@ created with mode `0755`; directory modes are not carried in the record.
 
 Local state is plaintext on disk. The publication position database, the apply journal, journal
 preimage backups and captured payloads are readable by anyone who can read the state directory. Local
-filesystem access is equivalent to reading that material. The OAuth session and device keys live in
-Secret Service, which protects a key at rest, not a running process.
+filesystem access is equivalent to reading that material. The OAuth session lives in Secret Service,
+which protects a key at rest, not a running process.
 
 ## Authorities
 
@@ -190,61 +189,64 @@ PAR, DPoP, `iss` and `sub` binding, strict scope enforcement, and one atomic Sec
 It grants repository access and nothing else. `account login`, `status` and `logout` operate on that
 authorization; they do not capture or sync target data.
 
-**Device authority was a v1 concept.** `account bootstrap` still mints and stores local device keys
-for the recorded local vault identity, but on the current v2 path those keys are not required to read
-or publish a position. V1 device certificates, root/publisher/restore-only roles, epochs, revocation
-and device-signed checkpoints are historical material, described below.
+**There is no device authority.** Reading and publishing take the account session and nothing else;
+no Dottie key is minted, stored or consulted. Device certificates, root/publisher/restore-only roles,
+epochs, revocation, checkpoints and their recovery anchors were part of the deleted v1 track and have
+no counterpart here.
 
-There is no recovery authority. Nothing offline can authorize a root replacement, sign a position or
-restore data. Genesis checkpoints and their recovery anchors, where they still appear in historical
-documentation, are not part of the current path.
+**There is no recovery authority.** Nothing offline can authorize a root replacement, sign a position
+or restore data.
 
 ## Bootstrap custody and local identity
 
 `account bootstrap --vault-name NAME --device-id ID [--did DID | --handle HANDLE]` requires a
 signed-in account; an omitted selector falls back to the configured default account DID. Before
-minting device keys or local state, it authenticates a repository revision
-and refuses, with exit 3, an account whose repository already holds a Dottie publication: a record in
-the v2 `vaultSnapshotV2`/`vaultHeadV2` collections or in any retired v1 `vault*` collection. Records
-from other applications do not block bootstrap. Bootstrap writes no repository record: it derives the
-vault identity from the vault name and the freshly minted root key, stores the root device keys in
-Secret Service, and records the local vault selection. The first `push` is the only publication of
-that vault, through the v2 plaintext profile; Dottie chooses packed or file-set automatically. An
-account can hold only one published Dottie vault because bootstrap refuses an account that already
-holds one. Multi-vault selection means only
-locally recorded vaults, not multiple published vaults on one account.
+recording any local state it authenticates a repository revision and refuses, with exit 3, an account
+whose repository already holds a Dottie publication: a record in the v2
+`vaultSnapshotV2`/`vaultHeadV2` collections or in any retired v1 `vault*` collection. Records from
+other applications do not block bootstrap. Bootstrap writes no repository record: it mints a 32-byte
+local vault seed, derives the vault identity from the vault name and that seed, discards the seed,
+and records the local vault selection. It touches no keyring item, so it needs no unlocked Secret
+Service collection. The first `push` is the only publication of that vault, through the v2 plaintext
+profile; Dottie chooses packed or file-set automatically. An account can hold only one published
+Dottie vault because bootstrap refuses an account that already holds one. Multi-vault selection means
+only locally recorded vaults, not multiple published vaults on one account.
 
-Bootstrap mints no secret for offline use, prints none and flushes none. A keyring or local selection
-failure exits 3 with `bootstrap: not-recorded`, deletes the pending device keys best-effort and
-publishes nothing, because nothing was sent to the provider. Because the local vault identity is
-derived from fresh device keys, repeating bootstrap with fresh keys derives a second local vault
-identity; the account holds no Dottie publication until one is published, and multi-vault selection
-then requires `--vault` and `--device-id`.
+Bootstrap mints no secret for offline use, prints none and flushes none, and it stores nothing it
+could later re-derive the identity from. A local selection failure exits 3 with
+`bootstrap: not-recorded` and publishes nothing, because nothing was sent to the provider. The vault
+identity is not reproducible: repeating bootstrap derives a second local identity, so the account
+holds no Dottie publication until one is published, and multi-vault selection then requires `--vault`
+and `--device-id`.
 
-## Historical v1 material
+## Retired v1 material
 
-None of this is a protection in this tree: encrypted snapshot envelopes, epoch content keys,
-device certificates and roles, revocation authority, signed genesis, kit-signed checkpoints,
-offline anchors, retention floors, export archives and the v1 record-key inventory. The commands
-that served them are gone, and a repository holding those records is refused as `legacy_profile`.
+The encrypted snapshot envelope, epoch content keys, device certificates and roles, revocation
+authority, signed genesis, kit-signed checkpoints, offline anchors, retention floors, export archives
+and the v1 record-key inventory are not in this tree. Their Go packages, record types, migrations,
+tests and live-provider harnesses were deleted; the local store drops their tables in migration
+`0016`, and `LatestSchemaVersion` is 16. A repository holding those records is refused as
+`legacy_profile`.
+
+Local Secret Service items those builds wrote for device keys are left behind untouched: nothing reads
+them, and no command deletes them. Remove them by hand if that matters to you.
 
 ## Threats and residual risks
 
 **A malicious provider** controls what it serves and keeps. It can withhold records, serve a stale but
 correctly signed state, and retain blobs. Dottie has no independent freshness anchor, so it cannot
-detect a coherent older revision. A provider colluding with a revoked v1 keyholder could reference
-temporary blobs outside our writes.
+detect a coherent older revision. It can also retain blobs that no record references, including the
+candidates disclosed above.
 
 **An attacker with account credentials** controls remote storage and can read the plaintext
 publication. Account credentials are the publication authority on the v2 path.
 
 **An attacker with an offline, read-only copy of the filesystem** reaches the position database, the
 configuration, captured payloads, the apply journal and its plaintext backups. It does not reach the
-session token or the device keys, which live in Secret Service.
+session token, which lives in Secret Service.
 
-**A lost or stolen device key** does not by itself disclose or unlock the v2 plaintext publication.
-V1 envelopes it could already decrypt remain decryptable by whoever holds those epoch keys, but that
-is historical material.
+**A lost or stolen device** is a lost account session. Dottie mints and stores no second credential,
+so there is nothing else to lose.
 
 - Disclosed plaintext remains readable indefinitely by whoever holds it.
 - A candidate uploaded before a rejected or ambiguous record batch remains retrievable by CID; the end
@@ -264,8 +266,8 @@ unconditional refusals.
 
 A device with no prior local state has no local accepted floor. A fresh `pull` may adopt the vault the
 account publishes, but it applies nothing and accepts no floor before `--confirm`. The confirmed run
-establishes the first accepted position from the account-authorized publication; it does not need a
-surviving Dottie device key. Regaining authorization is not regaining data: Dottie cannot retrieve
+establishes the first accepted position from the account-authorized publication; no Dottie key
+survives by design. Regaining authorization is not regaining data: Dottie cannot retrieve
 bytes the provider or account no longer makes available.
 
 ## Stored secrets
@@ -273,8 +275,6 @@ bytes the provider or account no longer makes available.
 | Secret | Where it lives | Lifetime | If stolen |
 | --- | --- | --- | --- |
 | OAuth session and refresh token | Secret Service, one atomic envelope | until logout or reauthorization | reads, writes and deletes the account repository, including the plaintext publication |
-| Device signing key (Ed25519) | Secret Service | until local deletion or keyring loss | historical v1 publication authority; not a v2 read or write gate |
-| Device recipient key (X25519) | Secret Service | until local deletion or keyring loss | unwraps historical v1 envelopes ever wrapped to that device |
 | Local state, journal backups and captured payloads | filesystem | until deleted | plaintext configuration and retained preimages |
 
 Local logout deletes a session item without decoding it, so corrupt, unknown-version and pending items

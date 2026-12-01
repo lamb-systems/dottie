@@ -166,7 +166,7 @@ upside is that losing your machine's keys does not lose the data: your account c
 - No offline verification. If you do not trust the provider to serve honest history, this is not
   the tool for that threat model.
 - No recovery story of its own. A backup is `cp -r`. Earlier versions tried to build one out of a
-  recovery kit; it was not worth the complexity.
+  recovery kit; both the kit and the key material a kit would have needed are gone.
 - Review-free push is opt-in and local. `push --non-interactive` prints the review of the candidate
   to standard error, names that candidate on standard output when the run finishes, and publishes
   it. It skips the pause, not the checks: a candidate that changed since its retained proposal was
@@ -183,6 +183,13 @@ upside is that losing your machine's keys does not lose the data: your account c
   store. Dottie refuses an older local store with `rebuild_required` rather than upgrading it, and
   touches nothing on the way out. An interrupted apply's journal and backups are the reason a
   rebuild is only safe once you have kept them.
+- The encrypted v1 profile is gone, not switched off. Envelopes, device certificates and roles,
+  epoch keys, checkpoints, attestations, retention floors and the v1 record types were deleted along
+  with their migrations, tests and live-provider harnesses, and a local store written before schema 16 drops those
+  tables on open. `account bootstrap` no longer mints or stores any device key: it derives a local
+  vault identity from the vault name and a discarded 32-byte seed, so the identity is not
+  reproducible and a second bootstrap derives a second identity. Secret Service items written by an
+  older build are left in place and nothing reads them.
 - Applying settings needs a build with the GNOME backend. `pull`, and the pull half of `sync`,
   applies a published settings target beside the files targets. The plan lists the approved keys it
   will set or reset, each intent is journaled, the written value is verified, and the floor advances

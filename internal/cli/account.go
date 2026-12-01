@@ -2,8 +2,6 @@ package cli
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -18,12 +16,9 @@ import (
 	"github.com/lamb-systems/dottie/internal/remote/atproto"
 	"github.com/lamb-systems/dottie/internal/service"
 	"github.com/lamb-systems/dottie/internal/state"
-	"github.com/lamb-systems/dottie/internal/vault"
 )
 
 type accountKeyring interface {
-	StoreDeviceKeys(context.Context, [32]byte, vault.DeviceMaterial) error
-	LoadDeviceKeys(context.Context, [32]byte, string) (vault.DeviceMaterial, error)
 	Close() error
 }
 
@@ -143,23 +138,8 @@ func newAccountCommandWithFactories(
 					3,
 				)
 			}
-			signing, recipient, err := vault.GenerateDeviceKeys()
-			if err != nil {
-				return urfave.Exit("cannot generate device keys", 1)
-			}
-			defer clear(signing)
-			public, asserted := signing.Public().(ed25519.PublicKey)
-			if !asserted {
-				return urfave.Exit("cannot read the generated device public key", 1)
-			}
-			material := vault.DeviceMaterial{
-				DeviceID:  command.String("device-id"),
-				KeyID:     deviceKeyID(public),
-				Signing:   signing,
-				Recipient: recipient,
-			}
 			result, initializeErr := coordinator.InitializeVault(ctx, service.BootstrapRequest{
-				VaultName: command.String("vault-name"), Device: material,
+				VaultName: command.String("vault-name"), DeviceID: command.String("device-id"),
 			})
 			if initializeErr != nil {
 				if result.Outcome == service.BootstrapNotRecorded {
@@ -167,7 +147,7 @@ func newAccountCommandWithFactories(
 						return err
 					}
 					return urfave.Exit(
-						"bootstrap recorded no local vault; pending device keys were deleted best-effort; nothing was published",
+						"bootstrap recorded no local vault; nothing was published",
 						3,
 					)
 				}
@@ -266,7 +246,7 @@ func productionBootstrapFactory(openKeyring accountKeyringFactory, env func(stri
 		transport := atproto.NewATClientTransport(api)
 		port := sessionGenesisPreflight{identity: identity, transport: transport}
 		coordinator, err := service.NewCoordinator(service.Dependencies{
-			State: store, DeviceKeys: keyring, GenesisPreflight: port,
+			State: store, GenesisPreflight: port,
 			Clock: time.Now,
 		})
 		if err != nil {
@@ -296,14 +276,9 @@ func renderBootstrapOutcome(result service.BootstrapResult) string {
 	return fmt.Sprintf(
 		"bootstrap: %s\nvault fingerprint: %x\n",
 		escapeField(string(result.Outcome)),
-		result.Bootstrap.Vault,
+		result.Vault,
 	)
 }
-func deviceKeyID(public ed25519.PublicKey) []byte {
-	keyID := sha256.Sum256(public)
-	return append([]byte(nil), keyID[:]...)
-}
-
 func parseVaultFingerprint(value string) ([32]byte, error) {
 	var fingerprint [32]byte
 	decoded, err := hex.DecodeString(value)
@@ -327,7 +302,7 @@ func keyringError(err error) string {
 	case errors.Is(err, platform.ErrKeyringLocked):
 		return "keyring is locked"
 	case errors.Is(err, platform.ErrKeyringItemNotFound):
-		return "device key item was not found"
+		return "keyring item was not found"
 	case errors.Is(err, platform.ErrKeyringUnavailable):
 		return "keyring is unavailable"
 	default:

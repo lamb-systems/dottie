@@ -12,7 +12,6 @@ import (
 	"github.com/lamb-systems/dottie/internal/source/files"
 	"github.com/lamb-systems/dottie/internal/state"
 	"github.com/lamb-systems/dottie/internal/syncengine"
-	"github.com/lamb-systems/dottie/internal/vault"
 )
 
 var (
@@ -56,10 +55,6 @@ type SettingsPort interface {
 	Backend() syncengine.SettingsBackend
 }
 
-type DeviceKeySource interface {
-	LoadDeviceKeys(context.Context, [32]byte, string) (vault.DeviceMaterial, error)
-}
-
 type GenesisPreflightPort interface {
 	Preflight(context.Context) error
 }
@@ -83,7 +78,6 @@ type SettingsCapture struct {
 type Dependencies struct {
 	Config           ConfigPort
 	State            *state.Store
-	DeviceKeys       DeviceKeySource
 	Files            CapturePort
 	Settings         SettingsPort
 	GenesisPreflight GenesisPreflightPort

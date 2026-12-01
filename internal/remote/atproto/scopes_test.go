@@ -17,9 +17,6 @@ import (
 func TestVaultScopesContainEveryRecordCollectionAndBlob(t *testing.T) {
 	expected := []string{
 		"atproto",
-		"repo:" + VaultHeadNSID, "repo:" + VaultControlNSID, "repo:" + VaultSnapshotNSID,
-		"repo:" + VaultPolicyNSID, "repo:" + VaultCertificateNSID, "repo:" + VaultCheckpointNSID,
-		"repo:" + VaultAttestationNSID,
 		"repo:" + publication.HeadNSID, "repo:" + publication.SnapshotNSID,
 		"blob:application/octet-stream",
 	}

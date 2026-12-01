@@ -3,8 +3,6 @@ package state
 import (
 	"context"
 	"database/sql"
-	"net/url"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -14,43 +12,32 @@ import (
 	"github.com/lamb-systems/dottie/internal/model"
 )
 
-func TestMigrationFiveAddsStageToExistingJournal(t *testing.T) {
+func TestMigrationAddsStageToExistingJournal(t *testing.T) {
 	paths := testPaths(t)
-	store := openTestStore(t, paths)
+	store, err := openWithMigrations(paths, migrationsThrough(t, 4))
+	require.NoError(t, err)
 	require.NoError(t, store.PutTarget(context.Background(), testDescriptor()))
-	identity := fileIdentity("prefs.toml")
-	preimage := NewFingerprint(string(model.FilePresent), model.FileRegular, 0o600, "", "", "", []byte("before"))
-	postimage := NewFingerprint(string(model.FilePresent), model.FileRegular, 0o600, "", "", "", []byte("after"))
-	_, err := store.AppendJournal(context.Background(), JournalEntry{
-		ID: "existing-journal", Operation: "replace", State: "pending", Identity: identity,
-		Preimage: preimage, Postimage: postimage, CreatedAt: 1,
-	}, []byte("before"))
+	require.NoError(t, store.withTx(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(
+			context.Background(),
+			`INSERT INTO apply_journal(id, operation, state, target_id, source, file_path, schema_id, settings_path, setting_key,
+preimage_state, preimage_kind, preimage_mode, preimage_link_target, preimage_value_type, preimage_value_text, preimage_size, preimage_digest,
+postimage_state, postimage_kind, postimage_mode, postimage_link_target, postimage_value_type, postimage_value_text, postimage_size, postimage_digest, backup_ref, created_at)
+VALUES ('existing-journal', 'replace', 'pending', 'target', 'files', 'prefs.toml', '', '', '',
+'present', 'regular', 384, '', '', '', 6, 'sha256:e3ee1ae26160c5ce88ca7c8debfaf9cb69373e76eb47886570cca80ed25036b6',
+'present', 'regular', 384, '', '', '', 5, 'sha256:0000000000000000000000000000000000000000000000000000000000000000', '', 1)`,
+		)
+		return err
+	}))
+	version, err := store.SchemaVersion()
 	require.NoError(t, err)
+	assert.Equal(t, 4, version)
 	require.NoError(t, store.Close())
-
-	dbPath := filepath.Join(paths.AppStateDir(), "state.db")
-	raw, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: dbPath}).String())
-	require.NoError(t, err)
-	for _, column := range []string{"root_path", "destination_path", "root_device", "root_inode", "stage", "vault", "epoch", "snapshot_cid", "policy_digest", "control_cid", "retention_binding_version"} {
-		_, err = raw.Exec("ALTER TABLE apply_journal DROP COLUMN " + column)
-		require.NoError(t, err)
-	}
-	_, err = raw.Exec("ALTER TABLE vault_publication_observations DROP COLUMN control_cid")
-	require.NoError(t, err)
-	_, err = raw.Exec("DROP TABLE vault_epoch_first_seen")
-	require.NoError(t, err)
-	for _, table := range []string{"authenticated_position_history_certificates", "authenticated_position_history", "vault_selections", "authenticated_position_certificates", "authenticated_position_evidence", "retention_recovery_material", "retention_declaration_history_points", "retention_declaration_history", "retention_recovery_points", "retention_declarations"} {
-		_, err = raw.Exec("DROP TABLE " + table)
-		require.NoError(t, err)
-	}
-	_, err = raw.Exec("UPDATE schema_version SET version = 4 WHERE singleton = 1")
-	require.NoError(t, err)
-	require.NoError(t, raw.Close())
 
 	migrated, err := Open(paths)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = migrated.Close() })
-	version, err := migrated.SchemaVersion()
+	version, err = migrated.SchemaVersion()
 	require.NoError(t, err)
 	assert.Equal(t, LatestSchemaVersion, version)
 	entries, err := migrated.JournalEntries(context.Background(), "target")
@@ -58,9 +45,6 @@ func TestMigrationFiveAddsStageToExistingJournal(t *testing.T) {
 	require.Len(t, entries, 1)
 	assert.Equal(t, "pending", entries[0].State)
 	assert.Empty(t, entries[0].Stage)
-	payload, err := migrated.Payload(entries[0].BackupRef)
-	require.NoError(t, err)
-	assert.Equal(t, []byte("before"), payload)
 }
 
 func TestJournalTransitionsAndUnboundBackupPreservation(t *testing.T) {
@@ -359,48 +343,6 @@ func TestJournalExpiryPrunesOnlyVerifiedAppliedAndRolledBackMaterial(t *testing.
 			assert.Equal(t, []byte("before"), payload)
 		}
 	}
-}
-
-func TestJournalExpiryPreservesBackupRegisteredToRetainedRecoveryPoint(t *testing.T) {
-	store := openTestStore(t, testPaths(t))
-	require.NoError(t, store.PutTarget(context.Background(), testDescriptor()))
-	ctx := context.Background()
-	vaultID := [32]byte{54}
-	entry := appendRetentionJournal(t, store, "retained-recovery-backup", 10)
-	body := []byte("retained recovery snapshot body")
-	point := testRetentionPoint(t, vaultID, 2, body, [32]byte{7})
-	declaration := testRetentionDeclaration(t, vaultID, point, 2, 1_700_000_000)
-	_, err := store.PutRetentionDeclaration(ctx, declaration)
-	require.NoError(t, err)
-	bodyRef := storeUnreferencedPayload(t, store, body)
-	require.NoError(
-		t,
-		store.SetRetentionRecoveryPointMaterial(
-			ctx,
-			vaultID,
-			declaration.DeviceID,
-			point,
-			[]string{bodyRef},
-			[]string{entry.BackupRef},
-		),
-	)
-
-	pruned, err := store.PruneExpiredJournalBackups(ctx, time.Unix(10, 0).Add(JournalBackupRetention))
-	require.NoError(t, err)
-	assert.Empty(t, pruned, "a retained recovery backup must not be reported as pruned")
-
-	entries, err := store.JournalEntries(ctx, "target")
-	require.NoError(t, err)
-	require.Len(t, entries, 1)
-	assert.Equal(
-		t,
-		entry.BackupRef,
-		entries[0].BackupRef,
-		"a retained recovery backup must stay attached to its journal entry",
-	)
-	payload, err := store.Payload(entry.BackupRef)
-	require.NoError(t, err)
-	assert.Equal(t, []byte("retained-recovery-backup-before"), payload)
 }
 
 func TestJournalFailedTransitionKeepsBackupForRecovery(t *testing.T) {

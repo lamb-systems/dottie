@@ -3,7 +3,6 @@ package cli
 import (
 	"bytes"
 	"context"
-	"crypto/ecdh"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -24,97 +23,14 @@ import (
 	"github.com/lamb-systems/dottie/internal/remote/atproto/atprototest"
 	"github.com/lamb-systems/dottie/internal/service"
 	"github.com/lamb-systems/dottie/internal/state"
-	"github.com/lamb-systems/dottie/internal/vault"
 )
 
 type memoryAccountKeyring struct {
-	items       map[string]vault.DeviceMaterial
-	err         error
-	storeCalls  int
-	deleteCalls int
-}
-
-func (k *memoryAccountKeyring) StoreDeviceKeys(
-	_ context.Context,
-	vaultID [32]byte,
-	material vault.DeviceMaterial,
-) error {
-	k.storeCalls++
-	if k.err != nil {
-		return k.err
-	}
-	cloned, err := cloneAccountMaterial(material)
-	if err != nil {
-		return err
-	}
-	k.items[accountItemKey(vaultID, material.DeviceID)] = cloned
-	return nil
-}
-
-func (k *memoryAccountKeyring) LoadDeviceKeys(
-	_ context.Context,
-	vaultID [32]byte,
-	deviceID string,
-) (vault.DeviceMaterial, error) {
-	if k.err != nil {
-		return vault.DeviceMaterial{}, k.err
-	}
-	material, ok := k.items[accountItemKey(vaultID, deviceID)]
-	if !ok {
-		return vault.DeviceMaterial{}, platform.ErrKeyringItemNotFound
-	}
-	return cloneAccountMaterial(material)
-}
-
-func (k *memoryAccountKeyring) LoadDeviceKeysForVault(
-	ctx context.Context,
-	vaultID [32]byte,
-) ([]vault.DeviceMaterial, error) {
-	prefix := hex.EncodeToString(vaultID[:]) + ":"
-	materials := make([]vault.DeviceMaterial, 0)
-	for name := range k.items {
-		if !strings.HasPrefix(name, prefix) {
-			continue
-		}
-		deviceID := strings.TrimPrefix(name, prefix)
-		material, err := k.LoadDeviceKeys(ctx, vaultID, deviceID)
-		if err != nil {
-			return nil, err
-		}
-		materials = append(materials, material)
-	}
-	if len(materials) == 0 {
-		return nil, platform.ErrKeyringItemNotFound
-	}
-	return materials, nil
-}
-
-func (k *memoryAccountKeyring) DeleteDeviceKeys(_ context.Context, vaultID [32]byte, deviceID string) error {
-	k.deleteCalls++
-	if k.err != nil {
-		return k.err
-	}
-	delete(k.items, accountItemKey(vaultID, deviceID))
-	return nil
+	storeCalls int
 }
 
 func (k *memoryAccountKeyring) Close() error {
 	return nil
-}
-
-func cloneAccountMaterial(material vault.DeviceMaterial) (vault.DeviceMaterial, error) {
-	recipient, err := ecdh.X25519().NewPrivateKey(material.Recipient.Bytes())
-	if err != nil {
-		return vault.DeviceMaterial{}, err
-	}
-	return vault.DeviceMaterial{
-		DeviceID: material.DeviceID, KeyID: bytes.Clone(material.KeyID),
-		Signing: bytes.Clone(material.Signing), Recipient: recipient,
-	}, nil
-}
-
-func accountItemKey(vaultID [32]byte, deviceID string) string {
-	return hex.EncodeToString(vaultID[:]) + ":" + deviceID
 }
 
 type flushRecordingWriter struct {
@@ -174,7 +90,7 @@ func TestAccountBootstrapCommandRecordsLocalIdentityWithoutPublishing(t *testing
 			},
 		},
 	}
-	keyring := &memoryAccountKeyring{items: map[string]vault.DeviceMaterial{}}
+	keyring := &memoryAccountKeyring{}
 	factory := func(_ context.Context, command *urfave.Command) (bootstrapCoordinator, func(), error) {
 		if command.String("did") != did {
 			return nil, func() {}, errors.New("unexpected authenticated identity")
@@ -185,7 +101,7 @@ func TestAccountBootstrapCommandRecordsLocalIdentityWithoutPublishing(t *testing
 		}
 		port := injectedBootstrapPreflight{transport: pds, reader: reader, did: did}
 		coordinator, err := service.NewCoordinator(service.Dependencies{
-			State: store, DeviceKeys: keyring, GenesisPreflight: port,
+			State: store, GenesisPreflight: port,
 			Clock: func() time.Time { return time.Unix(1_800_000_000, 0) },
 		})
 		if err != nil {
@@ -212,20 +128,8 @@ func TestAccountBootstrapCommandRecordsLocalIdentityWithoutPublishing(t *testing
 	emptyRevision, err := reader.Read(context.Background(), did)
 	require.NoError(t, err)
 	assert.Empty(t, emptyRevision.Membership())
-	keyring.err = platform.ErrKeyringUnavailable
-	var refusedOut, refusedErr bytes.Buffer
-	code := run(&refusedOut, &refusedErr)
-	require.Equal(t, 3, code)
-	assert.Contains(t, refusedOut.String(), "bootstrap: not-recorded")
-	assert.Contains(t, refusedErr.String(), "bootstrap recorded no local vault")
-	assert.Empty(t, keyring.items)
-	revisionAfterKeyringFailure, err := reader.Read(context.Background(), did)
-	require.NoError(t, err)
-	assert.Equal(t, emptyRevision.CommitCID(), revisionAfterKeyringFailure.CommitCID())
-	keyring.err = nil
 	stdout := &flushRecordingWriter{}
-	stderr.Reset()
-	code = run(stdout, &stderr)
+	code := run(stdout, &stderr)
 	require.Equal(t, 0, code)
 	assert.Empty(t, stderr.String())
 	assert.Contains(t, stdout.buffer.String(), "bootstrap: local-identity-recorded")
@@ -233,15 +137,12 @@ func TestAccountBootstrapCommandRecordsLocalIdentityWithoutPublishing(t *testing
 	assert.NotContains(t, stdout.buffer.String(), "commit:")
 	assert.NotContains(t, strings.ToLower(stdout.buffer.String()), "kit")
 	assert.Zero(t, stdout.flush)
-	assert.Len(t, keyring.items, 1)
 	store, err := state.Open(paths)
 	require.NoError(t, err)
 	selections, err := store.VaultSelections(context.Background())
 	require.NoError(t, err)
 	require.Len(t, selections, 1)
 	assert.Equal(t, "root-device", selections[0].DeviceID)
-	_, err = store.VaultCheckpoint(context.Background(), selections[0].Vault)
-	require.ErrorIs(t, err, state.ErrVaultCheckpointNotFound)
 	assert.Contains(t, stdout.buffer.String(), hex.EncodeToString(selections[0].Vault[:]))
 	require.NoError(t, store.Close())
 	revision, err := reader.Read(context.Background(), did)
@@ -253,12 +154,12 @@ func TestAccountBootstrapCommandRecordsLocalIdentityWithoutPublishing(t *testing
 	code = run(stdout, &stderr)
 	require.Equal(t, 0, code)
 	assert.Contains(t, stdout.buffer.String(), "bootstrap: local-identity-recorded")
-	assert.Len(t, keyring.items, 2)
 	store, err = state.Open(paths)
 	require.NoError(t, err)
 	selections, err = store.VaultSelections(context.Background())
 	require.NoError(t, err)
-	assert.Len(t, selections, 2, "each bootstrap derives a fresh vault identity from fresh device keys")
+	assert.Len(t, selections, 2, "each bootstrap derives a fresh local vault identity")
+	assert.NotEqual(t, selections[0].Vault, selections[1].Vault)
 	require.NoError(t, store.Close())
 	revision, err = reader.Read(context.Background(), did)
 	require.NoError(t, err)
@@ -337,7 +238,7 @@ func TestAccountBootstrapRefusesAccountHoldingADottiePublication(t *testing.T) {
 	before, err := reader.Read(context.Background(), did)
 	require.NoError(t, err)
 	require.Len(t, before.Membership(), 2)
-	keyring := &memoryAccountKeyring{items: map[string]vault.DeviceMaterial{}}
+	keyring := &memoryAccountKeyring{}
 	factory := func(_ context.Context, command *urfave.Command) (bootstrapCoordinator, func(), error) {
 		if command.String("did") != did {
 			return nil, func() {}, errors.New("unexpected authenticated identity")
@@ -347,7 +248,7 @@ func TestAccountBootstrapRefusesAccountHoldingADottiePublication(t *testing.T) {
 			return nil, func() {}, err
 		}
 		coordinator, err := service.NewCoordinator(service.Dependencies{
-			State: store, DeviceKeys: keyring,
+			State:            store,
 			GenesisPreflight: injectedBootstrapPreflight{transport: pds, reader: reader, did: did},
 		})
 		if err != nil {
@@ -374,7 +275,6 @@ func TestAccountBootstrapRefusesAccountHoldingADottiePublication(t *testing.T) {
 	)
 	require.Equal(t, 3, code)
 	assert.Contains(t, stderr.String(), "no existing Dottie publication")
-	assert.Empty(t, keyring.items)
 	assert.Zero(t, keyring.storeCalls)
 	store, err := state.Open(paths)
 	require.NoError(t, err)

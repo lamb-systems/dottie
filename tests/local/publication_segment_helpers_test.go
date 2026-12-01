@@ -97,7 +97,7 @@ func uploadPackedBlob(upload publicationstate.UploadMaterial) publication.BlobRe
 
 func resolvedRecord(
 	t *testing.T,
-	blobs atproto.VaultReader,
+	blobs atproto.BlobReader,
 	did string,
 	record publication.SnapshotRecord,
 ) (publication.Payload, publicationstate.MaterialInput) {

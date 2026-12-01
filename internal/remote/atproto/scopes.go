@@ -134,13 +134,6 @@ func sortedKeys(set map[string]struct{}) []string {
 func VaultScopes() []string {
 	values := []string{
 		"atproto",
-		"repo:" + VaultHeadNSID,
-		"repo:" + VaultControlNSID,
-		"repo:" + VaultSnapshotNSID,
-		"repo:" + VaultPolicyNSID,
-		"repo:" + VaultCertificateNSID,
-		"repo:" + VaultCheckpointNSID,
-		"repo:" + VaultAttestationNSID,
 		"blob:application/octet-stream",
 	}
 	values = append(values, PublicationScopes()...)

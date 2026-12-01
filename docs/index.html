@@ -16,11 +16,12 @@ code { font-size: .9em }
 <body>
 <h1>Dottie</h1>
 <p class="lede">Directory-first preference synchronization for Linux and GNOME.</p>
-<p>Dottie selects configuration directories, reconciles individual files, and stores encrypted
-snapshots using an existing Atmosphere account and its PDS.</p>
-<p><strong>Status: pre-release scaffold.</strong> Capture, snapshot and local-state foundations
-exist; account linking, encryption, synchronization, restore and the background service are not
-implemented. Do not use it to back up real data.</p>
+<p>Dottie selects configuration directories, reconciles individual files, and publishes plaintext
+snapshots to your own repository on an existing Atmosphere account and its PDS.</p>
+<p><strong>Status: pre-release.</strong> Capture, publication, pull to a second machine, GNOME
+settings apply and the OAuth account session work. There is no client-side encryption: the provider
+holds your configuration in plaintext, so do not publish anything you are unwilling to place there.
+There is no background sync service, and almost nobody has run it.</p>
 <p>This host serves three things:</p>
 <ul>
   <li><a href="/client-metadata.json">client-metadata.json</a> — the OAuth client metadata whose URL is this project's <code>client_id</code></li>

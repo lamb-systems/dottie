@@ -1,0 +1,14 @@
+DROP TABLE transition_attempts;
+DROP TABLE vault_checkpoints;
+DROP TABLE checkpoints;
+DROP TABLE vault_publication_observations;
+DROP TABLE vault_epoch_first_seen;
+DROP TABLE retention_recovery_material;
+DROP TABLE retention_declaration_history_points;
+DROP TABLE retention_declaration_history;
+DROP TABLE retention_recovery_points;
+DROP TABLE retention_declarations;
+DROP TABLE authenticated_position_history_certificates;
+DROP TABLE authenticated_position_history;
+DROP TABLE authenticated_position_certificates;
+DROP TABLE authenticated_position_evidence;

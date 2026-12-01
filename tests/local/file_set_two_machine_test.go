@@ -36,7 +36,7 @@ func fileSetTwoMachineSnapshot(
 	record publication.SnapshotRecord,
 ) (model.Snapshot, []publication.PayloadEntry, []byte) {
 	t.Helper()
-	blobs := atproto.VaultReader{Transport: fixture.pds, Budgets: atproto.DefaultBudgets()}
+	blobs := atproto.BlobReader{Transport: fixture.pds, Budgets: atproto.DefaultBudgets()}
 	if record.PayloadForm() == publication.PayloadFormPacked {
 		payload, err := blobs.FetchBlob(
 			context.Background(),
