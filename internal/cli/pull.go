@@ -1352,6 +1352,7 @@ func runPullNonInteractive(
 		return urfave.Exit(nonInteractiveDeleteRefusal(len(deletes)), 3)
 	}
 	summary := ""
+	expected := preparation.Sources.Token
 	if preparation.Adoption != nil {
 		committed, err := commitPullAdoption(ctx, preparation.Sources.Paths, preparation.Adoption)
 		if err != nil {
@@ -1363,10 +1364,14 @@ func runPullNonInteractive(
 		preparation.Sources.Configuration = committed.Config
 		preparation.Request.Configuration = committed.Config
 		preparation.SettingsRequest.Configuration = committed.Config
+		expected = committed.Token
 		summary = renderPullApplyAdoptionCreated(preparation.Adoption)
-	} else if err := pullVerifyConfigurationToken(ctx, preparation.Sources); err != nil {
+	}
+	guard, err := pullHoldConfigurationGuard(ctx, preparation.Sources.Paths, expected)
+	if err != nil {
 		return err
 	}
+	defer guard.Release()
 	switch {
 	case preparation.AcceptOnly:
 		if err := pullNonInteractiveAcceptFence(ctx, input, preparation); err != nil {
@@ -1452,15 +1457,26 @@ func pullVerifyCommittedAdoption(committed config.Snapshot, preparation pullAppl
 	return nil
 }
 
-func pullVerifyConfigurationToken(ctx context.Context, sources pullApplySources) error {
-	snapshot, err := service.FileConfigPort{Paths: sources.Paths}.Snapshot(ctx)
-	if err != nil || snapshot.Token != sources.Token {
-		return urfave.Exit(
+func pullHoldConfigurationGuard(
+	ctx context.Context,
+	paths platform.Paths,
+	expected config.Token,
+) (service.ConfigGuard, error) {
+	_, token, guard, err := service.FileConfigPort{Paths: paths}.Acquire(ctx)
+	if err != nil {
+		return nil, urfave.Exit(
+			nonInteractiveRefusal("the local configuration cannot be locked or read"),
+			3,
+		)
+	}
+	if token != expected {
+		guard.Release()
+		return nil, urfave.Exit(
 			nonInteractiveRefusal("the local configuration changed after the review was written"),
 			3,
 		)
 	}
-	return nil
+	return guard, nil
 }
 
 func pullNonInteractiveAcceptFence(

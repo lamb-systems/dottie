@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -338,4 +339,58 @@ func TestPullPlanDeletesNamesEveryDelete(t *testing.T) {
 	assert.Equal(t, "b.ini", deletes[0].Path, "first delete")
 	assert.Equal(t, "c.ini", deletes[1].Path, "second delete")
 	assert.Empty(t, pullPlanDeletes(service.PublicationApplyPlan{}), "an empty plan carries a delete")
+}
+
+func TestPullNonInteractiveHoldsTheConfigurationGuard(t *testing.T) {
+	fixture := newPullTestFixture(t)
+	fixture.configure(t, "")
+	configuration := service.FileConfigPort{Paths: fixture.paths}
+	snapshot, err := configuration.Snapshot(context.Background())
+	require.NoError(t, err)
+
+	guard, err := pullHoldConfigurationGuard(context.Background(), fixture.paths, snapshot.Token)
+	require.NoError(t, err)
+	defer guard.Release()
+
+	done := make(chan error, 1)
+	go func() {
+		_, updateErr := configuration.Update(
+			context.Background(),
+			snapshot.Token,
+			func(current config.Config) (config.Config, error) { return current, nil },
+		)
+		done <- updateErr
+	}()
+	select {
+	case writeErr := <-done:
+		assert.Fail(t, "a configuration write landed while the guard was held", "err=%v", writeErr)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	guard.Release()
+	select {
+	case writeErr := <-done:
+		require.NoError(t, writeErr, "the configuration write after the guard released")
+	case <-time.After(10 * time.Second):
+		assert.Fail(t, "the configuration write never completed after the guard released")
+	}
+}
+
+func TestPullNonInteractiveRefusesAGuardBoundToAnotherConfiguration(t *testing.T) {
+	fixture := newPullTestFixture(t)
+	fixture.configure(t, "")
+	configuration := service.FileConfigPort{Paths: fixture.paths}
+	snapshot, err := configuration.Snapshot(context.Background())
+	require.NoError(t, err)
+	_, err = configuration.Update(
+		context.Background(),
+		snapshot.Token,
+		func(current config.Config) (config.Config, error) { return current, nil },
+	)
+	require.NoError(t, err)
+
+	guard, err := pullHoldConfigurationGuard(context.Background(), fixture.paths, snapshot.Token)
+	require.Error(t, err, "a moved configuration token acquired the guard")
+	assert.Nil(t, guard, "a refused guard was returned")
+	assert.Contains(t, err.Error(), "the local configuration changed after the review was written")
 }

@@ -59,7 +59,12 @@ cannot compare a token with an earlier one:
   adoption is committed, so `preparePullApply` returns an uncommitted proposal on this path;
 - the adoption commit is a compare-and-set on the configuration token the plan was composed from, and
   the committed targets must equal the planned targets;
-- a run without adoption re-reads the configuration and refuses if its token moved during the review;
+- the run takes the shared configuration lock, compares the token under it — the token the plan was
+  composed from, or the token the adoption commit returned — and holds that lock through the apply and
+  the acceptance, so a cooperating `targets` command cannot remove, retarget or re-mode a target
+  mid-run. That fences Dottie against itself; an editor that rewrites `config.toml` outside the lock is
+  not fenced, and because the lock is blocking a run whose configuration is already held waits for it
+  rather than refusing;
 - the accepted floor is re-inspected after the preview and before the first effect;
 - the acceptance-only path replans after the preview and refuses if anything local moved.
 
