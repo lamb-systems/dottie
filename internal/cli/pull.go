@@ -158,6 +158,11 @@ func newPullCommand(
 			&urfave.StringFlag{Name: "did", Usage: "signed-in account DID", OnlyOnce: true},
 			&urfave.StringFlag{Name: "handle", Usage: "signed-in account handle", OnlyOnce: true},
 			&urfave.StringFlag{Name: "confirm", Usage: "confirmation printed by an earlier apply plan", OnlyOnce: true},
+			&urfave.BoolFlag{
+				Name:     "non-interactive",
+				Usage:    "run the whole pull this invocation prepared: adopt, apply and accept, without a token to re-enter",
+				OnlyOnce: true,
+			},
 			&urfave.StringSliceFlag{
 				Name: "settings", Usage: "GNOME target and categories to adopt, id=CATEGORY[,CATEGORY] or id=@PRESET",
 			},
@@ -198,6 +203,10 @@ func runPullCommand(
 	if command.NArg() != 0 {
 		return usageExit("pull takes no positional arguments")
 	}
+	if command.IsSet("non-interactive") && command.IsSet("confirm") {
+		return usageExit("pull accepts --confirm or --non-interactive, not both")
+	}
+	nonInteractive := command.Bool("non-interactive")
 	origin, err := resolveAccountDID(ctx, command, dids)
 	if err != nil {
 		return accountDIDRefusal("pull", err)
@@ -302,6 +311,7 @@ func runPullCommand(
 	planRequest := pullApplyPlanRequest{
 		Command: command, Binding: binding, Vault: vault.Vault, Floor: inspection.Floor, Present: inspection.Present,
 		View: view, Remote: remote, Confirmation: confirmation, Confirmed: command.IsSet("confirm"),
+		NonInteractive: nonInteractive,
 		AcceptPosition: !inspection.Present || finding.Kind == pullFindingDiverges,
 		Settings:       settings,
 	}
@@ -447,6 +457,7 @@ type pullApplyPlanRequest struct {
 	Remote         pullRemote
 	Confirmation   [32]byte
 	Confirmed      bool
+	NonInteractive bool
 	RemoteOnly     bool
 	AcceptPosition bool
 	Label          string
@@ -525,15 +536,17 @@ func preparePullApply(
 	preparation.Skipped = skipped
 	if adoption != nil {
 		preparation.Adoption = adoption
-		token := pullAdoptionConfirmationToken(
-			input.Binding, input.Floor.Revision, input.Present, material.RecordCID, material.Sequence, adoption,
-		)
-		if !input.Confirmed || input.Confirmation != token {
-			preparation.AdoptionPending = true
-			preparation.Token = token
-			return preparation, nil
+		if !input.NonInteractive {
+			token := pullAdoptionConfirmationToken(
+				input.Binding, input.Floor.Revision, input.Present, material.RecordCID, material.Sequence, adoption,
+			)
+			if !input.Confirmed || input.Confirmation != token {
+				preparation.AdoptionPending = true
+				preparation.Token = token
+				return preparation, nil
+			}
+			preparation.Adopted = true
 		}
-		preparation.Adopted = true
 	}
 	preparation.Sources.Configuration = configuration
 	if len(configuration.Targets) == 0 {
@@ -583,6 +596,15 @@ func preparePullApply(
 		material.TargetID = target.ID
 		material.TargetRoot = *portable.Root
 		material.FileSetTargets = []string{target.ID}
+		if input.NonInteractive {
+			if reason, mismatched := pullFileSetTargetMismatch(material, portable); mismatched {
+				return pullApplyPreparation{}, urfave.Exit(
+					input.label()+" refused: "+reason+
+						"; re-adopt the target at the published path; no target, file, setting or floor changed",
+					3,
+				)
+			}
+		}
 		material.Remote, err = service.ProjectFileSetSnapshot(portable, material.Entries)
 		if err != nil {
 			return pullApplyPreparation{}, urfave.Exit(
@@ -1240,6 +1262,9 @@ func runPullApply(ctx context.Context, input pullApplyPlanRequest, applySources 
 	if err != nil {
 		return err
 	}
+	if input.NonInteractive {
+		return runPullNonInteractive(ctx, input, preparation)
+	}
 	if preparation.AdoptionPending {
 		output := renderPullSkipped(preparation.Skipped)
 		output += renderPullApplyAdoption(preparation.Adoption)
@@ -1289,6 +1314,230 @@ func runPullApply(ctx context.Context, input pullApplyPlanRequest, applySources 
 		return urfave.Exit(input.label()+" applied changes but its result could not be written", 4)
 	}
 	return nil
+}
+
+const pullNonInteractiveReviewHeader = "pull: review skipped by --non-interactive"
+
+func runPullNonInteractive(
+	ctx context.Context,
+	input pullApplyPlanRequest,
+	preparation pullApplyPreparation,
+) error {
+	if !preparation.AcceptOnly && !preparation.applies() && preparation.Adoption == nil {
+		if len(preparation.Skipped) == 0 {
+			return nil
+		}
+		if _, err := io.WriteString(
+			input.Command.Root().ErrWriter,
+			renderPullSkipped(preparation.Skipped),
+		); err != nil {
+			return urfave.Exit(nonInteractiveRefusal("the skip report could not be written"), 3)
+		}
+		return nil
+	}
+	if _, err := io.WriteString(
+		input.Command.Root().ErrWriter,
+		renderPullNonInteractiveReview(preparation),
+	); err != nil {
+		return urfave.Exit(nonInteractiveRefusal("the review could not be written"), 3)
+	}
+	current, err := publicationstate.Inspect(ctx, preparation.Sources.Paths.PublicationStateDir(), input.Binding)
+	if err != nil || current.Present != input.Present || current.Floor.Revision != input.Floor.Revision {
+		return urfave.Exit(
+			nonInteractiveRefusal("the accepted floor changed after the review was written"),
+			3,
+		)
+	}
+	if deletes := pullPlanDeletes(preparation.Plan); len(deletes) != 0 {
+		return urfave.Exit(nonInteractiveDeleteRefusal(len(deletes)), 3)
+	}
+	summary := ""
+	if preparation.Adoption != nil {
+		committed, err := commitPullAdoption(ctx, preparation.Sources.Paths, preparation.Adoption)
+		if err != nil {
+			return err
+		}
+		if err := pullVerifyCommittedAdoption(committed, preparation); err != nil {
+			return err
+		}
+		preparation.Sources.Configuration = committed.Config
+		preparation.Request.Configuration = committed.Config
+		preparation.SettingsRequest.Configuration = committed.Config
+		summary = renderPullApplyAdoptionCreated(preparation.Adoption)
+	} else if err := pullVerifyConfigurationToken(ctx, preparation.Sources); err != nil {
+		return err
+	}
+	switch {
+	case preparation.AcceptOnly:
+		if err := pullNonInteractiveAcceptFence(ctx, input, preparation); err != nil {
+			return err
+		}
+		output, acceptErr := acceptPullPosition(ctx, input, preparation, summary)
+		if acceptErr != nil {
+			return acceptErr
+		}
+		return writePullNonInteractiveResult(input, output)
+	case preparation.applies():
+		output, applyErr := applyPullPreparation(ctx, input, preparation, summary)
+		if applyErr != nil {
+			return applyErr
+		}
+		return writePullNonInteractiveResult(input, output)
+	}
+	if summary == "" {
+		return nil
+	}
+	summary += "pull: matches; the target is now configured; nothing else was changed\n"
+	return writePullNonInteractiveResult(input, summary)
+}
+
+func nonInteractiveRefusal(reason string) string {
+	return "pull refused: " + reason + "; no target, file, setting or floor changed"
+}
+
+func nonInteractiveDeleteRefusal(count int) string {
+	return "pull refused: the plan deletes " + strconv.Itoa(count) +
+		" local file(s) and --non-interactive never applies a delete; " +
+		"re-run dottie pull without the flag, review it, then confirm; " +
+		"no target, file, setting or floor changed"
+}
+
+func pullPlanDeletes(plan service.PublicationApplyPlan) []service.PublicationApplyPlanEntry {
+	deletes := make([]service.PublicationApplyPlanEntry, 0)
+	for _, entry := range plan.Entries {
+		if entry.Operation == service.PublicationApplyDelete {
+			deletes = append(deletes, entry)
+		}
+	}
+	return deletes
+}
+
+func writePullNonInteractiveResult(input pullApplyPlanRequest, output string) error {
+	if err := writeCommandOutput(input.Command, output); err != nil {
+		return urfave.Exit(input.label()+" changed local state but its result could not be written", 4)
+	}
+	return nil
+}
+
+func pullFileSetTargetMismatch(material pullApplyMaterial, portable model.Target) (string, bool) {
+	published, ok := pullPublishedTarget(material.Targets, portable.ID, model.SourceFiles)
+	if !ok {
+		return "the published position names no files target " + escapeField(portable.ID), true
+	}
+	if published.Root == nil || portable.Root == nil {
+		return "", false
+	}
+	if published.Root.Base == portable.Root.Base && published.Root.Path == portable.Root.Path &&
+		published.Root.Kind == portable.Root.Kind {
+		return "", false
+	}
+	return "the published target " + escapeField(portable.ID) + " is " +
+		escapeField(pullPortableSelector(*published.Root)) + " and this machine configures it at " +
+		escapeField(pullPortableSelector(*portable.Root)), true
+}
+
+func pullVerifyCommittedAdoption(committed config.Snapshot, preparation pullApplyPreparation) error {
+	if preparation.Adoption == nil {
+		return nil
+	}
+	proposed := preparation.Request.Configuration.Targets
+	if len(committed.Config.Targets) != len(proposed) ||
+		!pullAdoptionApplied(committed.Config, proposed) {
+		return urfave.Exit(
+			"pull refused: the adopted targets saved to the configuration are not the ones reviewed; "+
+				"no file, setting or floor changed",
+			3,
+		)
+	}
+	return nil
+}
+
+func pullVerifyConfigurationToken(ctx context.Context, sources pullApplySources) error {
+	snapshot, err := service.FileConfigPort{Paths: sources.Paths}.Snapshot(ctx)
+	if err != nil || snapshot.Token != sources.Token {
+		return urfave.Exit(
+			nonInteractiveRefusal("the local configuration changed after the review was written"),
+			3,
+		)
+	}
+	return nil
+}
+
+func pullNonInteractiveAcceptFence(
+	ctx context.Context,
+	input pullApplyPlanRequest,
+	preparation pullApplyPreparation,
+) error {
+	request := preparation.Request
+	request.Configuration = preparation.Sources.Configuration
+	plan, err := service.PlanPublicationApply(ctx, request)
+	if err != nil {
+		return pullApplyRefusal(input.Command, input.label(), err)
+	}
+	if plan.Changes != 0 {
+		return urfave.Exit(
+			"pull refused: local files changed after the review was written; nothing was accepted",
+			3,
+		)
+	}
+	if len(preparation.SettingsPlan.Operations) == 0 || preparation.SettingsRequest.Backend == nil {
+		return nil
+	}
+	settings := preparation.SettingsRequest
+	settings.Configuration = preparation.Sources.Configuration
+	settingsPlan, err := service.PlanPublicationSettings(ctx, settings)
+	if err != nil {
+		return urfave.Exit(
+			"pull refused: the published settings changed after the review was written; nothing was accepted",
+			3,
+		)
+	}
+	if settingsPlan.Changes != 0 {
+		return urfave.Exit(
+			"pull refused: local settings changed after the review was written; nothing was accepted",
+			3,
+		)
+	}
+	return nil
+}
+
+func renderPullNonInteractiveReview(preparation pullApplyPreparation) string {
+	var output strings.Builder
+	output.WriteString(pullNonInteractiveReviewHeader + "\n")
+	output.WriteString(renderPullApplyAdoption(preparation.Adoption))
+	if preparation.AcceptOnly {
+		output.WriteString(renderPullAcceptPosition(preparation.Plan, preparation.Material))
+		output.WriteString(renderPullSkipped(preparation.Skipped))
+		return output.String()
+	}
+	output.WriteString(renderPullApplyPlan(preparation.Plan))
+	output.WriteString(renderPullSettingsReview(preparation.Sources.Configuration, preparation.SettingsPlan))
+	output.WriteString(renderPullSkipped(preparation.Skipped))
+	return output.String()
+}
+
+func renderPullSettingsReview(configuration config.Config, plan service.PublicationSettingsPlan) string {
+	if len(plan.Operations) == 0 {
+		return ""
+	}
+	var output strings.Builder
+	for _, operation := range plan.Operations {
+		prefix := "apply: setting set "
+		if operation.Reset {
+			prefix = "apply: setting reset "
+		}
+		output.WriteString(prefix)
+		output.WriteString(escapeField(operation.TargetID) + " " + escapeField(operation.SchemaID) + " " +
+			escapeField(operation.Path) + " " + escapeField(operation.Key) + "\n")
+	}
+	for _, target := range configuration.Targets {
+		if target.Source != model.SourceGNOME || target.GNOMEPolicy == nil {
+			continue
+		}
+		output.WriteString("pull: settings policy " + escapeField(target.ID) + " " +
+			renderPullGNOMEPolicy(target.GNOMEPolicy) + "\n")
+	}
+	return output.String()
 }
 
 func writePullAdoptionRun(input pullApplyPlanRequest, preparation pullApplyPreparation) error {

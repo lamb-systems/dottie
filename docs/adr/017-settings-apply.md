@@ -1,7 +1,8 @@
 # 017 — Apply GNOME settings by converging to an accepted image
 
 Status: proposed, 2026-11-26. Implements the settings writer that ADR 016 left as a segment form with
-no destination. Applies to the `settings` segment of the v2 snapshot record.
+no destination. Applies to the `settings` segment of the v2 snapshot record. The "Unattended apply"
+paragraph is amended by ADR 020, which builds the grant it reserved.
 
 ## Context
 
@@ -161,10 +162,19 @@ Unselected targets keep being reported as skipped. Only the local GNOME policy c
 
 The design contains no state that only a human can clear: rows settle from observation, and the next
 plan converges. Review mode stays the default for a newly adopted target. The local grant that would
-let a configured `auto` target be applied without a person echoing a token is unbuilt: ADR 018 covers
-carry-forward and does not define it. Auto apply is not consent to adopt, publish or prune, and
-`push --non-interactive` is the reverse case: a publication-time authorization typed on the run that
-publishes, and not target consent either.
+let a configured target be applied without a person echoing a token was reserved here as unbuilt; ADR
+020 builds it as `pull --non-interactive`, typed on the run that applies and never stored. That flag
+still applies only the keys the local category selection already approves: it neither widens a policy
+nor chooses categories, and a settings target is adopted only when the invocation names it with
+`--settings`. Auto apply is not consent to adopt, publish or prune, and `push --non-interactive`
+remains the reverse case: a publication-time authorization typed on the run that publishes, and not
+target consent either.
+
+What the settings path does not provide is a three-way check. The plan binds the desired operations,
+not the values it observed, and apply re-observes before writing, so a concurrent external writer's
+value is overwritten; a reset removes an override rather than restoring one. That is this ADR's
+stated limit, and an unattended run meets it without anyone watching — so the plan names the schema,
+path, key and set-or-reset for every operation, and the policy it is applying them under.
 
 ## Consequences
 
