@@ -1,6 +1,7 @@
 # 019 — Publish without the token round trip, by typed flag
 
-Status: accepted.
+Status: accepted. Amended by ADR 020, which authorizes a `pull` to adopt, apply and accept in one
+invocation when that invocation carries `--non-interactive`.
 
 ## Context
 

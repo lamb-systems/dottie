@@ -9,7 +9,10 @@
 - Scope: Linux/GNOME CLI and user-session background sync. Filesystem and
   GSettings providers; directory selection with file-level reconciliation.
 - Presets are data, not hooks. Remote configuration cannot grant local path
-  access, enable auto-apply or authorize external symlink traversal.
+  access, enable auto-apply or authorize external symlink traversal on its own.
+  A pull invocation that carries `--non-interactive` authorizes the verified
+  publication to select new files targets inside the same containment policy and
+  to apply them in that run; no stored setting, preset or record can do it.
 - Preserve key separation, exact policy/revision checks and atomic first blob
   reference plus head/control publication. Failed publication must not expose data
   through Dottie itself: no Dottie command, log, error or archive may surface

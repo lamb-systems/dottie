@@ -24,7 +24,7 @@ Usage:
   dottie status
   dottie position status [--did DID | --handle HANDLE] [--vault HEX]
   dottie push [--did DID | --handle HANDLE] [--vault HEX] [--device-id ID] [--confirm HEX | --non-interactive]
-  dottie pull [--did DID | --handle HANDLE] [--vault HEX] [--settings ID=(CATEGORY[,CATEGORY] | @PRESET)]... [--confirm HEX]
+  dottie pull [--did DID | --handle HANDLE] [--vault HEX] [--settings ID=(CATEGORY[,CATEGORY] | @PRESET)]... [--confirm HEX | --non-interactive]
   dottie sync [--did DID | --handle HANDLE] [--vault HEX] [--confirm HEX]
   dottie account login --handle HANDLE [--no-browser] [--timeout DURATION]
   dottie account default [--did DID | --handle HANDLE | --clear]

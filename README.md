@@ -13,7 +13,8 @@ almost nobody else has used it. The limits at the end of this file are all real.
   token it printed. `push --non-interactive` skips that round trip and publishes the candidate the
   same run prepared.
 - `pull` compares your accepted position against the provider's, shows you what it would do, and
-  does it only after you pass back the token.
+  does it only after you pass back the token. `pull --non-interactive` writes that same review to
+  standard error and then does all of it in the one run: adopt, apply and accept.
 - `sync` runs both, pull then push, under one confirmation.
 - `status` reports your targets and which vault this install knows, without leaving the machine.
 - `position status` reads the publication position and changes nothing.
@@ -62,7 +63,7 @@ dottie push --non-interactive
 
 `--preset` reads a reviewed entry from the catalog Dottie ships, so the files roots, their excludes
 and the GNOME category set come from data instead of flags. Within `dottie targets`, only `add`
-creates a target and a confirmed `pull` can also adopt one; `targets approve` changes the categories
+creates a target, and a confirmed `pull` or an unpaused `pull --non-interactive` can also adopt one; `targets approve` changes the categories
 of an existing settings target, with `--preset` or with `--category`, and refuses an id that is not
 configured yet.
 
@@ -76,15 +77,18 @@ that plans and applies under its own token. A files target is adopted when its r
 when it is absent: the root is resolved against the nearest directory that does exist, which must be
 inside HOME or the XDG configuration home, and apply creates the missing directories and files with
 mode `0755`. A published path whose containing path lies outside both bases is skipped and reported
-instead of guessed, so `pull` on a machine with an empty home provisions the whole published list.
+instead of guessed, so `pull` on a machine with an empty home provisions the whole published list;
+`pull --non-interactive` does that in one run, printing each adopted target and each file before it
+writes them.
 A settings target is adopted only when you name it with
 `--settings <id>=CATEGORY[,CATEGORY]` or `<id>=@PRESET`, which resolves against the local category
 catalog into the category set, matrix version and key digest shown in the plan; the preset alias is
 shorthand for the same local resolution, and the record still cannot choose categories. Anything else is reported
 and skipped, and a target that already matches a configured one is left alone.
 
-Repeat the same `--settings` value on the confirmation run: the token binds the selection it
-resolved. If the resulting configuration would have to apply a settings target and your build cannot
+Repeat the same `--settings` value on the confirmation run, and on any later run that adopts the
+target: the token binds the selection it resolved. If the resulting configuration would have to
+apply a settings target and your build cannot
 write settings, adoption is refused before a token is printed. If your local files differ from the
 published ones and there is no history to compare, pull refuses and names the files. It will not
 overwrite something you edited, and it will not merge.
@@ -170,10 +174,21 @@ upside is that losing your machine's keys does not lose the data: your account c
 - Review-free push is opt-in and local. `push --non-interactive` prints the review of the candidate
   to standard error, names that candidate on standard output when the run finishes, and publishes
   it. It skips the pause, not the checks: a candidate that changed since its retained proposal was
-  prepared still refuses, and `pull` and `sync` always confirm. Each such invocation, including one
+  prepared still refuses, and `sync` always confirms. Each such invocation, including one
   from a script that adds the flag, authorizes plaintext publication of the reconciled candidate,
   carried segments included, without a per-candidate confirmation. A `no-op` result neither
   resolves nor rules out an earlier ambiguous attempt.
+- Review-free pull is opt-in and local too. `pull --non-interactive` prints the review of the whole run
+  to standard error before it changes anything — each target it adopts, each file it writes or would
+  delete, each setting it sets — and then adopts, applies and accepts in that one invocation. It skips
+  the pause, not the checks: the same verification, the same reconciliation refusals, the same journal
+  recovery and the same floor fences run. It never deletes a local file, so a plan that would delete
+  one is refused and needs a reviewed run. It cannot tell a file-set record that carries no root from a
+  moved target, because such a record publishes no root to compare. What the flag spends is the
+  authority to let the verified record choose new files targets: those roots still have to resolve
+  inside HOME or the XDG configuration home, still cannot overlap Dottie's own directories or an
+  existing target, and still have to equal the portable root the record publishes. `sync` rejects the
+  flag, and a run that would delete, or that finds the published target at a different root, refuses.
 - Conflict resolution is manual. `pull` names the conflicting files and stops.
 - Prototype breaking change. A `config.toml` that still sets `targets.form` no longer loads: the key
   was removed, so the file fails on an unknown configuration key instead of ignoring it. The v2

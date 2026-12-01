@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -508,7 +509,7 @@ func pullTestConfirmation(t *testing.T, output string) string {
 func newPullTestCommand(
 	t *testing.T,
 	fixture *pullTestFixture,
-	stdout, stderr *bytes.Buffer,
+	stdout, stderr io.Writer,
 	exitCode *int,
 	session *atproto.Session,
 	sessionErr error,
@@ -533,7 +534,7 @@ func newPullTestCommand(
 func newPullTestCommandWithDIDs(
 	t *testing.T,
 	fixture *pullTestFixture,
-	stdout, stderr *bytes.Buffer,
+	stdout, stderr io.Writer,
 	exitCode *int,
 	session *atproto.Session,
 	sessionErr error,
@@ -562,7 +563,7 @@ func newPullTestCommandWithDIDs(
 func newPullTestCommandWithVaults(
 	t *testing.T,
 	fixture *pullTestFixture,
-	stdout, stderr *bytes.Buffer,
+	stdout, stderr io.Writer,
 	exitCode *int,
 	session *atproto.Session,
 	sessionErr error,

@@ -53,6 +53,23 @@ it submits, which includes carried segments this machine does not configure. Eac
 authorizes plaintext publication of that candidate under the configuration it loaded, without a
 per-candidate confirmation step.
 
+`pull --non-interactive` is the reverse direction and a wider grant, so it is bounded the same way: a
+flag on the invocation, never a stored setting. It writes the review of the whole run — the targets it
+adopts, the files it writes or would delete, the settings it sets — to standard error, and only then
+adopts, applies and accepts in that one run. The verification, the three-way reconciliation refusals,
+the journal guard and the recovery of an interrupted apply are unchanged, and a plan that contains a
+delete is refused rather than applied. What the flag does authorize is that the verified record selects
+new files targets: each root must still resolve inside HOME or XDG_CONFIG_HOME, must not overlap
+Dottie's own directories or an existing target, and must equal the portable root the record publishes. A
+record cannot authorize that on its own, `sync` rejects the flag, and a file-set record that publishes
+no root cannot be checked against the local target's root at all, so an unattended run of one is taken
+at the local target's configured path.
+
+An account a machine already pulls from can therefore add files targets under that machine's HOME or
+XDG_CONFIG_HOME, and write their bytes there, when that machine runs the flag. It cannot widen an
+existing target's root, change a settings approval, reach a path outside those bases, or authorize an
+external symlink traversal.
+
 Consequences:
 
 - The account session is the only credential. There is no second key whose loss or theft changes
@@ -140,16 +157,20 @@ keys alone does not.
 
 Every segment names the target it was captured from: an id and, for files segments, a portable root
 of base, relative path and kind. Settings segments name the target without a root. A record cannot
-grant local path access on its own. Adoption happens only on its own pull confirmation, and only after the same checks and
+grant local path access on its own. Adoption happens only on a pull invocation that is confirmed or
+that carries `--non-interactive`, and only after the same checks and
 canonicalization `targets add` performs: a files root must resolve inside HOME or XDG_CONFIG_HOME,
 must not overlap Dottie's own directories or an existing target, and the adopted target is stored
 at its resolved path. A settings target is adopted only when the user names it on the pull command
 with a category selection, which resolves from the local catalog into the category set, matrix
 version and key digest the plan shows; the record cannot choose categories, approval or a matrix
 version. Proposed
-roots are resolved and validated before that confirmation but their contents are not captured: the
-plan that reads a target is composed only after adoption is confirmed, and its confirmation binds
-the resolved root or the derived settings policy. A preset named in the command is local catalog data:
+roots are resolved and validated before that decision but their contents are not captured: the
+plan that reads a target is composed only after adoption is decided, and the confirmation, or the flag
+that replaces it, covers
+the resolved root or the derived settings policy. A `pull --non-interactive` run writes that plan,
+adoption included, to standard error before it saves the adopted configuration or writes a file. A
+preset named in the command is local catalog data:
 it supplies the roots, excludes or category set that go through those same checks, and the record
 still cannot choose categories. A settings target's categories change only through
 `targets approve`, which bumps the approval revision the next plan binds; neither a record nor a
@@ -265,8 +286,10 @@ unconditional refusals.
 ## First use
 
 A device with no prior local state has no local accepted floor. A fresh `pull` may adopt the vault the
-account publishes, but it applies nothing and accepts no floor before `--confirm`. The confirmed run
-establishes the first accepted position from the account-authorized publication; no Dottie key
+account publishes, but it applies nothing and accepts no floor before `--confirm`, or, when the
+invocation carries `--non-interactive`, before it has written the whole proposed run to standard
+error. That run establishes the first accepted position from the account-authorized publication; no
+Dottie key
 survives by design. Regaining authorization is not regaining data: Dottie cannot retrieve
 bytes the provider or account no longer makes available.
 

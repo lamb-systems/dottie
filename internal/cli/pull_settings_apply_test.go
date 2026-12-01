@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"testing"
 
@@ -145,7 +146,7 @@ func fixtureSettingsTarget(t *testing.T) config.Target {
 func newPullTestCommandWithSettings(
 	t *testing.T,
 	fixture *pullTestFixture,
-	stdout, stderr *bytes.Buffer,
+	stdout, stderr io.Writer,
 	exitCode *int,
 	reader *pullTestReader,
 	settings service.SettingsPort,
