@@ -29,7 +29,6 @@ import (
 	"github.com/lamb-systems/dottie/internal/publicationstate"
 	"github.com/lamb-systems/dottie/internal/remote/atproto"
 	"github.com/lamb-systems/dottie/internal/remote/atproto/atprototest"
-	"github.com/lamb-systems/dottie/internal/vault"
 )
 
 const (
@@ -655,7 +654,7 @@ func TestMaterialATProtoGenesisPublishesThroughCoordinator(t *testing.T) {
 		fixture.repository.record(atproto.RecordKey{Collection: publication.HeadNSID, RKey: materialHeadKey}),
 	)
 	require.True(t, fixture.repository.blobRetrievable(proposalPackedBlob(proposal).CID))
-	packed, err := vault.Pack(fixture.snapshot)
+	packed, err := publication.Pack(fixture.snapshot)
 	require.NoError(t, err)
 	assert.Equal(t, packed.Payload, fixture.repository.blob(proposalPackedBlob(proposal).CID))
 
@@ -722,12 +721,13 @@ func TestMaterialATProtoRefusesFenceChangedAtRepository(t *testing.T) {
 	fixture := newATProtoMaterialFixture(t)
 	genesisProposal, genesis := fixture.publish(t)
 
-	candidate, err := encodePublicationCandidate(
+	candidate, err := encodePublicationCandidateWithCarry(
 		fixture.binding,
 		materialTestSnapshot("synthetic atproto fenced payload"),
 		genesis.Floor,
 		true,
 		nil,
+		PublicationCarry{},
 		[16]byte{0x35, 0x83},
 	)
 	require.NoError(t, err)
@@ -792,7 +792,7 @@ func TestMaterialATProtoRecordsProviderExposureOnRejectedBatch(t *testing.T) {
 	assert.Equal(t, result.Attempt.ID, attempt.ID)
 
 	assert.Equal(t, 1, fixture.repository.applyCount())
-	packed, packErr := vault.Pack(fixture.snapshot)
+	packed, packErr := publication.Pack(fixture.snapshot)
 	require.NoError(t, packErr)
 	assert.Equal(t, packed.Payload, fixture.repository.blob(proposalPackedBlob(proposal).CID))
 	assert.Empty(

@@ -1,4 +1,4 @@
-package vault
+package publication
 
 import (
 	"archive/tar"
@@ -16,7 +16,7 @@ type payloadManifestCounts struct {
 	plaintextBytes int64
 }
 
-func inspectPayloadManifest(payload []byte, limits Limits) (payloadManifestCounts, error) {
+func inspectPayloadManifest(payload []byte, limits PackedLimits) (payloadManifestCounts, error) {
 	input := bytes.NewReader(payload)
 	archive := tar.NewReader(input)
 	header, err := nextArchiveHeader(archive, input, 0, true)
@@ -42,7 +42,7 @@ func inspectPayloadManifest(payload []byte, limits Limits) (payloadManifestCount
 	return inspectPayloadManifestJSON(manifestBytes, limits)
 }
 
-func inspectPayloadManifestJSON(data []byte, limits Limits) (payloadManifestCounts, error) {
+func inspectPayloadManifestJSON(data []byte, limits PackedLimits) (payloadManifestCounts, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	token, err := decoder.Token()
 	if err != nil || token != json.Delim('{') {
@@ -66,7 +66,7 @@ func inspectPayloadManifestJSON(data []byte, limits Limits) (payloadManifestCoun
 			if err := decoder.Decode(&value); err != nil || value == nil {
 				return payloadManifestCounts{}, payloadInspectMalformed()
 			}
-			if *value != Version {
+			if *value != PackedVersion {
 				return payloadManifestCounts{}, payloadInspectUnsupported()
 			}
 		case "codec":
@@ -119,7 +119,7 @@ func payloadManifestField(name string) bool {
 	}
 }
 
-func inspectPayloadTargets(decoder *json.Decoder, limits Limits) error {
+func inspectPayloadTargets(decoder *json.Decoder, limits PackedLimits) error {
 	token, err := decoder.Token()
 	if err != nil {
 		return payloadInspectMalformed()
@@ -156,7 +156,7 @@ func inspectPayloadTargets(decoder *json.Decoder, limits Limits) error {
 	return nil
 }
 
-func inspectPayloadEntries(decoder *json.Decoder, limits Limits, counts *payloadManifestCounts) error {
+func inspectPayloadEntries(decoder *json.Decoder, limits PackedLimits, counts *payloadManifestCounts) error {
 	token, err := decoder.Token()
 	if err != nil {
 		return payloadInspectMalformed()
@@ -205,7 +205,7 @@ func inspectPayloadEntries(decoder *json.Decoder, limits Limits, counts *payload
 	return nil
 }
 
-func checkPayloadWireBounds(wire wireEntry, limits Limits) error {
+func checkPayloadWireBounds(wire wireEntry, limits PackedLimits) error {
 	path := wirePath(wire)
 	if err := checkPathBound(path, limits); err != nil {
 		return err

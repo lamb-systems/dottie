@@ -1,4 +1,4 @@
-package vault
+package publication
 
 import (
 	"crypto/sha256"
@@ -16,9 +16,9 @@ var (
 	ErrInvalidPayload = errors.New("invalid payload")
 )
 
-type PayloadLimits struct {
+type PackedPayloadLimits struct {
 	MaxPackedBytes int64
-	Snapshot       Limits
+	Snapshot       PackedLimits
 }
 
 type PayloadError struct {
@@ -39,15 +39,15 @@ func (e *PayloadError) Unwrap() error {
 	return e.cause
 }
 
-func DefaultPayloadLimits() PayloadLimits {
-	return PayloadLimits{MaxPackedBytes: defaultMaxPackedBytes, Snapshot: DefaultLimits()}
+func DefaultPackedPayloadLimits() PackedPayloadLimits {
+	return PackedPayloadLimits{MaxPackedBytes: defaultMaxPackedBytes, Snapshot: DefaultPackedLimits()}
 }
 
 func UnpackPayload(payload []byte) (model.Snapshot, error) {
-	return UnpackPayloadWithLimits(payload, DefaultPayloadLimits())
+	return UnpackPayloadWithLimits(payload, DefaultPackedPayloadLimits())
 }
 
-func UnpackPayloadWithLimits(payload []byte, limits PayloadLimits) (model.Snapshot, error) {
+func UnpackPayloadWithLimits(payload []byte, limits PackedPayloadLimits) (model.Snapshot, error) {
 	if err := validatePayloadLimits(limits); err != nil {
 		return model.Snapshot{}, newPayloadError("limits", "invalid", "", ErrPayloadLimits)
 	}
@@ -63,7 +63,7 @@ func UnpackPayloadWithLimits(payload []byte, limits PayloadLimits) (model.Snapsh
 		return model.Snapshot{}, err
 	}
 	blob := Blob{
-		Version:        Version,
+		Version:        PackedVersion,
 		Codec:          CodecNone,
 		Payload:        payload,
 		Digest:         sha256.Sum256(payload),
@@ -81,8 +81,8 @@ func UnpackPayloadWithLimits(payload []byte, limits PayloadLimits) (model.Snapsh
 	return snapshot, nil
 }
 
-func validatePayloadLimits(limits PayloadLimits) error {
-	defaults := DefaultPayloadLimits()
+func validatePayloadLimits(limits PackedPayloadLimits) error {
+	defaults := DefaultPackedPayloadLimits()
 	if limits.MaxPackedBytes <= 0 || limits.MaxPackedBytes > defaults.MaxPackedBytes {
 		return ErrPayloadLimits
 	}

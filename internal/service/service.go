@@ -15,18 +15,11 @@ import (
 )
 
 var (
-	ErrNoVaultSelection           = errors.New("no local vault selection")
-	ErrAmbiguousVaultSelection    = errors.New("multiple local vault selections require an explicit vault")
-	ErrCheckpointNotCurrent       = errors.New("remote checkpoint is not current or a verified descendant")
-	ErrBaseRecordingFailed        = errors.New("applied-base recording failed")
-	ErrGNOMEReapproval            = errors.New("GNOME category approval requires re-approval")
-	ErrUnapprovedEntry            = errors.New("remote or base entry is not approved by local target policy")
-	ErrAdministrativeRootRequired = errors.New("administrative operation requires the selected root device")
-	ErrOnboardingAnchorMismatch   = errors.New("onboarding anchor does not match the supplied root fingerprint")
-	ErrOnboardingDeviceMismatch   = errors.New("onboarding bundle does not contain the selected device recipient")
-	ErrOnboardingCheckpoint       = errors.New("onboarding checkpoint does not match authenticated state")
-	ErrOnboardingStateConflict    = errors.New("onboarding conflicts with existing local vault state")
-	ErrRevokeApprovalMismatch     = errors.New(
+	ErrNoVaultSelection        = errors.New("no local vault selection")
+	ErrAmbiguousVaultSelection = errors.New("multiple local vault selections require an explicit vault")
+	ErrGNOMEReapproval         = errors.New("GNOME category approval requires re-approval")
+	ErrUnapprovedEntry         = errors.New("remote or base entry is not approved by local target policy")
+	ErrRevokeApprovalMismatch  = errors.New(
 		"revocation approval fingerprint does not match the current verified device",
 	)
 )

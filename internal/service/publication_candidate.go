@@ -13,7 +13,6 @@ import (
 	"github.com/lamb-systems/dottie/internal/publication"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
 	"github.com/lamb-systems/dottie/internal/syncengine"
-	"github.com/lamb-systems/dottie/internal/vault"
 )
 
 var ErrPublicationCandidate = errors.New("publication candidate refused")
@@ -107,19 +106,6 @@ func buildPublicationMaterial(
 		return publicationstate.CandidateInput{}, MaterialWriteBatch{}, err
 	}
 	return candidate, batch, nil
-}
-
-func encodePublicationCandidate(
-	binding publicationstate.Binding,
-	snapshot model.Snapshot,
-	floor publicationstate.Floor,
-	present bool,
-	accepted PublicationAcceptedPaths,
-	publicationID [16]byte,
-) (publicationstate.CandidateInput, error) {
-	return encodePublicationCandidateWithCarry(
-		binding, snapshot, floor, present, accepted, PublicationCarry{}, publicationID,
-	)
 }
 
 func encodePublicationCandidateWithCarry(
@@ -247,7 +233,7 @@ func candidateSegments(
 				})
 				continue
 			}
-			packed, err := vault.PackTarget(snapshot, target.ID)
+			packed, err := publication.PackTarget(snapshot, target.ID)
 			if err != nil {
 				return nil, nil, nil, nil, err
 			}

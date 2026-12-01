@@ -733,13 +733,13 @@ linters:
       # staticcheck SA1019 reports deprecated standard-library APIs. The sites
       # are deliberate low-level uses with no in-tree replacement that preserves
       # the wire format: ecdsa PublicKey.X/.Y and PrivateKey.D for DPoP JWK
-      # encoding, crypto/elliptic for the same, tar.Header.Xattrs for retained v1
-      # archives, and poly1305 in a test. Tracked as a migration, not as a lint
+      # encoding, crypto/elliptic for the same, tar.Header.Xattrs for the packed
+      # payload archives, and poly1305 in a test. Tracked as a migration, not as a lint
       # fix; narrowing the rule to these files means a new deprecation elsewhere
       # still reports.
       - linters: [ staticcheck ]
         text: 'SA1019:'
-        path: 'internal/remote/atproto/(dpop|dpop_test|atprototest/revision)\.go|internal/vault/(envelope_test|snapshot)\.go'
+        path: 'internal/remote/atproto/(dpop|dpop_test|atprototest/revision)\.go|internal/publication/packed_snapshot\.go'
 
 
       # --- musttag: production types that only a test marshals. ---

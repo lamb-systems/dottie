@@ -2,29 +2,21 @@ package preset
 
 import (
 	"embed"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
-	"path/filepath"
 	"sort"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/BurntSushi/toml"
 
-	"github.com/lamb-systems/dottie/internal/config"
 	"github.com/lamb-systems/dottie/internal/ignore"
 	"github.com/lamb-systems/dottie/internal/model"
-	"github.com/lamb-systems/dottie/internal/platform"
 	"github.com/lamb-systems/dottie/internal/source/gnome/matrix"
 )
 
-var (
-	ErrUnknownPreset      = errors.New("unknown preset")
-	ErrReapprovalRequired = errors.New("GNOME category approval requires re-approval")
-	ErrConsentConflict    = errors.New("preset conflicts with existing consent or selection")
-)
+var ErrUnknownPreset = errors.New("unknown preset")
 
 //go:embed data/*.toml
 var catalogFiles embed.FS
@@ -45,30 +37,6 @@ type Root struct {
 	Kind    model.SelectionKind
 	Exclude []string
 }
-
-type Preview struct {
-	Preset        Preset
-	ResolvedRoots []string
-	Excludes      []string
-	Settings      []matrix.KeyRef
-	MatrixVersion uint32
-	KeyDigest     string
-	EffectiveMode config.Mode
-}
-
-type ReapprovalError struct {
-	TargetID string
-	Reason   string
-}
-
-func (e *ReapprovalError) Error() string {
-	if e.TargetID == "" {
-		return fmt.Sprintf("%v: %s", ErrReapprovalRequired, e.Reason)
-	}
-	return fmt.Sprintf("%v for target %q: %s", ErrReapprovalRequired, e.TargetID, e.Reason)
-}
-
-func (e *ReapprovalError) Unwrap() error { return ErrReapprovalRequired }
 
 type document struct {
 	SchemaVersion uint32   `toml:"schema_version"`
@@ -111,139 +79,6 @@ func Lookup(id string) (Preset, error) {
 		}
 	}
 	return Preset{}, fmt.Errorf("%w %q (known ids: %s)", ErrUnknownPreset, id, strings.Join(known, ", "))
-}
-
-func BuildPreview(p Preset, paths platform.Paths) (Preview, error) {
-	if err := validatePreset(p); err != nil {
-		return Preview{}, err
-	}
-	p = clonePreset(p)
-	current, err := config.Load(paths)
-	if err != nil {
-		return Preview{}, fmt.Errorf("preset %q key \"preview\": cannot load destination config: %w", p.ID, err)
-	}
-	preview := Preview{
-		Preset:        p,
-		EffectiveMode: (config.Target{}).ModeOrDefault(current.Defaults),
-	}
-	if p.Source == model.SourceGNOME {
-		keys, err := matrix.SelectCategories(p.Categories)
-		if err != nil {
-			return Preview{}, fmt.Errorf("preset %q key \"categories\": %w", p.ID, err)
-		}
-		digest, err := matrix.KeySetDigest(keys)
-		if err != nil {
-			return Preview{}, fmt.Errorf("preset %q key \"categories\": %w", p.ID, err)
-		}
-		preview.Settings = keys
-		preview.MatrixVersion = matrix.Version
-		preview.KeyDigest = hex.EncodeToString(digest[:])
-		return preview, nil
-	}
-	for index, root := range p.Roots {
-		var base string
-		switch root.Base {
-		case model.RootHome:
-			base = paths.Home
-		case model.RootXDGConfig:
-			base = paths.ConfigHome
-		}
-		if base == "" || !filepath.IsAbs(base) {
-			return Preview{}, fmt.Errorf(
-				"preset %q key \"roots[%d].base\": destination base must be absolute",
-				p.ID,
-				index,
-			)
-		}
-		preview.ResolvedRoots = append(
-			preview.ResolvedRoots,
-			filepath.Clean(filepath.Join(base, filepath.FromSlash(root.Path))),
-		)
-		preview.Excludes = append(preview.Excludes, root.Exclude...)
-	}
-	return preview, nil
-}
-
-func Materialize(p Preset, c config.Config, paths platform.Paths) (config.Config, error) {
-	if err := validatePreset(p); err != nil {
-		return config.Config{}, err
-	}
-	if err := c.Validate(); err != nil {
-		return config.Config{}, fmt.Errorf("preset %q key \"config\": destination config is invalid: %w", p.ID, err)
-	}
-	proposal := cloneConfig(c)
-	if p.Source == model.SourceGNOME {
-		expected, err := config.ApprovedGNOMEPolicy(p.Categories)
-		if err != nil {
-			return config.Config{}, fmt.Errorf("preset %q key \"categories\": %w", p.ID, err)
-		}
-		for _, target := range proposal.Targets {
-			if target.Source != model.SourceGNOME {
-				continue
-			}
-			policy := target.GNOMEPolicy
-			if policy == nil || policy.Approval == config.GNOMEApprovalPending {
-				return config.Config{}, &ReapprovalError{
-					TargetID: target.ID,
-					Reason:   "select GNOME categories and approve their resolved key set",
-				}
-			}
-			if policy.Approval != expected.Approval ||
-				!sameStrings(normalizedCategories(policy.Categories), expected.Categories) ||
-				policy.MatrixVersion != expected.MatrixVersion ||
-				policy.KeyDigest != expected.KeyDigest {
-				return config.Config{}, &ReapprovalError{
-					TargetID: target.ID,
-					Reason:   "stored GNOME category policy does not match the catalog selection and current matrix",
-				}
-			}
-			return proposal, nil
-		}
-		return config.Config{}, &ReapprovalError{
-			Reason: "create or re-approve a GNOME target with the catalog categories before materializing",
-		}
-	}
-	for index, root := range p.Roots {
-		existing, found := matchingRoot(proposal, root)
-		if found {
-			if !sameExcludes(existing.Root.Exclude, root.Exclude) {
-				return config.Config{}, fmt.Errorf(
-					"%w: preset %q key \"roots[%d].exclude\" differs from existing target %q",
-					ErrConsentConflict,
-					p.ID,
-					index,
-					existing.ID,
-				)
-			}
-			continue
-		}
-		id := config.DeriveID(root.Base, root.Path)
-		added := config.Target{
-			ID:     id,
-			Source: model.SourceFiles,
-			Root: &config.Root{
-				Base:    root.Base,
-				Path:    root.Path,
-				Kind:    root.Kind,
-				Exclude: append([]string(nil), root.Exclude...),
-			},
-		}
-		if err := config.CheckAddition(proposal, paths, added); err != nil {
-			return config.Config{}, fmt.Errorf("preset %q key \"roots[%d]\": %w", p.ID, index, err)
-		}
-		candidate := cloneConfig(proposal)
-		candidate.Targets = append(candidate.Targets, cloneTarget(added))
-		if err := candidate.Validate(); err != nil {
-			return config.Config{}, fmt.Errorf(
-				"preset %q key \"roots[%d]\": proposed target is invalid: %w",
-				p.ID,
-				index,
-				err,
-			)
-		}
-		proposal = candidate
-	}
-	return proposal, nil
 }
 
 func readCatalog(source fs.FS) ([]Preset, error) {
@@ -434,86 +269,4 @@ func clonePreset(p Preset) Preset {
 		p.Roots[i].Exclude = append([]string(nil), p.Roots[i].Exclude...)
 	}
 	return p
-}
-
-func cloneConfig(c config.Config) config.Config {
-	c.Targets = append([]config.Target(nil), c.Targets...)
-	for i := range c.Targets {
-		c.Targets[i] = cloneTarget(c.Targets[i])
-	}
-	return c
-}
-
-func cloneTarget(target config.Target) config.Target {
-	if target.GNOMEPolicy != nil {
-		policy := *target.GNOMEPolicy
-		policy.Categories = append([]string(nil), policy.Categories...)
-		target.GNOMEPolicy = &policy
-	}
-	if target.Root != nil {
-		root := *target.Root
-		root.Exclude = append([]string(nil), root.Exclude...)
-		target.Root = &root
-	}
-	return target
-}
-
-func matchingRoot(c config.Config, root Root) (config.Target, bool) {
-	for _, target := range c.Targets {
-		if samePortableRoot(target, root) {
-			return target, true
-		}
-	}
-	return config.Target{}, false
-}
-
-func normalizedCategories(values []string) []string {
-	result := append([]string(nil), values...)
-	sort.Strings(result)
-	return result
-}
-
-func sameStrings(left, right []string) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for index := range left {
-		if left[index] != right[index] {
-			return false
-		}
-	}
-	return true
-}
-
-func sameExcludes(a, b []string) bool {
-	left := normalizedExcludes(a)
-	right := normalizedExcludes(b)
-	if len(left) != len(right) {
-		return false
-	}
-	for i := range left {
-		if left[i] != right[i] {
-			return false
-		}
-	}
-	return true
-}
-
-func normalizedExcludes(values []string) []string {
-	result := append([]string(nil), values...)
-	sort.Strings(result)
-	unique := result[:0]
-	for _, value := range result {
-		if len(unique) == 0 || unique[len(unique)-1] != value {
-			unique = append(unique, value)
-		}
-	}
-	return unique
-}
-
-func samePortableRoot(target config.Target, root Root) bool {
-	if target.Source != model.SourceFiles || target.Root == nil {
-		return false
-	}
-	return target.Root.Base == root.Base && target.Root.Path == root.Path && target.Root.Kind == root.Kind
 }

@@ -62,6 +62,10 @@ const (
 	publicationSelectionReasonCanceled = publicationSelectionReasonCode("canceled")
 )
 
+func samePublicationContext(left, right *PublicationLocalContext) bool {
+	return left != nil && right != nil && left.affinity != nil && left.affinity == right.affinity
+}
+
 func NewPublicationLocalContext(
 	paths platform.Paths,
 	capture CapturePort,
@@ -225,10 +229,6 @@ func selectPublicationTarget(
 		selection.excludes = append([]string(nil), selected.Root.Exclude...)
 	}
 	return selection, nil
-}
-
-func samePublicationContext(left, right *PublicationLocalContext) bool {
-	return left != nil && right != nil && left.affinity != nil && left.affinity == right.affinity
 }
 
 type publicationStringBudget struct {

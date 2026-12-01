@@ -12,7 +12,6 @@ import (
 
 	"github.com/lamb-systems/dottie/internal/model"
 	"github.com/lamb-systems/dottie/internal/publication"
-	"github.com/lamb-systems/dottie/internal/vault"
 )
 
 func v4TableColumns(t *testing.T, store *Store, table string) map[string]string {
@@ -162,7 +161,7 @@ func TestRecordCarriesPerTargetSegments(t *testing.T) {
 			},
 		}},
 	}
-	packed, err := vault.Pack(packedSnapshot)
+	packed, err := publication.Pack(packedSnapshot)
 	require.NoError(t, err)
 	packedCID, err := publication.RawPayloadCID(packed.Payload)
 	require.NoError(t, err)

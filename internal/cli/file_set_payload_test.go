@@ -20,7 +20,6 @@ import (
 	"github.com/lamb-systems/dottie/internal/publication"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
 	"github.com/lamb-systems/dottie/internal/source/gnome/matrix"
-	"github.com/lamb-systems/dottie/internal/vault"
 )
 
 type cliFileSetFile struct {
@@ -1127,7 +1126,7 @@ kind = "directory"
 			},
 		}},
 	}
-	packed, err := vault.Pack(packedSnapshot)
+	packed, err := publication.Pack(packedSnapshot)
 	require.NoError(t, err)
 	packedCID, err := publication.RawPayloadCID(packed.Payload)
 	require.NoError(t, err)
@@ -1242,7 +1241,7 @@ func TestPullAppliesAPackedHeadOverAnEntriesBaseWithPackedSemantics(t *testing.T
 			},
 		},
 	}
-	packed, err := vault.Pack(packedSnapshot)
+	packed, err := publication.Pack(packedSnapshot)
 	require.NoError(t, err)
 	packedCID, err := publication.RawPayloadCID(packed.Payload)
 	require.NoError(t, err)

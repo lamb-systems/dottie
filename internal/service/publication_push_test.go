@@ -89,7 +89,7 @@ func (source *stubAcceptedSource) ReadAcceptedPayload(context.Context) (Accepted
 	}
 	return AcceptedPublication{
 		Payload: publication.Payload{
-			Form: publication.PayloadFormPacked, Snapshot: clonePublicationSnapshot(source.snapshot),
+			Form: publication.PayloadFormPacked, Snapshot: clonePushTestSnapshot(source.snapshot),
 		},
 	}, nil
 }
@@ -152,14 +152,6 @@ func newPublicationPushFixture(t *testing.T) *publicationPushFixture {
 	}
 	t.Cleanup(func() { _ = fixture.store.Close() })
 	return fixture
-}
-
-func (fixture *publicationPushFixture) reopenStore(t *testing.T) {
-	t.Helper()
-	require.NoError(t, fixture.store.Close())
-	reopened, err := publicationstate.Open(fixture.directory, fixture.binding)
-	require.NoError(t, err)
-	fixture.store = reopened
 }
 
 func (fixture *publicationPushFixture) request(
@@ -463,4 +455,23 @@ func TestPreparePublicationPushBindsOneConfirmationToTheReviewAndCandidate(t *te
 	)
 	require.ErrorIs(t, err, ErrPublicationProposalStale)
 	assert.Zero(t, fixture.transport.sendCount(), "a stale confirmation dispatched writes")
+}
+
+func clonePushTestSnapshot(snapshot model.Snapshot) model.Snapshot {
+	cloned := snapshot
+	cloned.Targets = append([]model.Target(nil), snapshot.Targets...)
+	cloned.Entries = make([]model.Entry, len(snapshot.Entries))
+	for index, entry := range snapshot.Entries {
+		cloned.Entries[index] = entry
+		if entry.File != nil {
+			file := *entry.File
+			file.Content = append([]byte(nil), entry.File.Content...)
+			cloned.Entries[index].File = &file
+		}
+		if entry.Setting != nil {
+			setting := *entry.Setting
+			cloned.Entries[index].Setting = &setting
+		}
+	}
+	return cloned
 }

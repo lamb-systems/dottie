@@ -1,4 +1,4 @@
-package vault
+package publication
 
 import (
 	"archive/tar"
@@ -145,7 +145,7 @@ func TestDuplicateIdentitiesRejectedByPackAndUnpack(t *testing.T) {
 	second := first
 	second.Member = ordinal(2)
 	manifest := wireManifest{
-		Version:         Version,
+		Version:         PackedVersion,
 		Codec:           CodecNone,
 		SnapshotVersion: model.SnapshotVersion,
 		Targets:         []model.Target{fileTarget("files", "config", model.SelectionDirectory)},
@@ -213,7 +213,7 @@ func TestPortablePathsUseOpaqueOrdinals(t *testing.T) {
 			"opaque ordinal archive did not preserve long and Unicode paths",
 		)
 	}
-	limits := DefaultLimits()
+	limits := DefaultPackedLimits()
 	limits.MaxPathBytes = 100
 	_, err := EstimateWithLimits(snapshot, limits)
 	requireBound(t, err, "MaxPathBytes", 100, 101)
@@ -249,7 +249,7 @@ func TestDepth32AcceptedAndDepth33Rejected(t *testing.T) {
 	requireBound(t, err, "MaxDepth", 32, 33)
 	_, err = Estimate(snapshot33)
 	requireBound(t, err, "MaxDepth", 32, 33)
-	limits := DefaultLimits()
+	limits := DefaultPackedLimits()
 	limits.MaxDepth = 33
 	blob33, err := PackWithLimits(snapshot33, limits)
 	requireNoError(t, err)
@@ -269,7 +269,7 @@ func TestBoundsOnPackEstimateAndUnpack(t *testing.T) {
 			fileEntry("a", "a.txt", model.FileRegular, model.FilePresent, []byte("4567")),
 		},
 	}
-	limits := DefaultLimits()
+	limits := DefaultPackedLimits()
 	limits.MaxTotalBytes = 7
 	limits.MaxEntryBytes = 4
 	estimate, err := EstimateWithLimits(snapshot, limits)
@@ -312,7 +312,7 @@ func TestBoundsOnPackEstimateAndUnpack(t *testing.T) {
 	limits.MaxEntries = 1
 	_, err = UnpackWithLimits(blob, limits)
 	requireBound(t, err, "MaxEntries", 1, 2)
-	limits = DefaultLimits()
+	limits = DefaultPackedLimits()
 	limits.MaxTotalBytes = 6
 	_, err = UnpackWithLimits(blob, limits)
 	requireBound(t, err, "MaxTotalBytes", 6, 7)
@@ -342,15 +342,15 @@ func TestEntryManifestAndCountBounds(t *testing.T) {
 			fileEntry("files", "b", model.FileRegular, model.FilePresent, []byte("5")),
 		},
 	}
-	limits := DefaultLimits()
+	limits := DefaultPackedLimits()
 	limits.MaxEntryBytes = 3
 	_, err := EstimateWithLimits(snapshot, limits)
 	requireBound(t, err, "MaxEntryBytes", 3, 4)
-	limits = DefaultLimits()
+	limits = DefaultPackedLimits()
 	limits.MaxEntries = 1
 	_, err = PackWithLimits(snapshot, limits)
 	requireBound(t, err, "MaxEntries", 1, 2)
-	limits = DefaultLimits()
+	limits = DefaultPackedLimits()
 	limits.MaxManifestBytes = 64
 	_, err = PackWithLimits(snapshot, limits)
 	manifestBound := requireBound(t, err, "MaxManifestBytes", 64, int64(len(manifestForSnapshot(t, snapshot))))
@@ -359,7 +359,7 @@ func TestEntryManifestAndCountBounds(t *testing.T) {
 	}
 	blob, err := Pack(snapshot)
 	requireNoError(t, err)
-	limits = DefaultLimits()
+	limits = DefaultPackedLimits()
 	limits.MaxManifestBytes = 64
 	_, err = UnpackWithLimits(blob, limits)
 	requireBound(t, err, "MaxManifestBytes", 64, int64(len(mustReadManifest(t, blob))))
@@ -370,7 +370,7 @@ func TestDeclaredSizeBombRejectedBeforeBodyRead(t *testing.T) {
 	wire, _, err := wireFromEntry(entry, ordinal(1))
 	requireNoError(t, err)
 	manifest := wireManifest{
-		Version:         Version,
+		Version:         PackedVersion,
 		Codec:           CodecNone,
 		SnapshotVersion: model.SnapshotVersion,
 		Targets:         []model.Target{fileTarget("files", "config", model.SelectionDirectory)},
@@ -397,10 +397,10 @@ func TestDeclaredSizeBombRejectedBeforeBodyRead(t *testing.T) {
 	)
 	payload.Write(bytes.Repeat([]byte{0}, 17))
 	bytesValue := bytes.Clone(payload.Bytes())
-	limits := DefaultLimits()
+	limits := DefaultPackedLimits()
 	limits.MaxEntryBytes = 32
 	blob := Blob{
-		Version:        Version,
+		Version:        PackedVersion,
 		Codec:          CodecNone,
 		Payload:        bytesValue,
 		Digest:         sha256.Sum256(bytesValue),
@@ -673,7 +673,7 @@ func TestUnpackRejectsUnrepresentableEntryPayload(t *testing.T) {
 	wire.Size = 1
 	wire.SHA256 = digestHex([]byte("x"))
 	manifest := wireManifest{
-		Version:         Version,
+		Version:         PackedVersion,
 		Codec:           CodecNone,
 		SnapshotVersion: model.SnapshotVersion,
 		Targets: []model.Target{
@@ -982,7 +982,7 @@ func blobFromManifest(t *testing.T, manifest wireManifest, payloads [][]byte, pl
 	}
 	archive := encodeMembers(t, members)
 	return Blob{
-		Version:        Version,
+		Version:        PackedVersion,
 		Codec:          CodecNone,
 		Payload:        archive,
 		Digest:         sha256.Sum256(archive),
@@ -1034,7 +1034,7 @@ func prependDevice(t *testing.T, blob Blob) Blob {
 
 func manifestForSnapshot(t *testing.T, snapshot model.Snapshot) []byte {
 	t.Helper()
-	prepared, err := prepare(snapshot, DefaultLimits())
+	prepared, err := prepare(snapshot, DefaultPackedLimits())
 	requireNoError(t, err)
 	return prepared.manifest
 }

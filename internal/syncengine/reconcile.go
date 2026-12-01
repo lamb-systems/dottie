@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -253,28 +252,6 @@ func Reconcile(base BaseView, local LocalView, remote []model.Entry, opts Option
 	}
 	applyStructuralConflicts(&plan)
 	return plan, nil
-}
-
-func (p Plan) Diagnostic() Diagnostic {
-	diagnostic := Diagnostic{Decisions: make([]DiagnosticDecision, 0, len(p.Decisions))}
-	for _, decision := range p.Decisions {
-		item := DiagnosticDecision{Key: decision.Key, Action: decision.Action, Reason: decision.Reason}
-		if decision.Fingerprints.Base != nil {
-			item.BaseDigest = decision.Fingerprints.Base.Digest
-		}
-		if decision.Fingerprints.Local != nil {
-			item.LocalDigest = decision.Fingerprints.Local.Digest
-		}
-		if decision.Fingerprints.Remote != nil {
-			item.RemoteDigest = decision.Fingerprints.Remote.Digest
-		}
-		diagnostic.Decisions = append(diagnostic.Decisions, item)
-	}
-	return diagnostic
-}
-
-func EncodeDiagnostic(plan Plan) ([]byte, error) {
-	return json.Marshal(plan.Diagnostic())
 }
 
 func decide(status BaseStatus, base, local, remote *model.Entry, source model.SourceKind) (Action, Reason) {

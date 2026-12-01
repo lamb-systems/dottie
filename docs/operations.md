@@ -58,13 +58,30 @@ A database that is not a Dottie store at all is refused as `schema`, not as `reb
 wrong directory is never mistaken for an outdated one.
 
 The local state store is the opposite case: it migrates. `internal/state/migrations/` is a numbered,
-sequential, transactional history, and an older store is upgraded in place on open. Migration
-`0016_drop_v1_tables.sql` is where deleting the v1 track becomes visible to an existing install: it
-drops the transition-attempt, vault-checkpoint, publication-observation, epoch, retention and
-authenticated-position tables and leaves `targets`, `applied_base`, `outbound_intent`, `conflicts`,
-`apply_journal` and `vault_selections` exactly as they were. It does not rewrite `apply_journal`, so
-the preimage file a pending row points at is untouched. Only a *newer* store is refused, with
-`ErrUnsupportedSchema`.
+sequential, transactional history, and an older store is upgraded in place on open. Two migrations
+make the code deletions visible to an existing install. `0016_drop_v1_tables.sql` drops the
+transition-attempt, vault-checkpoint, publication-observation, epoch, retention and
+authenticated-position tables. `0017_drop_unused_state_tables.sql` drops `applied_base`,
+`outbound_intent` and `conflicts`, which no production path read once the position store took over
+the base and the attempt ledger. What survives is `schema_version`, `targets`, `apply_journal` and
+`vault_selections`; `targets` stays only because `apply_journal` references it.
+
+Neither migration rewrites `apply_journal`. Its rows and the preimage files they point at are left
+exactly as an older build wrote them, even though no current code reads them: a preimage may be the
+only copy of a file's content, so the mapping is kept as evidence rather than dropped with the code
+that used it. Only a *newer* store is refused, with `ErrUnsupportedSchema`.
+
+Upgrading is one-way. Once a build at schema 17 has opened the store, an older binary refuses it, so
+rolling back to a previous release needs a `state.db` from before the upgrade or a fresh state
+directory. Keep a copy of the state directory — including `payloads/` — before the first run of a new
+build if you may want to go back.
+
+That has one visible consequence. `dottie status` no longer reads this journal, so its per-target
+`items` and `state` columns describe only what the running build knows: every configured target
+reports `unknown` with no item count, whatever rows the state directory still holds. The rows are not
+hidden from you — they are still in `state.db` and can be read with any SQLite client — they are just
+no longer reported by the tool. The journal that *is* still resolved on every apply lives in the
+position store, and that is the one `pull` and `sync` check before they advance a floor.
 
 ## Frozen legacy store images
 
@@ -97,7 +114,8 @@ file would be written and the configured targets are not the ones the row wrote.
 blocks the run and the floor does not advance. A pull with nothing configured to resolve the row
 refuses and says the row is still recorded rather than reporting a clean state.
 
-Journal backups are never pruned automatically. The event that authorized a prune — a retention floor
-with an authenticated recovery-point binding — belonged to the v1 track and is gone with it, so
-`PruneJournalBackupIfEligible` validates the entry and then declines to remove anything. A backup holds
-the only copy of a file's preimage, and Dottie does not delete it to reclaim space.
+Journal backups are never pruned automatically. The event that authorised a prune — a retention floor
+with an authenticated recovery-point binding — belonged to the v1 track and went with it, so the
+pruning path was deleted rather than left calling into nothing. A backup holds the only copy of a
+file's preimage, and Dottie does not delete it to reclaim space. Backups an older build wrote stay in
+the state directory; remove them yourself only once nothing in there is evidence you still want.

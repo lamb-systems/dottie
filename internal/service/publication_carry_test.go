@@ -11,7 +11,6 @@ import (
 	"github.com/lamb-systems/dottie/internal/model"
 	"github.com/lamb-systems/dottie/internal/publication"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
-	"github.com/lamb-systems/dottie/internal/vault"
 )
 
 func carryTestBinding() publicationstate.Binding {
@@ -37,7 +36,7 @@ func carryTestPacked(t *testing.T, target model.Target) (publicationdefinition, 
 			},
 		}},
 	}
-	packed, err := vault.PackTarget(snapshot, target.ID)
+	packed, err := publication.PackTarget(snapshot, target.ID)
 	require.NoError(t, err)
 	cid, err := publication.RawPayloadCID(packed.Payload)
 	require.NoError(t, err)

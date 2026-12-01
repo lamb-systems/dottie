@@ -1,6 +1,7 @@
 package service
 
 import (
+	"github.com/lamb-systems/dottie/internal/model"
 	"github.com/lamb-systems/dottie/internal/publication"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
 )
@@ -52,5 +53,25 @@ func acceptedEntriesOf(material publicationstate.AcceptedMaterial) []publication
 
 func recordFileSetEntries(record publication.SnapshotRecord) []publication.SnapshotEntry {
 	entries, _ := record.SegmentEntries()
+	return entries
+}
+
+func publicationPreviewFileEntries(targetID string, values map[string]string) []model.Entry {
+	entries := make([]model.Entry, 0, len(values))
+	for path, value := range values {
+		entries = append(
+			entries,
+			model.Entry{
+				TargetID: targetID,
+				File: &model.FileEntry{
+					Path:    path,
+					State:   model.FilePresent,
+					Kind:    model.FileRegular,
+					Content: []byte(value),
+					Mode:    0o600,
+				},
+			},
+		)
+	}
 	return entries
 }

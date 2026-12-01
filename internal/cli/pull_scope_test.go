@@ -14,7 +14,6 @@ import (
 	"github.com/lamb-systems/dottie/internal/publication"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
 	"github.com/lamb-systems/dottie/internal/service"
-	"github.com/lamb-systems/dottie/internal/vault"
 )
 
 func configurePullTestSettingsTarget(t *testing.T, fixture *pullTestFixture) config.Target {
@@ -174,7 +173,7 @@ func TestPullRefusesAConfiguredTargetThePositionPublishedAtAnotherRoot(t *testin
 			},
 		}},
 	}
-	packed, err := vault.Pack(snapshot)
+	packed, err := publication.Pack(snapshot)
 	require.NoError(t, err)
 	cid, err := publication.RawPayloadCID(packed.Payload)
 	require.NoError(t, err)

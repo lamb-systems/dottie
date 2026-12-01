@@ -7,7 +7,7 @@ import (
 	"sort"
 
 	"github.com/lamb-systems/dottie/internal/model"
-	"github.com/lamb-systems/dottie/internal/vault"
+	"github.com/lamb-systems/dottie/internal/publication"
 )
 
 type PreviewAction string
@@ -216,7 +216,7 @@ func BuildPreview(plan Plan, targets []model.Target, observations []model.Observ
 		})
 	}
 	if len(transferEntries) != 0 {
-		estimate, err := vault.Estimate(
+		estimate, err := publication.Estimate(
 			model.Snapshot{Version: model.SnapshotVersion, Targets: orderedTargets, Entries: transferEntries},
 		)
 		if err != nil {
@@ -225,7 +225,7 @@ func BuildPreview(plan Plan, targets []model.Target, observations []model.Observ
 		preview.TransferBytes = estimate.PlaintextBytes
 	}
 	if len(resultEntries) != 0 {
-		estimate, err := vault.Estimate(
+		estimate, err := publication.Estimate(
 			model.Snapshot{Version: model.SnapshotVersion, Targets: orderedTargets, Entries: resultEntries},
 		)
 		if err != nil {
@@ -236,12 +236,12 @@ func BuildPreview(plan Plan, targets []model.Target, observations []model.Observ
 	return preview, nil
 }
 
-func estimatePreviewEntry(target model.Target, entry model.Entry) (vault.SizeEstimate, error) {
-	estimate, err := vault.Estimate(
+func estimatePreviewEntry(target model.Target, entry model.Entry) (publication.SizeEstimate, error) {
+	estimate, err := publication.Estimate(
 		model.Snapshot{Version: model.SnapshotVersion, Targets: []model.Target{target}, Entries: []model.Entry{entry}},
 	)
 	if err != nil {
-		return vault.SizeEstimate{}, fmt.Errorf("estimate preview entry size: %w", err)
+		return publication.SizeEstimate{}, fmt.Errorf("estimate preview entry size: %w", err)
 	}
 	return estimate, nil
 }

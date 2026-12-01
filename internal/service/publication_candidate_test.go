@@ -14,7 +14,6 @@ import (
 	"github.com/lamb-systems/dottie/internal/platform"
 	"github.com/lamb-systems/dottie/internal/publication"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
-	"github.com/lamb-systems/dottie/internal/vault"
 )
 
 func publicationCandidateFixture(t *testing.T) (*Coordinator, platform.Paths, config.Config) {
@@ -50,9 +49,9 @@ func TestBuildPublicationSnapshotAndMaterialDescribeOneReviewedSnapshot(t *testi
 	require.NoError(t, err)
 	published, err := coordinator.buildPublicationSnapshot(ctx, request)
 	require.NoError(t, err, "the second composition of the same request refused")
-	reviewedPacked, err := vault.Pack(reviewed)
+	reviewedPacked, err := publication.Pack(reviewed)
 	require.NoError(t, err)
-	publishedPacked, err := vault.Pack(published)
+	publishedPacked, err := publication.Pack(published)
 	require.NoError(t, err)
 	assert.Equal(
 		t,
@@ -118,12 +117,13 @@ func TestBuildPublicationMaterialExtendsTheSuppliedFloor(t *testing.T) {
 		PublicationCandidateRequest{Configuration: configuration, PublicationID: [16]byte{0x53}},
 	)
 	require.NoError(t, err)
-	predecessor, err := encodePublicationCandidate(
+	predecessor, err := encodePublicationCandidateWithCarry(
 		binding,
 		snapshot,
 		publicationstate.Floor{},
 		false,
 		nil,
+		PublicationCarry{},
 		[16]byte{0x53},
 	)
 	require.NoError(t, err)

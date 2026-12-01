@@ -211,10 +211,6 @@ func ObservedJournalFile(data []byte) ObservedFile {
 	return ObservedFile{Present: true, Digest: sha256.Sum256(data), Size: uint64(len(data))}
 }
 
-func (e JournalEntry) Path() string {
-	return filepath.Join(e.DestinationDir, e.DestinationPath)
-}
-
 func OpenJournal(directory string) (*Journal, error) {
 	if !filepath.IsAbs(directory) || filepath.Clean(directory) != directory {
 		return nil, classified(ErrInvalid, StageJournalOpen, ReasonBinding)
@@ -362,17 +358,6 @@ func (l *JournalLease) Close() error {
 		return classified(ErrStorage, StageJournal, ReasonIO)
 	}
 	return nil
-}
-
-func (j *Journal) EntryCount(ctx context.Context) (int64, error) {
-	if err := j.checkContext(ctx, StageJournal); err != nil {
-		return 0, err
-	}
-	count, err := queryInt64(ctx, j.conn, "SELECT count(*) FROM journal")
-	if err != nil {
-		return 0, queryReadError(ctx, StageJournal, err)
-	}
-	return count, nil
 }
 
 func LiveJournalRows(directory string) (int64, error) {
@@ -607,97 +592,6 @@ func (j *Journal) MarkIndeterminate(ctx context.Context, entry JournalEntry) err
 	})
 }
 
-func (j *Journal) BeginRollback(ctx context.Context, entry JournalEntry) error {
-	return j.withTx(ctx, StageJournal, func(tx *sql.Tx) error {
-		return transitionJournalEntry(
-			ctx,
-			tx,
-			entry.Entry,
-			JournalStateApplied,
-			JournalStageApplyComplete,
-			JournalStateApplied,
-			JournalStageRollbackPending,
-		)
-	})
-}
-
-func (j *Journal) CompleteRollback(ctx context.Context, entry JournalEntry, observed ObservedFile) error {
-	if err := validateObservedFile(observed, StageJournal); err != nil {
-		return err
-	}
-	return j.withTx(ctx, StageJournal, func(tx *sql.Tx) error {
-		current, err := readJournalEntry(ctx, tx, entry.Entry)
-		if err != nil {
-			return err
-		}
-		if current.State != JournalStateApplied || current.Stage != JournalStageRollbackPending {
-			return classified(ErrInvalid, StageJournal, ReasonTransition)
-		}
-		if !observedPreimageMatches(current.Preimage, observed) {
-			return classified(ErrInvalid, StageJournal, ReasonJournalObservation)
-		}
-		return transitionJournalEntry(
-			ctx,
-			tx,
-			entry.Entry,
-			JournalStateApplied,
-			JournalStageRollbackPending,
-			JournalStateRolledBack,
-			JournalStageRollbackComplete,
-		)
-	})
-}
-
-func (j *Journal) ResolveIndeterminate(
-	ctx context.Context,
-	entry JournalEntry,
-	observed ObservedFile,
-) (JournalState, error) {
-	if err := validateObservedFile(observed, StageJournal); err != nil {
-		return "", err
-	}
-	var resolved JournalState
-	err := j.withTx(ctx, StageJournal, func(tx *sql.Tx) error {
-		current, err := readJournalEntry(ctx, tx, entry.Entry)
-		if err != nil {
-			return err
-		}
-		if current.State != JournalStateIndeterminate {
-			return classified(ErrInvalid, StageJournal, ReasonTransition)
-		}
-		switch {
-		case observedFileMatches(current.Postimage, observed):
-			resolved = JournalStateApplied
-			return transitionJournalEntry(
-				ctx,
-				tx,
-				entry.Entry,
-				JournalStateIndeterminate,
-				JournalStageIndeterminate,
-				JournalStateApplied,
-				JournalStageApplyComplete,
-			)
-		case observedPreimageMatches(current.Preimage, observed):
-			resolved = JournalStateFailed
-			return transitionJournalEntry(
-				ctx,
-				tx,
-				entry.Entry,
-				JournalStateIndeterminate,
-				JournalStageIndeterminate,
-				JournalStateFailed,
-				JournalStageApplyFailed,
-			)
-		default:
-			return classified(ErrInvalid, StageJournal, ReasonJournalObservation)
-		}
-	})
-	if err != nil {
-		return "", err
-	}
-	return resolved, nil
-}
-
 func (j *Journal) CheckAdmission(ctx context.Context, floorRevision uint64) error {
 	if err := j.checkContext(ctx, StageJournal); err != nil {
 		return err
@@ -908,6 +802,31 @@ func (j *Journal) BackupBytes(ctx context.Context, digest [32]byte) ([]byte, err
 		return nil, classified(ErrSchema, StageJournal, ReasonCorrupt)
 	}
 	return bytes.Clone(data), nil
+}
+
+func (j *Journal) EntryCount(ctx context.Context) (int64, error) {
+	if err := j.checkContext(ctx, StageJournal); err != nil {
+		return 0, err
+	}
+	count, err := queryInt64(ctx, j.conn, "SELECT count(*) FROM journal")
+	if err != nil {
+		return 0, queryReadError(ctx, StageJournal, err)
+	}
+	return count, nil
+}
+
+func (j *Journal) BeginRollback(ctx context.Context, entry JournalEntry) error {
+	return j.withTx(ctx, StageJournal, func(tx *sql.Tx) error {
+		return transitionJournalEntry(
+			ctx,
+			tx,
+			entry.Entry,
+			JournalStateApplied,
+			JournalStageApplyComplete,
+			JournalStateApplied,
+			JournalStageRollbackPending,
+		)
+	})
 }
 
 func (j *Journal) liveEntries(ctx context.Context) ([]JournalEntry, error) {

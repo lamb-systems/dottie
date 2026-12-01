@@ -19,7 +19,6 @@ import (
 	"github.com/lamb-systems/dottie/internal/publication"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
 	"github.com/lamb-systems/dottie/internal/remote/atproto"
-	"github.com/lamb-systems/dottie/internal/vault"
 )
 
 const positionTestDID = "did:plc:abcdefghijklmnopqrstuvwx"
@@ -75,7 +74,7 @@ func newPositionFloorStore(
 			},
 		},
 	}
-	packed, err := vault.Pack(snapshot)
+	packed, err := publication.Pack(snapshot)
 	require.NoError(t, err)
 	blobCID, err := publication.RawPayloadCID(packed.Payload)
 	require.NoError(t, err)
