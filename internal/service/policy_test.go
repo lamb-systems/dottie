@@ -44,35 +44,6 @@ func approvedGNOMETarget(t *testing.T) config.Target {
 	}}
 }
 
-func TestFilterSnapshotKeepsUnapprovedOrWrongPathGNOMEEntriesUntracked(t *testing.T) {
-	target := approvedGNOMETarget(t)
-	configuration := config.Config{Version: config.Version, Targets: []config.Target{target}}
-	approved := model.Entry{TargetID: target.ID, Setting: &model.SettingEntry{
-		SchemaID: "org.gnome.desktop.interface", Path: "/org/gnome/desktop/interface/", Key: "gtk-theme",
-		State: model.SettingPresent, Value: &model.VariantValue{Type: "s", Text: "Adwaita"},
-	}}
-	unapproved := model.Entry{TargetID: target.ID, Setting: &model.SettingEntry{
-		SchemaID: "org.gnome.desktop.interface", Path: "/org/gnome/desktop/interface/", Key: "unsafe-key",
-		State: model.SettingPresent, Value: &model.VariantValue{Type: "s", Text: "sentinel"},
-	}}
-	wrongPath := approved
-	wrongPath.Setting = &model.SettingEntry{
-		SchemaID: approved.Setting.SchemaID, Path: "/wrong/path/", Key: approved.Setting.Key,
-		State: model.SettingPresent, Value: &model.VariantValue{Type: "s", Text: "different"},
-	}
-	filtered, untracked, err := filterSnapshot(context.Background(), configuration, policySettings{}, model.Snapshot{
-		Version: model.SnapshotVersion,
-		Targets: []model.Target{{ID: target.ID, Source: model.SourceGNOME, SourceVersion: model.SourceVersion}},
-		Entries: []model.Entry{approved, unapproved, wrongPath},
-	})
-	require.NoError(t, err)
-	require.Len(t, filtered.Entries, 1)
-	assert.Equal(t, approved.Identity(), filtered.Entries[0].Identity())
-	require.Len(t, untracked, 2)
-	assert.Contains(t, untracked, unapproved.Identity())
-	assert.Contains(t, untracked, wrongPath.Identity())
-}
-
 func TestApprovedSettingsRefusesPendingMatrixDriftAndDigestDrift(t *testing.T) {
 	target := approvedGNOMETarget(t)
 	refs, err := approvedSettings(context.Background(), policySettings{}, target)

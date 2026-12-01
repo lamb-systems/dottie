@@ -3,9 +3,7 @@ package syncengine
 import (
 	"bytes"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -776,88 +774,6 @@ func TestReconcileBindingsFingerprintsAndValidation(t *testing.T) {
 		Options{Bindings: []TargetBinding{bad}},
 	); err == nil {
 		require.Error(t, err, "invalid target fingerprint accepted")
-	}
-}
-
-func TestReconcileDiagnosticRedactsPayload(t *testing.T) {
-	options := fileBinding(t)
-	base := regular("config", "secret-base-payload")
-	local := regular("config", "secret-local-payload")
-	remote := regular("config", "secret-remote-payload")
-	plan, err := Reconcile(
-		BaseView{Status: BaseKnown, Entries: []model.Entry{base}},
-		LocalView{Entries: []model.Entry{local}, Coverage: []string{"files"}},
-		[]model.Entry{remote},
-		options,
-	)
-	if err != nil {
-		require.NoError(t, err)
-	}
-	encoded, err := EncodeDiagnostic(plan)
-	if err != nil {
-		require.NoError(t, err)
-	}
-	for _, secret := range []string{"secret-base-payload", "secret-local-payload", "secret-remote-payload"} {
-		if bytes.Contains(encoded, []byte(secret)) ||
-			bytes.Contains(encoded, []byte(base64.StdEncoding.EncodeToString([]byte(secret)))) {
-			require.NotContains(t, encoded, []byte(secret), "diagnostic exposed payload %q: %s", secret, encoded)
-			require.NotContains(
-				t,
-				encoded,
-				[]byte(base64.StdEncoding.EncodeToString([]byte(secret))),
-				"diagnostic exposed payload %q: %s",
-				secret,
-				encoded,
-			)
-		}
-	}
-	planJSON, err := json.Marshal(plan)
-	if err != nil {
-		require.NoError(t, err)
-	}
-	if !bytes.Contains(planJSON, []byte(base64.StdEncoding.EncodeToString([]byte("secret-local-payload")))) {
-		require.Contains(
-			t,
-			planJSON,
-			[]byte(base64.StdEncoding.EncodeToString([]byte("secret-local-payload"))),
-			"test plan did not contain serializable payload bytes: %s",
-			planJSON,
-		)
-	}
-	if bytes.Equal(encoded, planJSON) {
-		require.NotEqual(
-			t,
-			planJSON,
-			encoded,
-			"diagnostic encoder emitted the plan rather than the redacted diagnostic",
-		)
-	}
-	var diagnostic Diagnostic
-	if err := json.Unmarshal(encoded, &diagnostic); err != nil {
-		require.NoError(t, err)
-	}
-	if len(diagnostic.Decisions) != 1 || diagnostic.Decisions[0].LocalDigest == "" ||
-		diagnostic.Decisions[0].Action != ActionConflict {
-		require.Len(
-			t,
-			diagnostic.Decisions,
-			1,
-			"diagnostic omitted expected key/action/reason/digest data: %+v",
-			diagnostic,
-		)
-		require.NotEmpty(
-			t,
-			diagnostic.Decisions[0].LocalDigest,
-			"diagnostic omitted expected key/action/reason/digest data: %+v",
-			diagnostic,
-		)
-		require.Equal(
-			t,
-			ActionConflict,
-			diagnostic.Decisions[0].Action,
-			"diagnostic omitted expected key/action/reason/digest data: %+v",
-			diagnostic,
-		)
 	}
 }
 

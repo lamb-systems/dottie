@@ -36,12 +36,6 @@ type referenceWire struct {
 	Sequence uint64 `json:"sequence"`
 }
 
-type payloadEntryWire struct {
-	Path string `json:"path"`
-	CID  []byte `json:"cid"`
-	Size uint64 `json:"size"`
-}
-
 type floorCoreWire struct {
 	Version           uint32               `json:"version"`
 	DatabaseID        []byte               `json:"databaseId"`

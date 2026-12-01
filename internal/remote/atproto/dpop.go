@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"math/big"
 	"net/url"
 	"strings"
 	"time"
@@ -45,22 +44,6 @@ func publicKeyJWK(key *ecdsa.PrivateKey) publicJWK {
 		X:   base64.RawURLEncoding.EncodeToString(key.X.FillBytes(make([]byte, 32))),
 		Y:   base64.RawURLEncoding.EncodeToString(key.Y.FillBytes(make([]byte, 32))),
 	}
-}
-
-func decodePublicJWK(jwk publicJWK) (*ecdsa.PublicKey, error) {
-	if jwk.Kty != "EC" || jwk.Crv != "P-256" {
-		return nil, errors.New("unsupported DPoP JWK")
-	}
-	x, errX := base64.RawURLEncoding.DecodeString(jwk.X)
-	y, errY := base64.RawURLEncoding.DecodeString(jwk.Y)
-	if errX != nil || errY != nil || len(x) != 32 || len(y) != 32 {
-		return nil, errors.New("invalid DPoP JWK coordinates")
-	}
-	public := &ecdsa.PublicKey{Curve: elliptic.P256(), X: new(big.Int).SetBytes(x), Y: new(big.Int).SetBytes(y)}
-	if !public.Curve.IsOnCurve(public.X, public.Y) {
-		return nil, errors.New("DPoP JWK is not on P-256")
-	}
-	return public, nil
 }
 
 func makeDPoPProof(

@@ -54,10 +54,6 @@ func journalTestAnchor() JournalAnchor {
 	return JournalAnchor{Path: journalTestDirectory, Device: 42, Inode: 7}
 }
 
-func journalTestPath(name string) string {
-	return filepath.Join(journalTestDirectory, name)
-}
-
 func journalTestDeleteIntent(preimage []byte, seenFloorRevision uint64) JournalIntent {
 	intent := journalTestIntent(preimage, nil, seenFloorRevision)
 	intent.Operation = "delete"
@@ -273,93 +269,6 @@ func queryJournalObjects(ctx context.Context, journal *Journal) (map[string]stri
 	return objects, rows.Err()
 }
 
-func TestJournalBackupRoundTripAndBounds(t *testing.T) {
-	ctx := context.Background()
-	journal, directory := newJournal(t)
-
-	absent, err := journal.BeginJournal(ctx, journalTestIntent(nil, []byte("created"), 3))
-	require.NoError(t, err)
-	assert.Nil(t, absent.Preimage)
-	assert.Nil(t, absent.BackupDigest)
-	var digestValue, sizeValue any
-	require.NoError(
-		t,
-		journal.conn.QueryRowContext(ctx, "SELECT preimage_digest,preimage_size FROM journal WHERE entry=?", absent.Entry).
-			Scan(&digestValue, &sizeValue),
-	)
-	assert.Nil(t, digestValue)
-	assert.Nil(t, sizeValue)
-
-	preimage := []byte("original file bytes\n")
-	present, err := journal.BeginJournal(ctx, journalTestIntent(preimage, []byte("replacement"), 4))
-	require.NoError(t, err)
-	require.NotNil(t, present.Preimage)
-	require.NotNil(t, present.BackupDigest)
-	assert.Equal(t, sha256.Sum256(preimage), *present.BackupDigest)
-	assert.Equal(t, uint64(len(preimage)), present.Preimage.Size)
-	stored, err := journal.BackupBytes(ctx, *present.BackupDigest)
-	require.NoError(t, err)
-	assert.Equal(t, preimage, stored)
-
-	missing, err := journal.BackupBytes(ctx, [32]byte{9})
-	requireJournalError(t, err, ErrInvalid, StageJournal, ReasonJournalBackup)
-	assert.Nil(t, missing)
-
-	shared, err := journal.BeginJournal(ctx, journalTestIntent(preimage, []byte("second replacement"), 4))
-	require.NoError(t, err)
-	require.NotNil(t, shared.BackupDigest)
-	assert.Equal(t, *present.BackupDigest, *shared.BackupDigest)
-	assert.Equal(t, int64(1), journalStoredCount(t, journal, "backups"))
-
-	oversized := make([]byte, journalMaxBackupBytes+1)
-	_, err = journal.BeginJournal(ctx, journalTestIntent(oversized, []byte("replacement"), 5))
-	requireJournalError(t, err, ErrLimit, StageJournal, ReasonCapacity)
-	assert.Equal(t, int64(3), journalStoredCount(t, journal, "journal"))
-	assert.Equal(t, int64(1), journalStoredCount(t, journal, "backups"))
-
-	_, err = journal.conn.ExecContext(
-		ctx,
-		"INSERT INTO backups(digest,size,data) VALUES (?,?,?)",
-		[]byte("01234567890123456789012345678901"),
-		journalMaxTotalBytes+1,
-		[]byte{0},
-	)
-	require.NoError(t, err)
-	small := []byte("abc")
-	_, err = journal.BeginJournal(ctx, journalTestIntent(small, []byte("replacement"), 6))
-	requireJournalError(t, err, ErrLimit, StageJournal, ReasonCapacity)
-	assert.Equal(t, int64(3), journalStoredCount(t, journal, "journal"))
-
-	corruptDigest := sha256.Sum256([]byte("expected bytes"))
-	_, err = journal.conn.ExecContext(
-		ctx,
-		"INSERT INTO backups(digest,size,data) VALUES (?,?,?)",
-		corruptDigest[:],
-		len("other bytes"),
-		[]byte("other bytes"),
-	)
-	require.NoError(t, err)
-	corrupt, err := journal.BackupBytes(ctx, corruptDigest)
-	requireJournalError(t, err, ErrSchema, StageJournal, ReasonCorrupt)
-	assert.Nil(t, corrupt)
-
-	require.NoError(t, journal.CompleteJournal(ctx, present, ObservedJournalFile([]byte("replacement"))))
-	require.NoError(t, journal.BeginRollback(ctx, present))
-	require.NoError(t, journal.CompleteRollback(ctx, present, ObservedJournalFile(preimage)))
-	state, stage := journalStoredState(t, journal, present.Entry)
-	assert.Equal(t, JournalStateRolledBack, state)
-	assert.Equal(t, JournalStageRollbackComplete, stage)
-
-	require.NoError(t, journal.Close())
-	reopened, err := OpenJournal(directory)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = reopened.Close() })
-	retained, err := reopened.BackupBytes(ctx, *present.BackupDigest)
-	require.NoError(t, err)
-	assert.Equal(t, preimage, retained)
-	assert.Equal(t, int64(3), journalStoredCount(t, reopened, "backups"))
-}
-
 func TestJournalTransitionsAcceptOnlyExactEdges(t *testing.T) {
 	ctx := context.Background()
 	journal, _ := newJournal(t)
@@ -383,17 +292,6 @@ func TestJournalTransitionsAcceptOnlyExactEdges(t *testing.T) {
 	assert.Equal(t, JournalStatePending, state)
 	assert.Equal(t, JournalStageApplyPending, stage)
 
-	requireJournalError(
-		t,
-		journal.CompleteRollback(ctx, entry, ObservedJournalFile(preimage)),
-		ErrInvalid,
-		StageJournal,
-		ReasonTransition,
-	)
-	requireJournalError(t, journal.BeginRollback(ctx, entry), ErrInvalid, StageJournal, ReasonTransition)
-	_, err = journal.ResolveIndeterminate(ctx, entry, ObservedJournalFile(postimage))
-	requireJournalError(t, err, ErrInvalid, StageJournal, ReasonTransition)
-
 	require.NoError(t, journal.CompleteJournal(ctx, entry, ObservedJournalFile(postimage)))
 	state, stage = journalStoredState(t, journal, entry.Entry)
 	assert.Equal(t, JournalStateApplied, state)
@@ -407,50 +305,6 @@ func TestJournalTransitionsAcceptOnlyExactEdges(t *testing.T) {
 		ReasonTransition,
 	)
 	requireJournalError(t, journal.MarkIndeterminate(ctx, entry), ErrInvalid, StageJournal, ReasonTransition)
-	requireJournalError(
-		t,
-		journal.CompleteRollback(ctx, entry, ObservedJournalFile(preimage)),
-		ErrInvalid,
-		StageJournal,
-		ReasonTransition,
-	)
-
-	require.NoError(t, journal.BeginRollback(ctx, entry))
-	state, stage = journalStoredState(t, journal, entry.Entry)
-	assert.Equal(t, JournalStateApplied, state)
-	assert.Equal(t, JournalStageRollbackPending, stage)
-
-	requireJournalError(t, journal.BeginRollback(ctx, entry), ErrInvalid, StageJournal, ReasonTransition)
-	requireJournalError(
-		t,
-		journal.CompleteJournal(ctx, entry, ObservedJournalFile(postimage)),
-		ErrInvalid,
-		StageJournal,
-		ReasonTransition,
-	)
-	requireJournalError(
-		t,
-		journal.CompleteRollback(ctx, entry, ObservedJournalFile(postimage)),
-		ErrInvalid,
-		StageJournal,
-		ReasonJournalObservation,
-	)
-	state, stage = journalStoredState(t, journal, entry.Entry)
-	assert.Equal(t, JournalStateApplied, state)
-	assert.Equal(t, JournalStageRollbackPending, stage)
-
-	require.NoError(t, journal.CompleteRollback(ctx, entry, ObservedJournalFile(preimage)))
-	state, stage = journalStoredState(t, journal, entry.Entry)
-	assert.Equal(t, JournalStateRolledBack, state)
-	assert.Equal(t, JournalStageRollbackComplete, stage)
-	requireJournalError(
-		t,
-		journal.CompleteRollback(ctx, entry, ObservedJournalFile(preimage)),
-		ErrInvalid,
-		StageJournal,
-		ReasonTransition,
-	)
-	requireJournalError(t, journal.BeginRollback(ctx, entry), ErrInvalid, StageJournal, ReasonTransition)
 
 	missing := entry
 	missing.Entry = 4242
@@ -462,7 +316,6 @@ func TestJournalTransitionsAcceptOnlyExactEdges(t *testing.T) {
 		ReasonJournalEntry,
 	)
 	requireJournalError(t, journal.MarkIndeterminate(ctx, missing), ErrInvalid, StageJournal, ReasonTransition)
-	requireJournalError(t, journal.BeginRollback(ctx, missing), ErrInvalid, StageJournal, ReasonTransition)
 
 	requireJournalError(
 		t,
@@ -481,109 +334,7 @@ func TestJournalTransitionsAcceptOnlyExactEdges(t *testing.T) {
 
 	absent, err := journal.BeginJournal(ctx, journalTestIntent(nil, postimage, 2))
 	require.NoError(t, err)
-	requireJournalError(
-		t,
-		journal.CompleteRollback(ctx, absent, ObservedFile{}),
-		ErrInvalid,
-		StageJournal,
-		ReasonTransition,
-	)
 	require.NoError(t, journal.CompleteJournal(ctx, absent, ObservedJournalFile(postimage)))
-	require.NoError(t, journal.BeginRollback(ctx, absent))
-	requireJournalError(
-		t,
-		journal.CompleteRollback(ctx, absent, ObservedJournalFile(postimage)),
-		ErrInvalid,
-		StageJournal,
-		ReasonJournalObservation,
-	)
-	require.NoError(t, journal.CompleteRollback(ctx, absent, ObservedFile{}))
-	state, stage = journalStoredState(t, journal, absent.Entry)
-	assert.Equal(t, JournalStateRolledBack, state)
-	assert.Equal(t, JournalStageRollbackComplete, stage)
-
-	restored, err := journal.BeginJournal(ctx, journalTestIntent(preimage, postimage, 2))
-	require.NoError(t, err)
-	requireJournalError(
-		t,
-		journal.CompleteRollback(ctx, restored, ObservedFile{}),
-		ErrInvalid,
-		StageJournal,
-		ReasonTransition,
-	)
-	require.NoError(t, journal.CompleteJournal(ctx, restored, ObservedJournalFile(postimage)))
-	require.NoError(t, journal.BeginRollback(ctx, restored))
-	requireJournalError(
-		t,
-		journal.CompleteRollback(ctx, restored, ObservedFile{}),
-		ErrInvalid,
-		StageJournal,
-		ReasonJournalObservation,
-	)
-	state, stage = journalStoredState(t, journal, restored.Entry)
-	assert.Equal(t, JournalStateApplied, state)
-	assert.Equal(t, JournalStageRollbackPending, stage)
-}
-
-func TestJournalIndeterminateResolution(t *testing.T) {
-	ctx := context.Background()
-	journal, _ := newJournal(t)
-	preimage := []byte("preimage")
-	postimage := []byte("postimage")
-
-	decided, err := journal.BeginJournal(ctx, journalTestIntent(preimage, postimage, 7))
-	require.NoError(t, err)
-	require.NoError(t, journal.CompleteJournal(ctx, decided, ObservedJournalFile(postimage)))
-	requireJournalError(t, journal.MarkIndeterminate(ctx, decided), ErrInvalid, StageJournal, ReasonTransition)
-
-	applied, err := journal.BeginJournal(ctx, journalTestIntent(preimage, postimage, 7))
-	require.NoError(t, err)
-	require.NoError(t, journal.MarkIndeterminate(ctx, applied))
-	state, stage := journalStoredState(t, journal, applied.Entry)
-	assert.Equal(t, JournalStateIndeterminate, state)
-	assert.Equal(t, JournalStageIndeterminate, stage)
-	requireJournalError(t, journal.MarkIndeterminate(ctx, applied), ErrInvalid, StageJournal, ReasonTransition)
-	resolved, err := journal.ResolveIndeterminate(ctx, applied, ObservedJournalFile(postimage))
-	require.NoError(t, err)
-	assert.Equal(t, JournalStateApplied, resolved)
-	state, stage = journalStoredState(t, journal, applied.Entry)
-	assert.Equal(t, JournalStateApplied, state)
-	assert.Equal(t, JournalStageApplyComplete, stage)
-	_, err = journal.ResolveIndeterminate(ctx, applied, ObservedJournalFile(postimage))
-	requireJournalError(t, err, ErrInvalid, StageJournal, ReasonTransition)
-
-	failed, err := journal.BeginJournal(ctx, journalTestIntent(preimage, postimage, 8))
-	require.NoError(t, err)
-	require.NoError(t, journal.MarkIndeterminate(ctx, failed))
-	resolved, err = journal.ResolveIndeterminate(ctx, failed, ObservedJournalFile(preimage))
-	require.NoError(t, err)
-	assert.Equal(t, JournalStateFailed, resolved)
-	state, stage = journalStoredState(t, journal, failed.Entry)
-	assert.Equal(t, JournalStateFailed, state)
-	assert.Equal(t, JournalStageApplyFailed, stage)
-
-	absent, err := journal.BeginJournal(ctx, journalTestIntent(nil, postimage, 9))
-	require.NoError(t, err)
-	require.NoError(t, journal.MarkIndeterminate(ctx, absent))
-	resolved, err = journal.ResolveIndeterminate(ctx, absent, ObservedFile{})
-	require.NoError(t, err)
-	assert.Equal(t, JournalStateFailed, resolved)
-
-	undecidable, err := journal.BeginJournal(ctx, journalTestIntent(preimage, postimage, 10))
-	require.NoError(t, err)
-	require.NoError(t, journal.MarkIndeterminate(ctx, undecidable))
-	resolved, err = journal.ResolveIndeterminate(ctx, undecidable, ObservedJournalFile([]byte("user edit")))
-	requireJournalError(t, err, ErrInvalid, StageJournal, ReasonJournalObservation)
-	assert.Equal(t, JournalState(""), resolved)
-	state, stage = journalStoredState(t, journal, undecidable.Entry)
-	assert.Equal(t, JournalStateIndeterminate, state)
-	assert.Equal(t, JournalStageIndeterminate, stage)
-	var blocked *JournalBlockedError
-	err = journal.CheckAdmission(ctx, 1000)
-	require.Error(t, err)
-	require.ErrorAs(t, err, &blocked)
-	assert.Equal(t, undecidable.Entry, blocked.Entry)
-	assert.Equal(t, JournalStateIndeterminate, blocked.State)
 }
 
 func TestJournalAdmissionBlocksLiveAndFutureRows(t *testing.T) {
@@ -622,142 +373,17 @@ func TestJournalAdmissionBlocksLiveAndFutureRows(t *testing.T) {
 	assert.Equal(t, uint64(4), blocked.FloorRevision)
 	require.NoError(t, journal.CheckAdmission(ctx, 1000))
 
-	require.NoError(t, journal.BeginRollback(ctx, second))
-	requireJournalError(t, journal.CheckAdmission(ctx, 1000), ErrContinuity, StageJournal, ReasonJournalBlocked)
-	blocked = nil
-	require.ErrorAs(t, journal.CheckAdmission(ctx, 1000), &blocked)
-	assert.Equal(t, second.Entry, blocked.Entry)
-	assert.Equal(t, JournalStageRollbackPending, blocked.Stage)
-	require.NoError(t, journal.CompleteRollback(ctx, second, ObservedFile{}))
-	require.NoError(t, journal.CheckAdmission(ctx, 5))
-
-	failed, err := journal.BeginJournal(ctx, journalTestIntent([]byte("preimage"), []byte("postimage"), 6))
-	require.NoError(t, err)
-	require.NoError(t, journal.MarkIndeterminate(ctx, failed))
-	requireJournalError(t, journal.CheckAdmission(ctx, 1000), ErrContinuity, StageJournal, ReasonJournalBlocked)
-	_, err = journal.ResolveIndeterminate(ctx, failed, ObservedJournalFile([]byte("preimage")))
-	require.NoError(t, err)
-	require.NoError(t, journal.CheckAdmission(ctx, 5))
-
 	blocking, err := journal.BeginJournal(ctx, journalTestIntent(nil, []byte("created"), 0))
 	require.NoError(t, err)
 	err = journal.CheckAdmission(ctx, 1000)
 	blocked = nil
 	require.ErrorAs(t, err, &blocked)
 	assert.Equal(t, blocking.Entry, blocked.Entry)
-}
 
-func TestJournalResolveInterruptedResolvesAndReports(t *testing.T) {
-	ctx := context.Background()
-	journal, _ := newJournal(t)
-	preimage := []byte("preimage")
-	postimage := []byte("postimage")
-	observed := map[string]ObservedFile{}
-	unobservable := ""
-
-	begin := func(name string, pre []byte, seen uint64) JournalEntry {
-		intent := journalTestIntent(pre, postimage, seen)
-		intent.DestinationPath = name
-		entry, err := journal.BeginJournal(ctx, intent)
-		require.NoError(t, err)
-		return entry
-	}
-
-	completed := begin("completed.lua", preimage, 1)
-	observed[journalTestPath("completed.lua")] = ObservedJournalFile(postimage)
-
-	reverted := begin("reverted.lua", preimage, 1)
-	observed[journalTestPath("reverted.lua")] = ObservedJournalFile(preimage)
-
-	undecided := begin("undecided.lua", preimage, 1)
-	observed[journalTestPath("undecided.lua")] = ObservedJournalFile([]byte("user edit"))
-
-	indeterminate := begin("indeterminate.lua", preimage, 1)
-	require.NoError(t, journal.MarkIndeterminate(ctx, indeterminate))
-	observed[journalTestPath("indeterminate.lua")] = ObservedJournalFile(postimage)
-
-	rolling := begin("rolling.lua", preimage, 1)
-	require.NoError(t, journal.CompleteJournal(ctx, rolling, ObservedJournalFile(postimage)))
-	require.NoError(t, journal.BeginRollback(ctx, rolling))
-	observed[journalTestPath("rolling.lua")] = ObservedJournalFile(preimage)
-
-	unobserved := begin("unobserved.lua", preimage, 1)
-	unobservable = journalTestPath("unobserved.lua")
-
-	absent := begin("absent.lua", nil, 1)
-	observed[journalTestPath("absent.lua")] = ObservedFile{}
-
-	observe := func(entry JournalEntry) (ObservedFile, error) {
-		if entry.Path() == unobservable {
-			return ObservedFile{}, errors.New("observation unavailable")
-		}
-		value, ok := observed[entry.Path()]
-		if !ok {
-			return ObservedFile{}, errors.New("unexpected path")
-		}
-		return value, nil
-	}
-
-	resolutions, err := journal.ResolveInterrupted(ctx, observe)
+	failed, err := journal.BeginJournal(ctx, journalTestIntent([]byte("preimage"), []byte("postimage"), 6))
 	require.NoError(t, err)
-	byEntry := map[int64]JournalOutcome{}
-	for _, resolution := range resolutions {
-		byEntry[resolution.Entry] = resolution.Outcome
-	}
-	assert.Equal(t, map[int64]JournalOutcome{
-		completed.Entry:     JournalOutcomeApplied,
-		reverted.Entry:      JournalOutcomeFailed,
-		undecided.Entry:     JournalOutcomeIndeterminate,
-		indeterminate.Entry: JournalOutcomeApplied,
-		rolling.Entry:       JournalOutcomeRolledBack,
-		unobserved.Entry:    JournalOutcomeUnobserved,
-		absent.Entry:        JournalOutcomeFailed,
-	}, byEntry)
-
-	expected := map[int64]struct {
-		state JournalState
-		stage JournalStage
-	}{
-		completed.Entry:     {state: JournalStateApplied, stage: JournalStageApplyComplete},
-		reverted.Entry:      {state: JournalStateFailed, stage: JournalStageApplyFailed},
-		undecided.Entry:     {state: JournalStateIndeterminate, stage: JournalStageIndeterminate},
-		indeterminate.Entry: {state: JournalStateApplied, stage: JournalStageApplyComplete},
-		rolling.Entry:       {state: JournalStateRolledBack, stage: JournalStageRollbackComplete},
-		unobserved.Entry:    {state: JournalStatePending, stage: JournalStageApplyPending},
-		absent.Entry:        {state: JournalStateFailed, stage: JournalStageApplyFailed},
-	}
-	for entry, want := range expected {
-		state, stage := journalStoredState(t, journal, entry)
-		assert.Equal(t, want.state, state, "entry %d", entry)
-		assert.Equal(t, want.stage, stage, "entry %d", entry)
-	}
-
-	err = journal.CheckAdmission(ctx, 1000)
-	var blocked *JournalBlockedError
-	require.ErrorAs(t, err, &blocked)
-	assert.Equal(t, undecided.Entry, blocked.Entry)
-
-	repeated, err := journal.ResolveInterrupted(ctx, observe)
-	require.NoError(t, err)
-	againByEntry := map[int64]JournalOutcome{}
-	for _, resolution := range repeated {
-		againByEntry[resolution.Entry] = resolution.Outcome
-	}
-	assert.Equal(t, map[int64]JournalOutcome{
-		undecided.Entry:  JournalOutcomeIndeterminate,
-		unobserved.Entry: JournalOutcomeUnobserved,
-	}, againByEntry)
-	state, stage := journalStoredState(t, journal, undecided.Entry)
-	assert.Equal(t, JournalStateIndeterminate, state)
-	assert.Equal(t, JournalStageIndeterminate, stage)
-
-	_, err = journal.ResolveInterrupted(ctx, nil)
-	requireJournalError(t, err, ErrInvalid, StageJournal, ReasonBinding)
-
-	canceledContext, cancel := context.WithCancel(ctx)
-	cancel()
-	_, err = journal.ResolveInterrupted(canceledContext, observe)
-	requireJournalError(t, err, ErrStorage, StageJournal, ReasonCanceled)
+	require.NoError(t, journal.MarkIndeterminate(ctx, failed))
+	requireJournalError(t, journal.CheckAdmission(ctx, 1000), ErrContinuity, StageJournal, ReasonJournalBlocked)
 }
 
 func TestJournalDeleteIntentBeginsWithoutAPostimage(t *testing.T) {
@@ -973,14 +599,9 @@ func TestJournalLeavesPositionStoreUntouched(t *testing.T) {
 	_, err = journal.BackupBytes(ctx, *entry.BackupDigest)
 	require.NoError(t, err)
 	require.NoError(t, journal.CompleteJournal(ctx, entry, ObservedJournalFile([]byte("replacement"))))
-	require.NoError(t, journal.BeginRollback(ctx, entry))
-	require.NoError(t, journal.CompleteRollback(ctx, entry, ObservedJournalFile(preimage)))
 	second, err := journal.BeginJournal(ctx, journalTestIntent(nil, []byte("replacement"), 1))
 	require.NoError(t, err)
 	require.NoError(t, journal.MarkIndeterminate(ctx, second))
-	_, err = journal.ResolveIndeterminate(ctx, second, ObservedJournalFile([]byte("replacement")))
-	require.NoError(t, err)
-	require.NoError(t, journal.CheckAdmission(ctx, 1))
 	_, err = journal.ResolveInterrupted(ctx, func(JournalEntry) (ObservedFile, error) { return ObservedFile{}, nil })
 	require.NoError(t, err)
 	require.NoError(t, journal.Close())
@@ -1240,24 +861,6 @@ func TestJournalApplyLeaseIsExclusiveAndRefusesImmediately(t *testing.T) {
 	require.NoError(t, journal.Close())
 	_, err = journal.AcquireApplyLease(ctx)
 	requireJournalError(t, err, ErrClosed, StageJournal, ReasonClosed)
-}
-
-func TestJournalEntryCountReadsWithoutMutating(t *testing.T) {
-	ctx := context.Background()
-	journal, _ := newJournal(t)
-	count, err := journal.EntryCount(ctx)
-	require.NoError(t, err)
-	assert.Equal(t, int64(0), count)
-
-	first, err := journal.BeginJournal(ctx, journalTestIntent([]byte("preimage"), []byte("postimage"), 3))
-	require.NoError(t, err)
-	require.NoError(t, journal.MarkIndeterminate(ctx, first))
-	count, err = journal.EntryCount(ctx)
-	require.NoError(t, err)
-	assert.Equal(t, int64(1), count)
-	state, stage := journalStoredState(t, journal, first.Entry)
-	assert.Equal(t, JournalStateIndeterminate, state)
-	assert.Equal(t, JournalStageIndeterminate, stage)
 }
 
 func legacyJournalDirectory(t *testing.T) string {

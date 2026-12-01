@@ -27,7 +27,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/lamb-systems/dottie/internal/model"
 	"github.com/lamb-systems/dottie/internal/platform"
 	"github.com/lamb-systems/dottie/internal/remote/atproto"
 	"github.com/lamb-systems/dottie/internal/state"
@@ -843,36 +842,9 @@ func TestAccountStatusCommandsPreservePendingStateDirectoryBytes(t *testing.T) {
 	require.NoError(t, err)
 	store, err := state.Open(paths)
 	require.NoError(t, err)
-	descriptor := state.TargetDescriptor{
-		ID:            "target",
-		Version:       1,
-		Source:        model.SourceFiles,
-		SourceVersion: model.SourceVersion,
-		LogicalBase:   model.RootHome,
-		LogicalPath:   "prefs",
-		Kind:          model.SelectionDirectory,
-		Mode:          "review",
-		CreatedAt:     1,
-	}
-	require.NoError(t, store.PutTarget(context.Background(), descriptor))
-	identity := model.EntryKey{TargetID: "target", Source: model.SourceFiles, FilePath: "prefs/settings.toml"}
-	preimage := state.NewFingerprint(string(model.FilePresent), model.FileRegular, 0o600, "", "", "", []byte("before"))
-	postimage := state.NewFingerprint(string(model.FilePresent), model.FileRegular, 0o600, "", "", "", []byte("after"))
-	_, err = store.AppendJournal(
-		context.Background(),
-		state.JournalEntry{
-			ID:        "pending-change",
-			Operation: "replace",
-			State:     "pending",
-			Stage:     state.JournalStagePending,
-			Identity:  identity,
-			Preimage:  preimage,
-			Postimage: postimage,
-			CreatedAt: 1,
-		},
-		[]byte("before"),
-	)
-	require.NoError(t, err)
+	require.NoError(t, store.PutVaultSelection(context.Background(), state.VaultSelection{
+		Vault: [32]byte{0x01}, DeviceID: "status-device", RecordedAt: 1,
+	}))
 	require.NoError(t, store.Close())
 	before := snapshotStateTree(t, paths.AppStateDir())
 
@@ -897,9 +869,10 @@ func TestAccountStatusCommandsPreservePendingStateDirectoryBytes(t *testing.T) {
 	assert.Equal(t, atproto.SessionStateRefreshPending, pendingEnvelope.State)
 	second, err := state.Open(paths)
 	require.NoError(t, err)
-	entries, err := second.PendingJournalEntries(context.Background())
+	selections, err := second.VaultSelections(context.Background())
 	require.NoError(t, err)
-	assert.Len(t, entries, 1)
+	require.Len(t, selections, 1)
+	assert.Equal(t, "status-device", selections[0].DeviceID)
 	require.NoError(t, second.Close())
 }
 

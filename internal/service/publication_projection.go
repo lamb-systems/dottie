@@ -10,9 +10,9 @@ import (
 	"github.com/lamb-systems/dottie/internal/config"
 	"github.com/lamb-systems/dottie/internal/ignore"
 	"github.com/lamb-systems/dottie/internal/model"
+	"github.com/lamb-systems/dottie/internal/publication"
 	"github.com/lamb-systems/dottie/internal/source/files"
 	"github.com/lamb-systems/dottie/internal/source/gnome/matrix"
-	"github.com/lamb-systems/dottie/internal/vault"
 )
 
 type publicationProjection struct {
@@ -196,7 +196,7 @@ func projectPublicationGNOMEEntries(
 }
 
 func publicationProjectionWithinBounds(snapshot model.Snapshot) bool {
-	limits := vault.DefaultLimits()
+	limits := publication.DefaultPackedLimits()
 	fileBudget := files.DefaultBudget()
 	if len(snapshot.Entries) > limits.MaxEntries || len(snapshot.Targets) > publicationProjectionMaxTargets {
 		return false

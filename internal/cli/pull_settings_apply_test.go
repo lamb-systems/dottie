@@ -17,7 +17,6 @@ import (
 	"github.com/lamb-systems/dottie/internal/service"
 	"github.com/lamb-systems/dottie/internal/source/gnome/matrix"
 	"github.com/lamb-systems/dottie/internal/syncengine"
-	"github.com/lamb-systems/dottie/internal/vault"
 )
 
 type pullTestSettingsBackend struct {
@@ -114,7 +113,7 @@ func pullTestMixedView(
 	t.Helper()
 	portable, err := fixtureSettingsTarget(t).Model()
 	require.NoError(t, err)
-	packed, err := vault.PackTarget(fixture.snapshot, fixture.snapshot.Targets[0].ID)
+	packed, err := publication.PackTarget(fixture.snapshot, fixture.snapshot.Targets[0].ID)
 	require.NoError(t, err)
 	block, record := pullTestRecordFromSegments(t, fixture.binding, []publication.SnapshotSegment{
 		{Target: portable, Form: publication.SegmentFormSettings, Settings: settings},

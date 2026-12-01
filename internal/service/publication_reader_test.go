@@ -18,7 +18,6 @@ import (
 	"github.com/lamb-systems/dottie/internal/publicationstate"
 	"github.com/lamb-systems/dottie/internal/remote/atproto"
 	"github.com/lamb-systems/dottie/internal/remote/atproto/atprototest"
-	"github.com/lamb-systems/dottie/internal/vault"
 )
 
 const publicationReaderBlobEndpoint = "com.atproto.sync.getBlob"
@@ -444,10 +443,10 @@ func TestPublicationReaderRefusesPayloadAtTheRejectingLayer(t *testing.T) {
 
 		_, err := fixture.reader.ReadAcceptedPayload(ctx)
 		require.ErrorIs(t, err, ErrPublicationReaderAccepted)
-		require.ErrorIs(t, err, vault.ErrInvalidPayload)
+		require.ErrorIs(t, err, publication.ErrInvalidPayload)
 		require.NotErrorIs(t, err, publication.ErrPayload)
 		require.NotErrorIs(t, err, atproto.ErrReadBlobCIDMismatch)
-		var payloadError *vault.PayloadError
+		var payloadError *publication.PayloadError
 		require.ErrorAs(t, err, &payloadError)
 		assert.Equal(t, "validate", payloadError.Stage)
 	})
@@ -466,7 +465,7 @@ func TestPublicationReaderRefusesPayloadAtTheRejectingLayer(t *testing.T) {
 
 func materialTestPackedPayload(t *testing.T) []byte {
 	t.Helper()
-	packed, err := vault.Pack(materialTestSnapshot("synthetic accepted payload"))
+	packed, err := publication.Pack(materialTestSnapshot("synthetic accepted payload"))
 	require.NoError(t, err)
 	return packed.Payload
 }
@@ -485,9 +484,9 @@ func publicationReaderMalformedPayload(t *testing.T) []byte {
 	require.Greater(t, fileSetEnd, 512)
 	require.Less(t, fileSetEnd, len(packed))
 	malformed := bytes.Clone(packed[:fileSetEnd])
-	_, unpackErr := vault.UnpackPayload(malformed)
-	require.ErrorIs(t, unpackErr, vault.ErrInvalidPayload)
-	var payloadError *vault.PayloadError
+	_, unpackErr := publication.UnpackPayload(malformed)
+	require.ErrorIs(t, unpackErr, publication.ErrInvalidPayload)
+	var payloadError *publication.PayloadError
 	require.ErrorAs(t, unpackErr, &payloadError)
 	assert.Equal(t, "validate", payloadError.Stage)
 	return malformed

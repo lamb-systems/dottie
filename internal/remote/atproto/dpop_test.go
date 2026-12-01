@@ -82,10 +82,20 @@ func TestDPoPWireHeaderClaimsFixedSignatureAndJWK(t *testing.T) {
 			err,
 		)
 	}
-	public, err := decodePublicJWK(header.JWK)
-	if err != nil {
-		require.NoError(t, err)
+	decodeJWK := func(jwk publicJWK) *ecdsa.PublicKey {
+		require.Equal(t, "EC", jwk.Kty)
+		require.Equal(t, "P-256", jwk.Crv)
+		x, errX := base64.RawURLEncoding.DecodeString(jwk.X)
+		y, errY := base64.RawURLEncoding.DecodeString(jwk.Y)
+		require.NoError(t, errX)
+		require.NoError(t, errY)
+		require.Len(t, x, 32)
+		require.Len(t, y, 32)
+		public := &ecdsa.PublicKey{Curve: elliptic.P256(), X: new(big.Int).SetBytes(x), Y: new(big.Int).SetBytes(y)}
+		require.True(t, public.Curve.IsOnCurve(public.X, public.Y), "DPoP JWK is not on P-256")
+		return public
 	}
+	public := decodeJWK(header.JWK)
 	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
 	if !ecdsa.Verify(public, digest[:], new(big.Int).SetBytes(signature[:32]), new(big.Int).SetBytes(signature[32:])) {
 		require.True(

@@ -185,8 +185,10 @@ upside is that losing your machine's keys does not lose the data: your account c
   rebuild is only safe once you have kept them.
 - The encrypted v1 profile is gone, not switched off. Envelopes, device certificates and roles,
   epoch keys, checkpoints, attestations, retention floors and the v1 record types were deleted along
-  with their migrations, tests and live-provider harnesses, and a local store written before schema 16 drops those
-  tables on open. `account bootstrap` no longer mints or stores any device key: it derives a local
+  with their tests and live-provider harnesses. A local store written before schema 17 drops their
+  tables on open, along with the base, intent and conflict tables of the same era, so `dottie status`
+  no longer reports those rows even though they stay on disk. `account bootstrap` no longer mints or
+  stores any device key: it derives a local
   vault identity from the vault name and a discarded 32-byte seed, so the identity is not
   reproducible and a second bootstrap derives a second identity. Secret Service items written by an
   older build are left in place and nothing reads them.

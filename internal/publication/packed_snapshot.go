@@ -1,4 +1,4 @@
-package vault
+package publication
 
 import (
 	"archive/tar"
@@ -16,13 +16,13 @@ import (
 )
 
 const (
-	Version        uint32 = 1
+	PackedVersion  uint32 = 1
 	CodecNone             = "none"
 	manifestMember        = "000000"
 	maxOrdinal            = 999999
 )
 
-type Limits struct {
+type PackedLimits struct {
 	MaxEntries       int
 	MaxDepth         int
 	MaxEntryBytes    int64
@@ -31,8 +31,8 @@ type Limits struct {
 	MaxPathBytes     int
 }
 
-func DefaultLimits() Limits {
-	return Limits{
+func DefaultPackedLimits() PackedLimits {
+	return PackedLimits{
 		MaxEntries:       20000,
 		MaxDepth:         32,
 		MaxEntryBytes:    8 * 1024 * 1024,
@@ -75,14 +75,14 @@ type SizeEstimate struct {
 }
 
 func Pack(snapshot model.Snapshot) (Blob, error) {
-	return PackWithLimits(snapshot, DefaultLimits())
+	return PackWithLimits(snapshot, DefaultPackedLimits())
 }
 
 func PackTarget(snapshot model.Snapshot, targetID string) (Blob, error) {
-	return PackTargetWithLimits(snapshot, targetID, DefaultLimits())
+	return PackTargetWithLimits(snapshot, targetID, DefaultPackedLimits())
 }
 
-func PackTargetWithLimits(snapshot model.Snapshot, targetID string, limits Limits) (Blob, error) {
+func PackTargetWithLimits(snapshot model.Snapshot, targetID string, limits PackedLimits) (Blob, error) {
 	if targetID == "" {
 		return Blob{}, errors.New("snapshot target is not selected")
 	}
@@ -107,7 +107,7 @@ func PackTargetWithLimits(snapshot model.Snapshot, targetID string, limits Limit
 	return PackWithLimits(model.Snapshot{Version: snapshot.Version, Targets: targets, Entries: entries}, limits)
 }
 
-func PackWithLimits(snapshot model.Snapshot, limits Limits) (Blob, error) {
+func PackWithLimits(snapshot model.Snapshot, limits PackedLimits) (Blob, error) {
 	prepared, err := prepare(snapshot, limits)
 	if err != nil {
 		return Blob{}, err
@@ -127,7 +127,7 @@ func PackWithLimits(snapshot model.Snapshot, limits Limits) (Blob, error) {
 	}
 	encoded := payload.Bytes()
 	return Blob{
-		Version:        Version,
+		Version:        PackedVersion,
 		Codec:          CodecNone,
 		Payload:        encoded,
 		Digest:         sha256.Sum256(encoded),
@@ -137,14 +137,14 @@ func PackWithLimits(snapshot model.Snapshot, limits Limits) (Blob, error) {
 }
 
 func Unpack(blob Blob) (model.Snapshot, error) {
-	return UnpackWithLimits(blob, DefaultLimits())
+	return UnpackWithLimits(blob, DefaultPackedLimits())
 }
 
-func UnpackWithLimits(blob Blob, limits Limits) (model.Snapshot, error) {
+func UnpackWithLimits(blob Blob, limits PackedLimits) (model.Snapshot, error) {
 	if err := validateLimits(limits); err != nil {
 		return model.Snapshot{}, err
 	}
-	if blob.Version != Version {
+	if blob.Version != PackedVersion {
 		return model.Snapshot{}, fmt.Errorf("unsupported snapshot blob version %d", blob.Version)
 	}
 	if blob.Codec != CodecNone {
@@ -189,7 +189,7 @@ func UnpackWithLimits(blob Blob, limits Limits) (model.Snapshot, error) {
 	if err != nil {
 		return model.Snapshot{}, err
 	}
-	if manifest.Version != Version || manifest.Codec != CodecNone {
+	if manifest.Version != PackedVersion || manifest.Codec != CodecNone {
 		return model.Snapshot{}, errors.New("unsupported snapshot manifest version or codec")
 	}
 	if len(manifest.Entries) > limits.MaxEntries {
@@ -326,10 +326,10 @@ func UnpackWithLimits(blob Blob, limits Limits) (model.Snapshot, error) {
 }
 
 func Estimate(snapshot model.Snapshot) (SizeEstimate, error) {
-	return EstimateWithLimits(snapshot, DefaultLimits())
+	return EstimateWithLimits(snapshot, DefaultPackedLimits())
 }
 
-func EstimateWithLimits(snapshot model.Snapshot, limits Limits) (SizeEstimate, error) {
+func EstimateWithLimits(snapshot model.Snapshot, limits PackedLimits) (SizeEstimate, error) {
 	prepared, err := prepare(snapshot, limits)
 	if err != nil {
 		return SizeEstimate{}, err
@@ -356,7 +356,7 @@ type preparedSnapshot struct {
 	escapingLinks  []model.EntryKey
 }
 
-func prepare(snapshot model.Snapshot, limits Limits) (preparedSnapshot, error) {
+func prepare(snapshot model.Snapshot, limits PackedLimits) (preparedSnapshot, error) {
 	if err := validateLimits(limits); err != nil {
 		return preparedSnapshot{}, err
 	}
@@ -459,7 +459,7 @@ func prepare(snapshot model.Snapshot, limits Limits) (preparedSnapshot, error) {
 		)
 	}
 	manifest, err := encodeManifest(wireManifest{
-		Version:         Version,
+		Version:         PackedVersion,
 		Codec:           CodecNone,
 		SnapshotVersion: snapshot.Version,
 		Targets:         targets,
@@ -480,7 +480,7 @@ func prepare(snapshot model.Snapshot, limits Limits) (preparedSnapshot, error) {
 	return prepared, nil
 }
 
-func validateLimits(limits Limits) error {
+func validateLimits(limits PackedLimits) error {
 	if limits.MaxEntries <= 0 || limits.MaxDepth < 0 || limits.MaxEntryBytes <= 0 || limits.MaxTotalBytes <= 0 ||
 		limits.MaxManifestBytes <= 0 ||
 		limits.MaxPathBytes <= 0 {
@@ -493,7 +493,7 @@ func validateLimits(limits Limits) error {
 	return nil
 }
 
-func checkManifestBounds(manifest wireManifest, limits Limits) error {
+func checkManifestBounds(manifest wireManifest, limits PackedLimits) error {
 	for _, target := range manifest.Targets {
 		if target.Root != nil {
 			if err := checkPathBound(target.Root.Path, limits); err != nil {
@@ -529,7 +529,7 @@ func checkManifestBounds(manifest wireManifest, limits Limits) error {
 	return nil
 }
 
-func checkPathBound(path string, limits Limits) error {
+func checkPathBound(path string, limits PackedLimits) error {
 	if len(path) > limits.MaxPathBytes {
 		return &BoundError{
 			Kind:     "MaxPathBytes",

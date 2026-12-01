@@ -2,8 +2,6 @@ package service
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/binary"
 	"errors"
 	"path"
 	"sort"
@@ -18,88 +16,6 @@ import (
 var ErrFileSetTarget = errors.New("file-set publication requires the sole local files target")
 
 const fileSetProjectionDirectoryMode uint32 = 0o755
-
-func selectPublicationForm(
-	configuration config.Config,
-	snapshot model.Snapshot,
-	base model.Snapshot,
-) (publication.PayloadForm, model.Snapshot, error) {
-	if err := configuration.Validate(); err != nil {
-		return "", model.Snapshot{}, err
-	}
-	fileSetSnapshot, ok := fileSetCandidateSnapshot(configuration, snapshot, base)
-	if !ok {
-		return publication.PayloadFormPacked, snapshot, nil
-	}
-	return publication.PayloadFormFileSet, fileSetSnapshot, nil
-}
-
-func fileSetCandidateSnapshot(
-	configuration config.Config,
-	snapshot model.Snapshot,
-	base model.Snapshot,
-) (model.Snapshot, bool) {
-	if len(snapshot.Targets) != 1 || len(configuration.Targets) != 1 {
-		return model.Snapshot{}, false
-	}
-	target := snapshot.Targets[0]
-	if target.Source != model.SourceFiles || target.Root == nil ||
-		(target.Root.Kind != model.SelectionDirectory && target.Root.Kind != model.SelectionFile) {
-		return model.Snapshot{}, false
-	}
-	files := make([]model.Entry, 0, len(snapshot.Entries))
-	directories := make([]string, 0, len(snapshot.Entries))
-	for _, entry := range snapshot.Entries {
-		if entry.TargetID != target.ID {
-			return model.Snapshot{}, false
-		}
-		if entry.Setting != nil || entry.File == nil {
-			return model.Snapshot{}, false
-		}
-		file := entry.File
-		if file.State != model.FilePresent {
-			return model.Snapshot{}, false
-		}
-		if target.Root.Kind == model.SelectionFile && (file.Path != "." || file.Kind != model.FileRegular) {
-			return model.Snapshot{}, false
-		}
-		if file.Kind == model.FileDirectory {
-			directories = append(directories, file.Path)
-			continue
-		}
-		if file.Kind != model.FileRegular || len(file.Content) == 0 {
-			return model.Snapshot{}, false
-		}
-		if file.Mode != 0o600 && file.Mode != 0o644 {
-			return model.Snapshot{}, false
-		}
-		files = append(files, entry)
-	}
-	if len(files) == 0 {
-		return model.Snapshot{}, false
-	}
-	if target.Root.Kind == model.SelectionFile && len(files) != 1 {
-		return model.Snapshot{}, false
-	}
-	candidate := publicationSnapshotPaths(files)
-	for _, directory := range directories {
-		if !publicationSnapshotHasDescendant(candidate, directory) {
-			return model.Snapshot{}, false
-		}
-	}
-	if fileSetSnapshotDeletesPresentFile(base, target.ID, candidate) {
-		return model.Snapshot{}, false
-	}
-	projected := model.Snapshot{
-		Version: model.SnapshotVersion,
-		Targets: []model.Target{cloneSelectionTargetModel(target)},
-		Entries: files,
-	}
-	if _, err := fileSetSnapshotEntries(projected); err != nil {
-		return model.Snapshot{}, false
-	}
-	return projected, true
-}
 
 func fileSetSingleFileTarget(snapshot model.Snapshot) (model.Target, bool) {
 	if len(snapshot.Targets) != 1 {
@@ -177,19 +93,6 @@ func fileSetPayloadEntries(
 		})
 	}
 	return payload, nil
-}
-
-func fileSetSnapshotDeletesPresentFile(base model.Snapshot, targetID string, candidate map[string]struct{}) bool {
-	for _, entry := range base.Entries {
-		if entry.TargetID != targetID || entry.File == nil ||
-			entry.File.State != model.FilePresent || entry.File.Kind == model.FileDirectory {
-			continue
-		}
-		if _, present := candidate[entry.File.Path]; !present {
-			return true
-		}
-	}
-	return false
 }
 
 func publicationSnapshotHasDescendant(paths map[string]struct{}, directory string) bool {
@@ -363,27 +266,6 @@ func publicationFileSetPathLess(left, right string) bool {
 	return left < right
 }
 
-func fileSetEntrySetDigest(entries []publication.SnapshotEntry) [32]byte {
-	digest := sha256.New()
-	var scratch [8]byte
-	writeField := func(value string) {
-		binary.BigEndian.PutUint64(scratch[:], uint64(len(value)))
-		_, _ = digest.Write(scratch[:])
-		_, _ = digest.Write([]byte(value))
-	}
-	for _, entry := range entries {
-		writeField(entry.Path)
-		binary.BigEndian.PutUint32(scratch[:4], entry.Mode)
-		_, _ = digest.Write(scratch[:4])
-		binary.BigEndian.PutUint64(scratch[:], entry.Size)
-		_, _ = digest.Write(scratch[:])
-		writeField(string(entry.Blob.CID))
-	}
-	var result [32]byte
-	copy(result[:], digest.Sum(nil))
-	return result
-}
-
 func acceptedPublicationSnapshot(
 	material publicationstate.AcceptedMaterial,
 ) (model.Snapshot, publication.PayloadForm, error) {
@@ -405,101 +287,12 @@ func publicationPayloadSnapshot(payload publication.Payload) (model.Snapshot, er
 	return payload.Snapshot, nil
 }
 
-func fileSetPayloadEntriesMatch(record []publication.SnapshotEntry, entries []publication.PayloadEntry) bool {
-	if len(record) != len(entries) {
-		return false
-	}
-	for index, want := range record {
-		entry := entries[index]
-		if entry.Path != want.Path || entry.Mode != want.Mode || entry.Size != want.Size ||
-			uint64(len(entry.Content)) != want.Size {
-			return false
-		}
-		cid, err := publication.RawPayloadCID(entry.Content)
-		if err != nil || !bytes.Equal(cid, want.Blob.CID) {
-			return false
-		}
-	}
-	return true
-}
-
-func clonePublicationPayloadSets(payloads [][]byte) [][]byte {
-	if payloads == nil {
-		return nil
-	}
-	cloned := make([][]byte, 0, len(payloads))
-	for _, payload := range payloads {
-		cloned = append(cloned, bytes.Clone(payload))
-	}
-	return cloned
-}
-
-func clonePublicationPayloadEntries(entries []publication.PayloadEntry) []publication.PayloadEntry {
-	if entries == nil {
-		return nil
-	}
-	cloned := make([]publication.PayloadEntry, 0, len(entries))
-	for _, entry := range entries {
-		cloned = append(cloned, publication.PayloadEntry{
-			Path: entry.Path, Mode: entry.Mode, Size: entry.Size, Content: bytes.Clone(entry.Content),
-		})
-	}
-	return cloned
-}
-
-func publicationAcceptedTarget(
-	targetID string,
-	material acceptedPublicationMaterial,
-) (model.Target, bool) {
-	for _, target := range material.snapshot.Targets {
-		if target.ID == targetID {
-			return cloneSelectionTargetModel(target), true
-		}
-	}
-	return model.Target{}, false
-}
-
-func validPreviewMaterialInput(request PublicationReconciliationRequest) error {
-	if len(request.SnapshotRecord) == 0 ||
-		len(request.SnapshotRecord) > publication.MaxFileSetRecordBytes ||
-		!validPublicationFloorInput(request.ExpectedFloor) ||
-		!validAcceptedPublicationMaterial(request.SnapshotRecord, request.Payloads, request.Entries) {
-		return ErrPublicationReconciliation
-	}
-	return nil
-}
-
 func FileSetPublicationTarget(configuration config.Config) (config.Target, model.Target, error) {
 	return fileSetPublicationTarget(configuration)
 }
 
 func ProjectFileSetSnapshot(portable model.Target, entries []publication.PayloadEntry) (model.Snapshot, error) {
 	return fileSetProjection(portable, entries)
-}
-
-func SelectPublicationForm(
-	configuration config.Config,
-	snapshot model.Snapshot,
-	base model.Snapshot,
-) (publication.PayloadForm, model.Snapshot, error) {
-	return selectPublicationForm(configuration, snapshot, base)
-}
-
-func EncodePublicationCandidate(
-	binding publicationstate.Binding,
-	snapshot model.Snapshot,
-	floor publicationstate.Floor,
-	present bool,
-	accepted model.Snapshot,
-	publicationID [16]byte,
-) (publicationstate.CandidateInput, error) {
-	return encodePublicationCandidate(
-		binding, snapshot, floor, present, publicationAcceptedPathsOfSnapshot(accepted), publicationID,
-	)
-}
-
-func FileSetEntrySetDigest(entries []publication.SnapshotEntry) [32]byte {
-	return fileSetEntrySetDigest(entries)
 }
 
 func AcceptedPublicationSnapshot(

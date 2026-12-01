@@ -11,7 +11,6 @@ import (
 	"github.com/lamb-systems/dottie/internal/model"
 	"github.com/lamb-systems/dottie/internal/publication"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
-	"github.com/lamb-systems/dottie/internal/vault"
 )
 
 type publicationAcceptRecord struct {
@@ -70,7 +69,7 @@ func (fixture *publicationAcceptFixture) append(t *testing.T, content string) pu
 			},
 		},
 	}
-	packed, err := vault.Pack(snapshot)
+	packed, err := publication.Pack(snapshot)
 	require.NoError(t, err)
 	blobCID, err := publication.RawPayloadCID(packed.Payload)
 	require.NoError(t, err)

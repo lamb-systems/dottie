@@ -27,7 +27,6 @@ import (
 	"github.com/lamb-systems/dottie/internal/service"
 	"github.com/lamb-systems/dottie/internal/state"
 	"github.com/lamb-systems/dottie/internal/syncengine"
-	"github.com/lamb-systems/dottie/internal/vault"
 )
 
 func TestPlanEscapesPathsAndNeverPrintsContents(t *testing.T) {
@@ -276,7 +275,7 @@ func (fixture *syncTestFixture) seed(
 	snapshot model.Snapshot,
 ) (publicationstate.SnapshotBlock, publication.SnapshotRecord) {
 	t.Helper()
-	packed, err := vault.Pack(snapshot)
+	packed, err := publication.Pack(snapshot)
 	require.NoError(t, err)
 	block, record := syncTestRecord(t, fixture.binding, packed.Payload, 0, nil)
 	head := syncTestHead(t, fixture.binding, block, record)
@@ -292,7 +291,7 @@ func (fixture *syncTestFixture) seed(
 
 func (fixture *syncTestFixture) publishOnly(t *testing.T, snapshot model.Snapshot) {
 	t.Helper()
-	packed, err := vault.Pack(snapshot)
+	packed, err := publication.Pack(snapshot)
 	require.NoError(t, err)
 	block, record := syncTestRecord(t, fixture.binding, packed.Payload, 0, nil)
 	head := syncTestHead(t, fixture.binding, block, record)
@@ -309,7 +308,7 @@ func (fixture *syncTestFixture) advance(
 	snapshot model.Snapshot,
 ) (publicationstate.SnapshotBlock, publication.SnapshotRecord) {
 	t.Helper()
-	packed, err := vault.Pack(snapshot)
+	packed, err := publication.Pack(snapshot)
 	require.NoError(t, err)
 	parentCID, err := publication.RecordCID(fixture.terminal(t))
 	require.NoError(t, err)
@@ -327,7 +326,7 @@ func (fixture *syncTestFixture) advance(
 func (fixture *syncTestFixture) rewriteProvider(t *testing.T, snapshot model.Snapshot) publicationstate.SnapshotBlock {
 	t.Helper()
 	floor := fixture.readFloor(t)
-	packed, err := vault.Pack(snapshot)
+	packed, err := publication.Pack(snapshot)
 	require.NoError(t, err)
 	block, record := syncTestRecord(t, fixture.binding, packed.Payload, 1, floor.RecordCID)
 	head := syncTestHead(t, fixture.binding, block, record)

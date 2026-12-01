@@ -47,10 +47,6 @@ func (coordinator *Coordinator) Status(ctx context.Context) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	journals, err := coordinator.deps.State.JournalEntriesAll(ctx)
-	if err != nil {
-		return Status{}, err
-	}
 	latest := make(map[string]TargetStatus, len(configuration.Targets))
 	for _, target := range configuration.Targets {
 		latest[target.ID] = TargetStatus{
@@ -59,32 +55,6 @@ func (coordinator *Coordinator) Status(ctx context.Context) (Status, error) {
 			Mode:   target.ModeOrDefault(configuration.Defaults),
 			State:  StatusUnknown,
 		}
-	}
-	for _, entry := range journals {
-		status, ok := latest[entry.Identity.TargetID]
-		if !ok {
-			continue
-		}
-		status.Items++
-		switch entry.State {
-		case "pending", "indeterminate":
-			status.State = StatusPending
-			status.Reason = entry.State
-		case "applied":
-			if status.State != StatusPending {
-				status.State = StatusApplied
-				status.Reason = "journal-applied"
-			}
-		case "failed":
-			if status.State != StatusPending {
-				status.State = StatusUnknown
-				status.Reason = "journal-failed"
-			}
-		case "rolled-back":
-			status.State = StatusSkipped
-			status.Reason = "rolled-back"
-		}
-		latest[entry.Identity.TargetID] = status
 	}
 	result := Status{
 		Vaults:  make([]VaultSelection, 0, len(selections)),
@@ -163,51 +133,6 @@ func (coordinator *Coordinator) lock(ctx context.Context) error {
 		return err
 	}
 	return nil
-}
-
-func filterSnapshot(
-	ctx context.Context,
-	configuration config.Config,
-	settings SettingsPort,
-	snapshot model.Snapshot,
-) (model.Snapshot, []model.EntryKey, error) {
-	configured := make(map[string]config.Target, len(configuration.Targets))
-	approved := make(map[string]map[model.EntryKey]struct{})
-	for _, target := range configuration.Targets {
-		configured[target.ID] = target
-		if target.Source != model.SourceGNOME {
-			continue
-		}
-		if settings == nil {
-			return model.Snapshot{}, nil, errors.New("GNOME settings source is unavailable")
-		}
-		refs, err := approvedSettings(ctx, settings, target)
-		if err != nil {
-			return model.Snapshot{}, nil, err
-		}
-		approved[target.ID] = make(map[model.EntryKey]struct{}, len(refs))
-		for _, ref := range refs {
-			approved[target.ID][model.EntryKey{TargetID: target.ID, Source: model.SourceGNOME, SchemaID: ref.SchemaID, SettingsPath: ref.Path, SettingKey: ref.Key}] = struct{}{}
-		}
-	}
-	untracked := make([]model.EntryKey, 0)
-	entries := make([]model.Entry, 0, len(snapshot.Entries))
-	for _, entry := range snapshot.Entries {
-		target, exists := configured[entry.TargetID]
-		if !exists || target.Source != entry.Identity().Source {
-			untracked = append(untracked, entry.Identity())
-			continue
-		}
-		if entry.Setting != nil {
-			if _, ok := approved[entry.TargetID][entry.Identity()]; !ok {
-				untracked = append(untracked, entry.Identity())
-				continue
-			}
-		}
-		entries = append(entries, entry)
-	}
-	snapshot.Entries = entries
-	return snapshot, untracked, nil
 }
 
 func approvedSettings(ctx context.Context, settings SettingsPort, target config.Target) ([]SettingRef, error) {

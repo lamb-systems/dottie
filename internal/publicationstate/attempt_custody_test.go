@@ -16,7 +16,6 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/lamb-systems/dottie/internal/publication"
-	"github.com/lamb-systems/dottie/internal/vault"
 )
 
 func TestPublicationAttemptCreatePersistsExactCandidateWithAnonymousCustody(t *testing.T) {
@@ -801,12 +800,12 @@ func packFixtureSource(t *testing.T, packed []byte, sourcePath string) []byte {
 
 func packFixtureContent(t *testing.T, packed, content []byte) []byte {
 	t.Helper()
-	snapshot, err := vault.UnpackPayload(packed)
+	snapshot, err := publication.UnpackPayload(packed)
 	require.NoError(t, err)
 	require.NotEmpty(t, snapshot.Entries)
 	require.NotNil(t, snapshot.Entries[0].File)
 	snapshot.Entries[0].File.Content = bytes.Clone(content)
-	blob, err := vault.Pack(snapshot)
+	blob, err := publication.Pack(snapshot)
 	require.NoError(t, err)
 	return bytes.Clone(blob.Payload)
 }

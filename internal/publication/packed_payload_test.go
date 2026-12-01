@@ -1,4 +1,4 @@
-package vault
+package publication
 
 import (
 	"archive/tar"
@@ -60,12 +60,12 @@ func TestUnpackPayloadReturnsCompleteSnapshotAndCopiesMemberData(t *testing.T) {
 }
 
 func TestPayloadLimitsAreLowerOnlyAndDefaultsAreIndependent(t *testing.T) {
-	first := DefaultPayloadLimits()
-	second := DefaultPayloadLimits()
+	first := DefaultPackedPayloadLimits()
+	second := DefaultPackedPayloadLimits()
 	assert.Equal(t, int64(402653184), first.MaxPackedBytes)
-	assert.Equal(t, DefaultLimits(), first.Snapshot)
+	assert.Equal(t, DefaultPackedLimits(), first.Snapshot)
 	first.MaxPackedBytes = 1
-	first.Snapshot = Limits{
+	first.Snapshot = PackedLimits{
 		MaxEntries:       -1,
 		MaxDepth:         -1,
 		MaxEntryBytes:    -1,
@@ -73,11 +73,11 @@ func TestPayloadLimitsAreLowerOnlyAndDefaultsAreIndependent(t *testing.T) {
 		MaxManifestBytes: -1,
 		MaxPathBytes:     -1,
 	}
-	assert.Equal(t, DefaultPayloadLimits(), second)
+	assert.Equal(t, DefaultPackedPayloadLimits(), second)
 
 	blob, err := Pack(payloadTestSnapshot())
 	require.NoError(t, err)
-	limits := DefaultPayloadLimits()
+	limits := DefaultPackedPayloadLimits()
 	limits.MaxPackedBytes = int64(len(blob.Payload))
 	got, err := UnpackPayloadWithLimits(blob.Payload, limits)
 	require.NoError(t, err)
@@ -88,19 +88,19 @@ func TestPayloadLimitsAreLowerOnlyAndDefaultsAreIndependent(t *testing.T) {
 	assert.Equal(t, model.Snapshot{}, got)
 	assertPayloadError(t, err, "size", "bound", "MaxPackedBytes", ErrPayloadBound)
 
-	limits = DefaultPayloadLimits()
+	limits = DefaultPackedPayloadLimits()
 	limits.MaxPackedBytes++
 	got, err = UnpackPayloadWithLimits(blob.Payload, limits)
 	assert.Equal(t, model.Snapshot{}, got)
 	assertPayloadError(t, err, "limits", "invalid", "", ErrPayloadLimits)
 
-	limits = DefaultPayloadLimits()
+	limits = DefaultPackedPayloadLimits()
 	limits.Snapshot.MaxEntries++
 	got, err = UnpackPayloadWithLimits(blob.Payload, limits)
 	assert.Equal(t, model.Snapshot{}, got)
 	assertPayloadError(t, err, "limits", "invalid", "", ErrPayloadLimits)
 
-	limits = DefaultPayloadLimits()
+	limits = DefaultPackedPayloadLimits()
 	limits.Snapshot.MaxDepth = 0
 	zeroDepth := model.Snapshot{
 		Version: model.SnapshotVersion,
@@ -122,32 +122,32 @@ func TestPayloadLimitsAreLowerOnlyAndDefaultsAreIndependent(t *testing.T) {
 func TestPayloadInvalidLimitsPrecedeMalformedInput(t *testing.T) {
 	invalid := []struct {
 		name string
-		edit func(*PayloadLimits)
+		edit func(*PackedPayloadLimits)
 	}{
-		{"packed-above-default", func(limits *PayloadLimits) { limits.MaxPackedBytes++ }},
-		{"entries-above-default", func(limits *PayloadLimits) { limits.Snapshot.MaxEntries++ }},
-		{"depth-above-default", func(limits *PayloadLimits) { limits.Snapshot.MaxDepth++ }},
-		{"entry-bytes-above-default", func(limits *PayloadLimits) { limits.Snapshot.MaxEntryBytes++ }},
-		{"total-bytes-above-default", func(limits *PayloadLimits) { limits.Snapshot.MaxTotalBytes++ }},
-		{"manifest-bytes-above-default", func(limits *PayloadLimits) { limits.Snapshot.MaxManifestBytes++ }},
-		{"path-bytes-above-default", func(limits *PayloadLimits) { limits.Snapshot.MaxPathBytes++ }},
-		{"packed-zero", func(limits *PayloadLimits) { limits.MaxPackedBytes = 0 }},
-		{"packed-negative", func(limits *PayloadLimits) { limits.MaxPackedBytes = -1 }},
-		{"entries-zero", func(limits *PayloadLimits) { limits.Snapshot.MaxEntries = 0 }},
-		{"entries-negative", func(limits *PayloadLimits) { limits.Snapshot.MaxEntries = -1 }},
-		{"depth-negative", func(limits *PayloadLimits) { limits.Snapshot.MaxDepth = -1 }},
-		{"entry-bytes-zero", func(limits *PayloadLimits) { limits.Snapshot.MaxEntryBytes = 0 }},
-		{"entry-bytes-negative", func(limits *PayloadLimits) { limits.Snapshot.MaxEntryBytes = -1 }},
-		{"total-bytes-zero", func(limits *PayloadLimits) { limits.Snapshot.MaxTotalBytes = 0 }},
-		{"total-bytes-negative", func(limits *PayloadLimits) { limits.Snapshot.MaxTotalBytes = -1 }},
-		{"manifest-bytes-zero", func(limits *PayloadLimits) { limits.Snapshot.MaxManifestBytes = 0 }},
-		{"manifest-bytes-negative", func(limits *PayloadLimits) { limits.Snapshot.MaxManifestBytes = -1 }},
-		{"path-bytes-zero", func(limits *PayloadLimits) { limits.Snapshot.MaxPathBytes = 0 }},
-		{"path-bytes-negative", func(limits *PayloadLimits) { limits.Snapshot.MaxPathBytes = -1 }},
+		{"packed-above-default", func(limits *PackedPayloadLimits) { limits.MaxPackedBytes++ }},
+		{"entries-above-default", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxEntries++ }},
+		{"depth-above-default", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxDepth++ }},
+		{"entry-bytes-above-default", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxEntryBytes++ }},
+		{"total-bytes-above-default", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxTotalBytes++ }},
+		{"manifest-bytes-above-default", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxManifestBytes++ }},
+		{"path-bytes-above-default", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxPathBytes++ }},
+		{"packed-zero", func(limits *PackedPayloadLimits) { limits.MaxPackedBytes = 0 }},
+		{"packed-negative", func(limits *PackedPayloadLimits) { limits.MaxPackedBytes = -1 }},
+		{"entries-zero", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxEntries = 0 }},
+		{"entries-negative", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxEntries = -1 }},
+		{"depth-negative", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxDepth = -1 }},
+		{"entry-bytes-zero", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxEntryBytes = 0 }},
+		{"entry-bytes-negative", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxEntryBytes = -1 }},
+		{"total-bytes-zero", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxTotalBytes = 0 }},
+		{"total-bytes-negative", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxTotalBytes = -1 }},
+		{"manifest-bytes-zero", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxManifestBytes = 0 }},
+		{"manifest-bytes-negative", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxManifestBytes = -1 }},
+		{"path-bytes-zero", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxPathBytes = 0 }},
+		{"path-bytes-negative", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxPathBytes = -1 }},
 	}
 	for _, test := range invalid {
 		t.Run(test.name, func(t *testing.T) {
-			limits := DefaultPayloadLimits()
+			limits := DefaultPackedPayloadLimits()
 			test.edit(&limits)
 			got, err := UnpackPayloadWithLimits([]byte("malformed payload"), limits)
 			assert.Equal(t, model.Snapshot{}, got)
@@ -162,7 +162,7 @@ func TestPayloadSnapshotLimitsAcceptExactBoundsAndRejectNextValue(t *testing.T) 
 	require.NoError(t, err)
 	manifest := mustReadManifest(t, blob)
 
-	base := DefaultPayloadLimits()
+	base := DefaultPackedPayloadLimits()
 	base.MaxPackedBytes = int64(len(blob.Payload))
 	base.Snapshot.MaxEntries = 1
 	base.Snapshot.MaxDepth = 2
@@ -176,14 +176,14 @@ func TestPayloadSnapshotLimitsAcceptExactBoundsAndRejectNextValue(t *testing.T) 
 
 	cases := []struct {
 		name string
-		edit func(*PayloadLimits)
+		edit func(*PackedPayloadLimits)
 		kind string
 	}{
-		{"manifest", func(limits *PayloadLimits) { limits.Snapshot.MaxManifestBytes-- }, "MaxManifestBytes"},
-		{"depth", func(limits *PayloadLimits) { limits.Snapshot.MaxDepth-- }, "MaxDepth"},
-		{"entry-bytes", func(limits *PayloadLimits) { limits.Snapshot.MaxEntryBytes-- }, "MaxEntryBytes"},
-		{"total-bytes", func(limits *PayloadLimits) { limits.Snapshot.MaxTotalBytes-- }, "MaxTotalBytes"},
-		{"path-bytes", func(limits *PayloadLimits) { limits.Snapshot.MaxPathBytes-- }, "MaxPathBytes"},
+		{"manifest", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxManifestBytes-- }, "MaxManifestBytes"},
+		{"depth", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxDepth-- }, "MaxDepth"},
+		{"entry-bytes", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxEntryBytes-- }, "MaxEntryBytes"},
+		{"total-bytes", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxTotalBytes-- }, "MaxTotalBytes"},
+		{"path-bytes", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxPathBytes-- }, "MaxPathBytes"},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
@@ -202,7 +202,7 @@ func TestPayloadSnapshotLimitsAcceptExactBoundsAndRejectNextValue(t *testing.T) 
 	)
 	twoBlob, err := Pack(twoEntries)
 	require.NoError(t, err)
-	limits := DefaultPayloadLimits()
+	limits := DefaultPackedPayloadLimits()
 	limits.Snapshot.MaxEntries = 1
 	got, err = UnpackPayloadWithLimits(twoBlob.Payload, limits)
 	assert.Equal(t, model.Snapshot{}, got)
@@ -211,7 +211,7 @@ func TestPayloadSnapshotLimitsAcceptExactBoundsAndRejectNextValue(t *testing.T) 
 
 func TestPayloadDeclaredAggregateBoundsAllMembers(t *testing.T) {
 	manifest, err := encodeManifest(wireManifest{
-		Version: Version, Codec: CodecNone, SnapshotVersion: model.SnapshotVersion,
+		Version: PackedVersion, Codec: CodecNone, SnapshotVersion: model.SnapshotVersion,
 		Targets: []model.Target{},
 		Entries: []wireEntry{
 			{
@@ -237,7 +237,7 @@ func TestPayloadDeclaredAggregateBoundsAllMembers(t *testing.T) {
 	})
 	require.NoError(t, err)
 	payload := payloadArchive(t, manifest)
-	limits := DefaultPayloadLimits()
+	limits := DefaultPackedPayloadLimits()
 	limits.Snapshot.MaxEntryBytes = 3
 	limits.Snapshot.MaxTotalBytes = 3
 	got, err := UnpackPayloadWithLimits(payload, limits)
@@ -246,7 +246,7 @@ func TestPayloadDeclaredAggregateBoundsAllMembers(t *testing.T) {
 }
 
 func TestPayloadStreamingEntryCountStopsBeforeTypedArrayAccumulation(t *testing.T) {
-	limits := DefaultPayloadLimits()
+	limits := DefaultPackedPayloadLimits()
 	limits.Snapshot.MaxEntries = 1
 	for _, entries := range []string{"[{},{}]", "[null,null]", "[{},x", "[null,x"} {
 		t.Run(entries, func(t *testing.T) {
@@ -302,7 +302,7 @@ func TestPayloadStreamingRejectsRepeatedFieldsAndInvalidTargetsEarly(t *testing.
 				`{"version":1,"codec":"none","snapshot_version":1,"targets":[{"id":"files","source":"files","source_version":1,"root":{"base":"home","path":"ab","kind":"directory"}},x`,
 			),
 		)
-		limits := DefaultPayloadLimits()
+		limits := DefaultPackedPayloadLimits()
 		limits.Snapshot.MaxPathBytes = 1
 		got, err := UnpackPayloadWithLimits(payload, limits)
 		assert.Equal(t, model.Snapshot{}, got)
@@ -341,7 +341,7 @@ func TestPayloadErrorVocabularyAndSafeRedaction(t *testing.T) {
 		),
 	)
 	payload := payloadArchive(t, manifest)
-	limits := DefaultPayloadLimits()
+	limits := DefaultPackedPayloadLimits()
 	require.Contains(t, string(payload), marker)
 	got, err = UnpackPayloadWithLimits(payload, limits)
 	assert.Equal(t, model.Snapshot{}, got)
@@ -628,13 +628,13 @@ func TestPayloadManifestAndPackedBoundsPrecedeBodyParsing(t *testing.T) {
 	blob, err := Pack(payloadTestSnapshot())
 	require.NoError(t, err)
 	manifestLimit := int64(len(mustReadManifest(t, blob))) - 1
-	limits := DefaultPayloadLimits()
+	limits := DefaultPackedPayloadLimits()
 	limits.Snapshot.MaxManifestBytes = manifestLimit
 	got, err := UnpackPayloadWithLimits(blob.Payload, limits)
 	assert.Equal(t, model.Snapshot{}, got)
 	assertPayloadError(t, err, "inspect", "bound", "MaxManifestBytes", ErrPayloadBound)
 
-	oversizedHeader := payloadWithManifestSize(t, mustReadManifest(t, blob), DefaultLimits().MaxManifestBytes+1)
+	oversizedHeader := payloadWithManifestSize(t, mustReadManifest(t, blob), DefaultPackedLimits().MaxManifestBytes+1)
 	got, err = UnpackPayload(oversizedHeader)
 	assert.Equal(t, model.Snapshot{}, got)
 	assertPayloadError(t, err, "inspect", "bound", "MaxManifestBytes", ErrPayloadBound)
@@ -642,7 +642,7 @@ func TestPayloadManifestAndPackedBoundsPrecedeBodyParsing(t *testing.T) {
 	largeEntryManifest := []byte(
 		fmt.Sprintf(
 			`{"version":1,"codec":"none","snapshot_version":1,"targets":[],"entries":[{"target_id":"files","source":"files","path":"tiny","state":"present","kind":"regular","size":%d,"sha256":"%s","member":"000001"}]}`,
-			DefaultLimits().MaxEntryBytes+1,
+			DefaultPackedLimits().MaxEntryBytes+1,
 			strings.Repeat("0", 64),
 		),
 	)
@@ -659,7 +659,7 @@ func FuzzUnpackPayload(f *testing.F) {
 	f.Add(bytes.Clone(empty.Payload))
 	f.Add(bytes.Clone(valid.Payload))
 	f.Add([]byte("not a tar payload"))
-	limits := DefaultPayloadLimits()
+	limits := DefaultPackedPayloadLimits()
 	limits.MaxPackedBytes = 64 * 1024
 	limits.Snapshot.MaxEntries = 8
 	limits.Snapshot.MaxDepth = 8

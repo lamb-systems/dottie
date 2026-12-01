@@ -46,17 +46,6 @@ func recordSummaries(t *testing.T, record publication.SnapshotRecord) []publicat
 	return summaries
 }
 
-func floorPackedBlob(floor publicationstate.Floor) publication.BlobReference {
-	for _, summary := range floor.Segments {
-		if summary.Form == publicationstate.PayloadFormPacked {
-			return publication.BlobReference{
-				CID: summary.BlobCID, Size: summary.BlobSize, MIMEType: publication.SnapshotBlobMIMEType,
-			}
-		}
-	}
-	return publication.BlobReference{}
-}
-
 func floorFileSet(floor publicationstate.Floor) []publicationstate.PayloadEntryReference {
 	for _, summary := range floor.Segments {
 		if summary.Form == publicationstate.PayloadFormFileSet {
@@ -64,35 +53,6 @@ func floorFileSet(floor publicationstate.Floor) []publicationstate.PayloadEntryR
 		}
 	}
 	return nil
-}
-
-func acceptedPackedPayload(material publicationstate.AcceptedMaterial) []byte {
-	for _, segment := range material.Segments {
-		if segment.Summary.Form == publicationstate.PayloadFormPacked {
-			return segment.Blob
-		}
-	}
-	return nil
-}
-
-func uploadPackedPayload(upload publicationstate.UploadMaterial) []byte {
-	for index, summary := range upload.Segments {
-		if summary.Form == publicationstate.PayloadFormPacked && index < len(upload.Payloads) {
-			return upload.Payloads[index]
-		}
-	}
-	return nil
-}
-
-func uploadPackedBlob(upload publicationstate.UploadMaterial) publication.BlobReference {
-	for _, summary := range upload.Segments {
-		if summary.Form == publicationstate.PayloadFormPacked {
-			return publication.BlobReference{
-				CID: summary.BlobCID, Size: summary.BlobSize, MIMEType: publication.SnapshotBlobMIMEType,
-			}
-		}
-	}
-	return publication.BlobReference{}
 }
 
 func resolvedRecord(
@@ -128,21 +88,4 @@ func resolvedRecord(
 		}
 	}
 	return payload, material
-}
-
-func localPackedCandidateInput(
-	t *testing.T,
-	recordRaw []byte,
-	payload []byte,
-) ([]publicationstate.CandidateSegment, [][]byte) {
-	t.Helper()
-	record, err := publication.DecodeSnapshot(recordRaw)
-	require.NoError(t, err)
-	require.NotEmpty(t, record.Segments)
-	segment := record.Segments[0]
-	require.Equal(t, publication.SegmentFormPacked, segment.Form)
-	blob := segment.Blob
-	return []publicationstate.CandidateSegment{{
-		TargetID: segment.Target.ID, Form: publicationstate.PayloadFormPacked, Blob: &blob,
-	}}, [][]byte{payload}
 }

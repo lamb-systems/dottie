@@ -12,7 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/lamb-systems/dottie/internal/model"
-	"github.com/lamb-systems/dottie/internal/vault"
 )
 
 func TestDecodePayloadVerifiesReferenceBeforeInspectingBody(t *testing.T) {
@@ -38,12 +37,12 @@ func TestDecodePayloadVerifiesReferenceBeforeInspectingBody(t *testing.T) {
 			got, err := DecodePayload(payload, test.ref)
 			assert.Equal(t, model.Snapshot{}, got)
 			requireViolation(t, err, ErrPayload, test.field, test.reason)
-			var payloadErr *vault.PayloadError
+			var payloadErr *PayloadError
 			assert.NotErrorAs(t, err, &payloadErr)
 		})
 	}
 
-	var payloadErr *vault.PayloadError
+	var payloadErr *PayloadError
 	got, err := DecodePayload(payload, reference)
 	assert.Equal(t, model.Snapshot{}, got)
 	require.Error(t, err)
@@ -57,7 +56,7 @@ func TestDecodePayloadVerifiesReferenceBeforeInspectingBody(t *testing.T) {
 func TestDecodePayloadValidWholeCIDStillChecksMemberDigestAndRedactsPath(t *testing.T) {
 	path := "private/member-path-canary"
 	content := []byte("private member body")
-	blob, err := vault.Pack(model.Snapshot{
+	blob, err := Pack(model.Snapshot{
 		Version: model.SnapshotVersion,
 		Targets: []model.Target{
 			{
@@ -89,19 +88,19 @@ func TestDecodePayloadValidWholeCIDStillChecksMemberDigestAndRedactsPath(t *test
 
 	got, err := DecodePayload(mutated, BlobReference{CID: cid, Size: uint64(len(mutated))})
 	assert.Equal(t, model.Snapshot{}, got)
-	var payloadErr *vault.PayloadError
+	var payloadErr *PayloadError
 	require.ErrorAs(t, err, &payloadErr)
 	assert.Equal(t, "validate", payloadErr.Stage)
 	assert.Equal(t, "malformed", payloadErr.Reason)
 	assert.Empty(t, payloadErr.Kind)
-	require.ErrorIs(t, err, vault.ErrInvalidPayload)
+	require.ErrorIs(t, err, ErrInvalidPayload)
 	assert.NotContains(t, fmt.Sprint(err), path)
 	assert.NotContains(t, fmt.Sprint(err), string(digest))
 	assert.NoError(t, errors.Unwrap(errors.Unwrap(err)))
 }
 
-func TestPublicationAndVaultPackedPayloadCapsMatch(t *testing.T) {
-	assert.Equal(t, MaxBlobBytes, uint64(vault.DefaultPayloadLimits().MaxPackedBytes))
+func TestPublicationAndPackedPayloadCapsMatch(t *testing.T) {
+	assert.Equal(t, MaxBlobBytes, uint64(DefaultPackedPayloadLimits().MaxPackedBytes))
 }
 
 func TestDecodePayloadUsesVerifiedRawSnapshotBytes(t *testing.T) {
@@ -128,7 +127,7 @@ func TestDecodePayloadUsesVerifiedRawSnapshotBytes(t *testing.T) {
 			},
 		},
 	}
-	blob, err := vault.Pack(snapshot)
+	blob, err := Pack(snapshot)
 	require.NoError(t, err)
 	cid, err := RawPayloadCID(blob.Payload)
 	require.NoError(t, err)

@@ -30,7 +30,6 @@ import (
 	"github.com/lamb-systems/dottie/internal/publicationstate"
 	"github.com/lamb-systems/dottie/internal/remote/atproto"
 	"github.com/lamb-systems/dottie/internal/service"
-	"github.com/lamb-systems/dottie/internal/vault"
 )
 
 const pullTestDID = "did:plc:abcdefghijklmnopqrstuvwx"
@@ -63,7 +62,7 @@ func (reader *pullTestReader) ReadEntry(
 	}
 	for _, snapshot := range reader.payloads {
 		for _, target := range snapshot.Targets {
-			packed, err := vault.PackTarget(snapshot, target.ID)
+			packed, err := publication.PackTarget(snapshot, target.ID)
 			if err == nil && packedCIDMatches(packed.Payload, reference) {
 				return bytes.Clone(packed.Payload), nil
 			}
@@ -187,7 +186,7 @@ func newPullTestFixture(t *testing.T) *pullTestFixture {
 			},
 		},
 	}
-	packed, err := vault.Pack(snapshot)
+	packed, err := publication.Pack(snapshot)
 	require.NoError(t, err)
 	block, record := pullTestSnapshot(t, binding, snapshot, 0, nil)
 	return &pullTestFixture{
@@ -215,7 +214,7 @@ func pullTestSnapshot(
 	t.Helper()
 	segments := make([]publication.SnapshotSegment, 0, len(snapshot.Targets))
 	for _, target := range snapshot.Targets {
-		packed, err := vault.PackTarget(snapshot, target.ID)
+		packed, err := publication.PackTarget(snapshot, target.ID)
 		require.NoError(t, err)
 		segments = append(segments, pullTestPackedSegment(t, target, packed.Payload))
 	}
@@ -378,7 +377,7 @@ func pullTestFileTombstone(path string) model.Entry {
 
 func (fixture *pullTestFixture) acceptSnapshot(t *testing.T, snapshot model.Snapshot) {
 	t.Helper()
-	packed, err := vault.Pack(snapshot)
+	packed, err := publication.Pack(snapshot)
 	require.NoError(t, err)
 	block, record := pullTestSnapshot(t, fixture.binding, snapshot, 0, nil)
 	fixture.payload = packed.Payload
@@ -1984,7 +1983,7 @@ func TestPullAdvancesTheAcceptedFloorAfterAConfirmedApply(t *testing.T) {
 	assert.Equal(t, before.Revision+1, accepted.Revision)
 	assert.Equal(t, before.Generation, accepted.Generation)
 	assert.Equal(t, before.Sequence+1, accepted.Sequence)
-	packed, err := vault.Pack(payloads[before.Sequence+1])
+	packed, err := publication.Pack(payloads[before.Sequence+1])
 	require.NoError(t, err)
 	store := fixture.openStore(t)
 	material, err := store.ReadAcceptedMaterial(context.Background(), fixture.binding, accepted)
