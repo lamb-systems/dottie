@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"fmt"
 	"net/url"
 	"os"
 	"os/exec"
@@ -17,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/lamb-systems/dottie/internal/platform"
+	"github.com/lamb-systems/dottie/internal/publication"
 )
 
 func testPaths(t *testing.T) platform.Paths {
@@ -118,6 +120,75 @@ func TestVaultSelectionsAreUniqueAndRoundTrip(t *testing.T) {
 			VaultSelection{Vault: [32]byte{2}, DeviceID: "device-c", RecordedAt: -1},
 		),
 	)
+}
+
+func TestVaultSelectionAliasesRoundTripAndStayUniquePerAccount(t *testing.T) {
+	store := openTestStore(t, testPaths(t))
+	ctx := context.Background()
+
+	aliased := VaultSelection{
+		Vault: [32]byte{1}, DeviceID: "device-a", RecordedAt: 5, Alias: "work", AccountDID: "did:plc:one",
+	}
+	require.NoError(t, store.PutVaultSelection(ctx, aliased))
+	selections, err := store.VaultSelections(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, []VaultSelection{aliased}, selections)
+
+	otherAccount := VaultSelection{
+		Vault: [32]byte{2}, DeviceID: "device-a", RecordedAt: 6, Alias: "work", AccountDID: "did:plc:two",
+	}
+	require.NoError(t, store.PutVaultSelection(ctx, otherAccount), "another account may reuse the alias")
+
+	duplicate := VaultSelection{
+		Vault: [32]byte{3}, DeviceID: "device-b", RecordedAt: 7, Alias: "work", AccountDID: "did:plc:one",
+	}
+	require.ErrorIs(t, store.PutVaultSelection(ctx, duplicate), ErrVaultSelectionAliasExists)
+
+	unaliased := VaultSelection{Vault: [32]byte{4}, DeviceID: "device-a", RecordedAt: 8, AccountDID: "did:plc:one"}
+	require.NoError(t, store.PutVaultSelection(ctx, unaliased))
+	anotherUnaliased := VaultSelection{
+		Vault: [32]byte{5}, DeviceID: "device-a", RecordedAt: 9, AccountDID: "did:plc:one",
+	}
+	require.NoError(t, store.PutVaultSelection(ctx, anotherUnaliased), "rows without an alias do not collide")
+
+	selections, err = store.VaultSelections(ctx)
+	require.NoError(t, err)
+	assert.Len(t, selections, 4)
+}
+
+func TestVaultSelectionAliasRequiresALegalAliasAndAnAccount(t *testing.T) {
+	store := openTestStore(t, testPaths(t))
+	ctx := context.Background()
+	for _, testCase := range []struct {
+		name      string
+		selection VaultSelection
+		sentinel  error
+	}{
+		{name: "scoped alias without an account", selection: VaultSelection{
+			Vault: [32]byte{1}, DeviceID: "device-a", RecordedAt: 1, Alias: "work",
+		}, sentinel: ErrVaultSelectionAliasUnscoped},
+		{name: "uppercase alias", selection: VaultSelection{
+			Vault: [32]byte{1}, DeviceID: "device-a", RecordedAt: 1, Alias: "Work", AccountDID: "did:plc:one",
+		}},
+		{name: "alias with a separator first", selection: VaultSelection{
+			Vault: [32]byte{1}, DeviceID: "device-a", RecordedAt: 1, Alias: "-work", AccountDID: "did:plc:one",
+		}},
+		{name: "alias over the limit", selection: VaultSelection{
+			Vault: [32]byte{1}, DeviceID: "device-a", RecordedAt: 1,
+			Alias: strings.Repeat("a", publication.MaxAliasBytes+1), AccountDID: "did:plc:one",
+		}},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			err := store.PutVaultSelection(ctx, testCase.selection)
+			require.Error(t, err)
+			if testCase.sentinel != nil {
+				require.ErrorIs(t, err, testCase.sentinel)
+			}
+			selections, readErr := store.VaultSelections(ctx)
+			require.NoError(t, readErr)
+			assert.Empty(t, selections)
+		})
+	}
 }
 
 func TestVaultSelectionsSurviveRestartAndCacheDeletion(t *testing.T) {
@@ -239,7 +310,7 @@ func TestNewerSchemaIsRefusedWithoutChangingDatabase(t *testing.T) {
 	_, err = Open(paths)
 	require.Error(t, err)
 	require.ErrorIs(t, err, ErrUnsupportedSchema)
-	assert.Contains(t, err.Error(), "supports version 17")
+	assert.Contains(t, err.Error(), fmt.Sprintf("supports version %d", LatestSchemaVersion))
 	after, err := os.ReadFile(dbPath)
 	require.NoError(t, err)
 	afterDigest := sha256.Sum256(after)

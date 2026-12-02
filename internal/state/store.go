@@ -16,6 +16,7 @@ import (
 	_ "modernc.org/sqlite" // registers the sqlite driver with database/sql
 
 	"github.com/lamb-systems/dottie/internal/platform"
+	"github.com/lamb-systems/dottie/internal/publication"
 )
 
 type Store struct {
@@ -205,6 +206,9 @@ func (s *Store) PutVaultSelection(ctx context.Context, selection VaultSelection)
 		len(selection.DeviceID) > MaxDeviceIDBytes {
 		return errors.New("invalid vault selection")
 	}
+	if err := validateVaultSelectionAlias(selection); err != nil {
+		return err
+	}
 	return s.withTx(ctx, func(tx *sql.Tx) error {
 		var exists int
 		err := tx.QueryRowContext(ctx, "SELECT 1 FROM vault_selections WHERE vault = ? AND device_id = ?", selection.Vault[:], selection.DeviceID).
@@ -215,15 +219,54 @@ func (s *Store) PutVaultSelection(ctx context.Context, selection VaultSelection)
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
+		if selection.Alias != "" {
+			err = tx.QueryRowContext(
+				ctx,
+				"SELECT 1 FROM vault_selections WHERE account_did = ? AND alias = ?",
+				selection.AccountDID,
+				selection.Alias,
+			).Scan(&exists)
+			if err == nil {
+				return ErrVaultSelectionAliasExists
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
 		_, err = tx.ExecContext(
 			ctx,
-			"INSERT INTO vault_selections(vault, device_id, recorded_at) VALUES (?, ?, ?)",
+			"INSERT INTO vault_selections(vault, device_id, recorded_at, alias, account_did) VALUES (?, ?, ?, ?, ?)",
 			selection.Vault[:],
 			selection.DeviceID,
 			selection.RecordedAt,
+			nullableVaultSelectionValue(selection.Alias),
+			nullableVaultSelectionValue(selection.AccountDID),
 		)
 		return err
 	})
+}
+
+func validateVaultSelectionAlias(selection VaultSelection) error {
+	if selection.Alias == "" {
+		return nil
+	}
+	if err := validateID(selection.AccountDID, "account did"); err != nil {
+		return ErrVaultSelectionAliasUnscoped
+	}
+	if len(selection.AccountDID) > MaxAccountDIDBytes {
+		return errors.New("invalid vault selection")
+	}
+	if err := publication.ValidateAlias(selection.Alias); err != nil {
+		return errors.New("invalid vault selection alias")
+	}
+	return nil
+}
+
+func nullableVaultSelectionValue(value string) any {
+	if value == "" {
+		return nil
+	}
+	return value
 }
 
 func (s *Store) VaultSelections(ctx context.Context) ([]VaultSelection, error) {
@@ -240,7 +283,8 @@ func (s *Store) VaultSelectionsBounded(ctx context.Context, maxSelections int) (
 func (s *Store) readVaultSelections(ctx context.Context, maxSelections int) ([]VaultSelection, error) {
 	selections := make([]VaultSelection, 0)
 	err := s.query(ctx, func(conn *sql.Conn) error {
-		query := "SELECT vault, device_id, recorded_at FROM vault_selections ORDER BY vault, device_id"
+		query := "SELECT vault, device_id, recorded_at, alias, account_did FROM vault_selections " +
+			"ORDER BY vault, device_id"
 		var rows *sql.Rows
 		var err error
 		if maxSelections > 0 {
@@ -255,12 +299,22 @@ func (s *Store) readVaultSelections(ctx context.Context, maxSelections int) ([]V
 		for rows.Next() {
 			var selection VaultSelection
 			var vaultID []byte
-			if err := rows.Scan(&vaultID, &selection.DeviceID, &selection.RecordedAt); err != nil {
+			var alias, accountDID sql.NullString
+			if err := rows.Scan(
+				&vaultID,
+				&selection.DeviceID,
+				&selection.RecordedAt,
+				&alias,
+				&accountDID,
+			); err != nil {
 				return err
 			}
+			selection.Alias = alias.String
+			selection.AccountDID = accountDID.String
 			if len(vaultID) != len(selection.Vault) || selection.RecordedAt < 0 ||
 				validateID(selection.DeviceID, "device id") != nil ||
-				len(selection.DeviceID) > MaxDeviceIDBytes {
+				len(selection.DeviceID) > MaxDeviceIDBytes ||
+				validateVaultSelectionAlias(selection) != nil {
 				return errors.New("stored vault selection is malformed")
 			}
 			copy(selection.Vault[:], vaultID)

@@ -246,7 +246,7 @@ The encrypted snapshot envelope, epoch content keys, device certificates and rol
 authority, signed genesis, kit-signed checkpoints, offline anchors, retention floors, export archives
 and the v1 record-key inventory are not in this tree. Their Go packages, record types and
 live-provider harnesses were deleted; migrations `0016` and `0017` drop their tables, and
-`LatestSchemaVersion` is 17. The numbered SQL history itself is kept, because an older store is
+`LatestSchemaVersion` is 18. The numbered SQL history itself is kept, because an older store is
 upgraded by replaying it. A repository holding those records is refused as `legacy_profile`.
 
 Local Secret Service items those builds wrote for device keys are left behind untouched: nothing reads
