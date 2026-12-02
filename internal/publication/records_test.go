@@ -913,7 +913,7 @@ func TestV2SchemasMatchTheCodecContract(t *testing.T) {
 	)
 	assert.Equal(
 		t,
-		map[string]any{"type": "string", "format": "at-uri", "maxLength": float64(MaxHeadURIBytes)},
+		map[string]any{"type": "string", "maxLength": float64(MaxHeadPathBytes)},
 		registryProperties["head"],
 	)
 	assert.Equal(

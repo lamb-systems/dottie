@@ -11,8 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const fixtureRegistryDID = "did:plc:abcdefghijklmnopqrstuvwx"
-
 func TestRegistryEncodeDecodeRoundTripPreservesAliases(t *testing.T) {
 	record := RegistryRecord{
 		SchemaVersion: SchemaVersion,
@@ -150,8 +148,7 @@ func TestRegistryEncodeRefusesARecordOverTheSizeLimit(t *testing.T) {
 	for index := range MaxRegistryVaults {
 		vaults = append(vaults, RegistryEntry{
 			Vault: fixtureRegistryVault(byte(index + 1)),
-			Head: "at://" + fixtureRegistryDID + "/" + HeadNSID + "/" +
-				fixtureRegistryRKey(index) + strings.Repeat("a", 400),
+			Head:  HeadNSID + "/" + fixtureRegistryRKey(index) + strings.Repeat("a", 400),
 		})
 	}
 	_, err := EncodeRegistry(RegistryRecord{SchemaVersion: SchemaVersion, Vaults: vaults})
@@ -305,45 +302,27 @@ func TestIndependentMalformedRegistryCBORIsRejectedWithoutPartialRecords(t *test
 			reason: "type",
 		},
 		{
-			name: "head without the at scheme",
+			name: "head with an absolute at-uri",
 			encoded: independentRecordMutation(t, base, mutateRegistryEntry(t, 0, func(entry map[string]any) {
-				entry["head"] = "https://example.com/" + HeadNSID + "/self"
-			})),
-			want:   ErrInvalidRecord,
-			field:  "head",
-			reason: "scheme",
-		},
-		{
-			name: "head with a query",
-			encoded: independentRecordMutation(t, base, mutateRegistryEntry(t, 0, func(entry map[string]any) {
-				entry["head"] = fixtureRegistryHead("self") + "?view=full"
+				entry["head"] = "at://did:plc:abcdefghijklmnopqrstuvwx/" + HeadNSID + "/self"
 			})),
 			want:   ErrInvalidRecord,
 			field:  "head",
 			reason: "form",
 		},
 		{
-			name: "head with two parts",
+			name: "head naming another repository",
 			encoded: independentRecordMutation(t, base, mutateRegistryEntry(t, 0, func(entry map[string]any) {
-				entry["head"] = "at://" + fixtureRegistryDID + "/" + HeadNSID
+				entry["head"] = "other.example/" + HeadNSID + "/self"
 			})),
 			want:   ErrInvalidRecord,
 			field:  "head",
 			reason: "form",
-		},
-		{
-			name: "head naming a handle",
-			encoded: independentRecordMutation(t, base, mutateRegistryEntry(t, 0, func(entry map[string]any) {
-				entry["head"] = "at://example.com/" + HeadNSID + "/self"
-			})),
-			want:   ErrInvalidRecord,
-			field:  "head",
-			reason: "authority",
 		},
 		{
 			name: "head with a two-part collection",
 			encoded: independentRecordMutation(t, base, mutateRegistryEntry(t, 0, func(entry map[string]any) {
-				entry["head"] = "at://" + fixtureRegistryDID + "/vaultHeadV2/self"
+				entry["head"] = "vaultHeadV2/self"
 			})),
 			want:   ErrInvalidRecord,
 			field:  "head",
@@ -352,7 +331,7 @@ func TestIndependentMalformedRegistryCBORIsRejectedWithoutPartialRecords(t *test
 		{
 			name: "head with a leading digit in a collection segment",
 			encoded: independentRecordMutation(t, base, mutateRegistryEntry(t, 0, func(entry map[string]any) {
-				entry["head"] = "at://" + fixtureRegistryDID + "/systems.1lamb.dottie.vaultHeadV2/self"
+				entry["head"] = "systems.1lamb.dottie.vaultHeadV2/self"
 			})),
 			want:   ErrInvalidRecord,
 			field:  "head",
@@ -574,7 +553,7 @@ func fixtureRegistryVaults(count int) []RegistryEntry {
 }
 
 func fixtureRegistryHead(rkey string) string {
-	return "at://" + fixtureRegistryDID + "/" + HeadNSID + "/" + rkey
+	return HeadNSID + "/" + rkey
 }
 
 func fixtureRegistryRKey(index int) string {

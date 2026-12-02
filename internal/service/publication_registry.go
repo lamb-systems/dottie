@@ -93,7 +93,7 @@ func publishedRegistryFromRevision(
 	if !atproto.HasRegistryScope(granted) {
 		return PublishedRegistry{Status: RegistryUnavailable}, nil
 	}
-	record, _, present, err := atprotoMaterialRegistry(revision)
+	record, present, err := atprotoMaterialRegistry(revision)
 	if err != nil {
 		return PublishedRegistry{}, err
 	}

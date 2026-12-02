@@ -28,8 +28,15 @@ own local state directory, and **its own storage mode: `public` or `spaces`**.
 ### Discovery is a registry, and it is opt-in
 
 `systems.lamb.dottie.vaultRegistryV2` is a single record at key `self` listing the vaults an account
-publishes: for each, the vault fingerprint, the URI of its head record, its storage mode, and optionally an
-alias. Later it carries a default marker.
+publishes: for each, the vault fingerprint, the location of its head record, its storage mode, and
+optionally an alias. Later it carries a default marker.
+
+The head location is written **inside the repository** — `collection/rkey`, the same form a record URI uses
+after its authority — rather than as an absolute at-uri. Two reasons, and neither is brevity. Published v2
+records do not republish the account identifier: the head sits at `self` in a collection the reader already
+knows is this account's, and a registry record that spelled out `at://did:…` would be the first published
+record to name the account that owns it. And a relative location cannot name another account at all, so
+cross-account redirection is not a case to refuse but a case that cannot be written down.
 
 The registry is written only when an account publishes more than one vault. An account that never does
 keeps exactly today's layout and behaviour:
@@ -67,7 +74,8 @@ accepted.
   lists the aliases that do exist rather than guessing.
 
 The alias is a label, never authority: it changes no key, grants no access, and cannot point outside the
-account's own vaults, because a registry entry must name a head in this account whose fingerprint matches.
+account's own vaults, because a registry entry names a head inside this repository and its fingerprint must
+match that head.
 
 ### Additional public vaults get their own collections
 

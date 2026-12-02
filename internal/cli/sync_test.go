@@ -767,6 +767,7 @@ func TestSyncPlainPushWhenTheAcceptedFloorMatchesTheProvider(t *testing.T) {
 	require.Equal(t, 0, code, stderr)
 	assert.Contains(t, confirmed, "pull: no changes")
 	assert.Contains(t, confirmed, "push: committed")
+	assert.Contains(t, confirmed, "registry: created\n")
 	uploads, sends := fixture.transport.counts()
 	assert.Equal(t, 2, uploads)
 	assert.Equal(t, 1, sends)

@@ -370,17 +370,18 @@ func TestPublicationV2PrivacyGate(t *testing.T) {
 
 		assert.Equal(t, []string{
 			publication.HeadNSID + "/self",
+			publication.RegistryNSID + "/self",
 			publication.SnapshotNSID + "/0000000000000000",
 		}, publicationPrivacyRecordKeys(t, fixture.pds))
 		assert.Equal(
 			t,
-			[]string{publication.HeadNSID, publication.SnapshotNSID},
+			[]string{publication.HeadNSID, publication.RegistryNSID, publication.SnapshotNSID},
 			publicationPrivacyCollections(t, fixture.pds),
 		)
 		for _, legacy := range publicationPrivacyLegacyCollections() {
 			assert.NotContains(t, publicationPrivacyCollections(t, fixture.pds), legacy)
 		}
-		require.Len(t, fixture.pds.CurrentRevision().Records, 2)
+		require.Len(t, fixture.pds.CurrentRevision().Records, 3)
 		publicationPrivacyAssertRecordSchema(t, fixture)
 
 		require.Empty(
@@ -413,12 +414,13 @@ func TestPublicationV2PrivacyGate(t *testing.T) {
 		assert.Equal(t, uint64(1), second.Floor.Sequence)
 		assert.Equal(t, []string{
 			publication.HeadNSID + "/self",
+			publication.RegistryNSID + "/self",
 			publication.SnapshotNSID + "/0000000000000000",
 			publication.SnapshotNSID + "/0000000000000001",
 		}, publicationPrivacyRecordKeys(t, fixture.pds))
 		assert.Equal(
 			t,
-			[]string{publication.HeadNSID, publication.SnapshotNSID},
+			[]string{publication.HeadNSID, publication.RegistryNSID, publication.SnapshotNSID},
 			publicationPrivacyCollections(t, fixture.pds),
 		)
 		for _, legacy := range publicationPrivacyLegacyCollections() {
@@ -712,6 +714,10 @@ func publicationPrivacyHeadRecordKeys() []string {
 	return []string{"$type", "publicationSeq", "schemaVersion", "snapshotCid", "vault"}
 }
 
+func publicationPrivacyRegistryRecordKeys() []string {
+	return []string{"$type", "head", "schemaVersion", "vault", "vaults"}
+}
+
 func publicationPrivacyRecordKeys(t *testing.T, pds *atprototest.MemoryPDS) []string {
 	t.Helper()
 	keys := make([]string, 0)
@@ -871,6 +877,16 @@ func publicationPrivacyAssertRecordSchema(t *testing.T, fixture *publicationPriv
 				record.Collection,
 				record.RKey,
 			)
+		case publication.RegistryNSID:
+			assert.Equal(
+				t,
+				publicationPrivacyRegistryRecordKeys(),
+				publicationPrivacyRecursiveKeys(t, record.Data),
+				"recursive key inventory of %s/%s",
+				record.Collection,
+				record.RKey,
+			)
+			assert.Equal(t, "self", record.RKey)
 		default:
 			assert.Fail(t, "unexpected publication collection", record.Collection)
 		}

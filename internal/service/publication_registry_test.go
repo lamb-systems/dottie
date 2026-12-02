@@ -121,11 +121,11 @@ func TestResolvePublishedVaultUsesTheRegistryOnlyWhenItVerifies(t *testing.T) {
 		t,
 		binding,
 		func(entry *publication.RegistryEntry) {
-			entry.Head = "at://did:plc:zyxwvutsrqponmlkjihgfedc/" + publication.HeadNSID + "/" + materialHeadKey
+			entry.Head = publication.HeadNSID + "/current"
 		},
 	))
 	resolved, err = ResolvePublishedVault(ctx, publicationRegistryConfig(corrupt, publicationRegistrySession()))
-	requireATProtoMaterialRefusal(t, err, ErrATProtoMaterialView, "registry_authority")
+	requireATProtoMaterialRefusal(t, err, ErrATProtoMaterialView, "registry_head")
 	assert.Equal(t, PublishedVault{}, resolved)
 }
 
@@ -152,6 +152,7 @@ func TestReadPublishedRegistryRefusesARegistryItCannotVerify(t *testing.T) {
 	ctx := context.Background()
 	binding := atprotoMaterialBinding(atprotoMaterialDID)
 	otherDID := "did:plc:zyxwvutsrqponmlkjihgfedc"
+	entryVault := binding.Vault
 	cases := []struct {
 		name    string
 		reason  string
@@ -180,13 +181,25 @@ func TestReadPublishedRegistryRefusesARegistryItCannotVerify(t *testing.T) {
 			},
 		},
 		{
-			name:   "entry naming another account",
-			reason: "registry_authority",
+			name:   "entry naming another repository",
+			reason: "registry_round_trip",
 			records: func(t *testing.T) map[atproto.RecordKey][]byte {
 				t.Helper()
-				return atprotoMaterialRegistryRecordsWithEntry(t, binding, func(entry *publication.RegistryEntry) {
-					entry.Head = "at://" + otherDID + "/" + publication.HeadNSID + "/" + materialHeadKey
-				})
+				record, err := atprototest.BuildRecord(
+					publication.RegistryNSID,
+					materialRegistryKey,
+					map[string]any{
+						"schemaVersion": publication.SchemaVersion,
+						"vaults": []any{map[string]any{
+							"vault": entryVault[:],
+							"head":  "at://" + otherDID + "/" + publication.HeadNSID + "/" + materialHeadKey,
+						}},
+					},
+				)
+				require.NoError(t, err)
+				records := atprotoMaterialGenesisRecords(t, binding)
+				records[atprotoMaterialRegistryKey()] = record.Data
+				return records
 			},
 		},
 		{
@@ -195,7 +208,7 @@ func TestReadPublishedRegistryRefusesARegistryItCannotVerify(t *testing.T) {
 			records: func(t *testing.T) map[atproto.RecordKey][]byte {
 				t.Helper()
 				return atprotoMaterialRegistryRecordsWithEntry(t, binding, func(entry *publication.RegistryEntry) {
-					entry.Head = "at://" + atprotoMaterialDID + "/" + publication.HeadNSID + "/current"
+					entry.Head = publication.HeadNSID + "/current"
 				})
 			},
 		},
@@ -205,8 +218,7 @@ func TestReadPublishedRegistryRefusesARegistryItCannotVerify(t *testing.T) {
 			records: func(t *testing.T) map[atproto.RecordKey][]byte {
 				t.Helper()
 				return atprotoMaterialRegistryRecordsWithEntry(t, binding, func(entry *publication.RegistryEntry) {
-					entry.Head = "at://" + atprotoMaterialDID + "/" + publication.SnapshotNSID + "/" +
-						materialHeadKey
+					entry.Head = publication.SnapshotNSID + "/" + materialHeadKey
 				})
 			},
 		},
@@ -288,8 +300,9 @@ func TestReadPublishedRegistryRefusesAnUnboundIdentityOrScopeSet(t *testing.T) {
 		class  error
 	}{
 		{name: "session-account-differs", config: PublicationRegistryConfig{
-			DID: atprotoMaterialDID, Session: &atproto.Session{DID: otherDID, Scopes: atproto.RequestedLoginScopes()},
-			Reader: repository.reader(),
+			DID:     atprotoMaterialDID,
+			Session: &atproto.Session{DID: otherDID, Scopes: atproto.RequestedLoginScopes()},
+			Reader:  repository.reader(),
 		}, class: ErrPublicationRegistryIdentity},
 		{name: "document-id-differs", config: PublicationRegistryConfig{
 			DID: atprotoMaterialDID, Session: publicationRegistrySession(), Reader: repository.readerFor(otherDID),
@@ -375,5 +388,5 @@ func atprotoMaterialRegistryKey() atproto.RecordKey {
 }
 
 func atprotoMaterialHeadURI() string {
-	return "at://" + atprotoMaterialDID + "/" + publication.HeadNSID + "/" + materialHeadKey
+	return publication.HeadNSID + "/" + materialHeadKey
 }

@@ -28,6 +28,7 @@ var (
 	ErrATProtoMaterialPayload     = errors.New("AT Protocol material refuses the payload")
 	ErrATProtoMaterialPrepared    = errors.New("AT Protocol material holds no dispatchable write for that value")
 	ErrATProtoMaterialView        = errors.New("AT Protocol material refuses the repository view")
+	ErrATProtoMaterialRegistry    = errors.New("AT Protocol material refuses the vault registry write")
 	ErrATProtoMaterialProvider    = errors.New("AT Protocol material provider outcome was not a commit")
 	ErrMaterialSubmissionRejected = errors.New(
 		"the provider definitively refused the submission batch and committed no record",
@@ -319,6 +320,86 @@ func (transport *ATProtoMaterialTransport) SendWrites(
 	return MaterialWriteOutcome{Committed: true}, nil
 }
 
+func (transport *ATProtoMaterialTransport) CreateRegistry(
+	ctx context.Context,
+	expected publicationstate.SuppliedContext,
+	request MaterialRegistryRequest,
+) (MaterialRegistryOutcome, error) {
+	if err := transport.join(); err != nil {
+		return MaterialRegistryOutcome{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return MaterialRegistryOutcome{}, atprotoMaterialRefusal(ErrATProtoMaterialRegistry, "canceled", err)
+	}
+	if request.Vault != transport.binding.Vault {
+		return MaterialRegistryOutcome{}, atprotoMaterialRefusal(ErrATProtoMaterialRegistry, "vault", nil)
+	}
+	revision, err := transport.reader.Read(ctx, transport.did)
+	if err != nil {
+		return MaterialRegistryOutcome{}, err
+	}
+	if revision.Rev() != expected.RepositoryRevision {
+		return MaterialRegistryOutcome{Status: MaterialRegistryMoved}, nil
+	}
+	_, present, err := atprotoMaterialRegistry(revision)
+	if err != nil {
+		return MaterialRegistryOutcome{Status: MaterialRegistryRefused}, err
+	}
+	if present {
+		return MaterialRegistryOutcome{Status: MaterialRegistryPresent}, nil
+	}
+	swapCommit, err := atprotoMaterialCommitDigest(expected)
+	if err != nil {
+		return MaterialRegistryOutcome{}, atprotoMaterialRefusal(ErrATProtoMaterialRegistry, "context", err)
+	}
+	entry := publication.RegistryEntry{
+		Vault: request.Vault,
+		Head:  publication.HeadNSID + "/" + materialHeadKey,
+		Alias: request.Alias,
+	}
+	encoded, err := publication.EncodeRegistry(publication.RegistryRecord{
+		SchemaVersion: publication.SchemaVersion,
+		Vaults:        []publication.RegistryEntry{entry},
+	})
+	if err != nil {
+		return MaterialRegistryOutcome{}, atprotoMaterialRefusal(ErrATProtoMaterialRegistry, "record", err)
+	}
+	value, err := publication.RecordToJSON(encoded)
+	if err != nil {
+		return MaterialRegistryOutcome{}, atprotoMaterialRefusal(ErrATProtoMaterialRegistry, "value", err)
+	}
+	body, err := json.Marshal(atprotoMaterialApplyWrites{
+		Repo:       transport.did,
+		SwapCommit: swapCommit,
+		Writes: []atprotoMaterialWrite{{
+			Type:       atprotoMaterialCreateAction,
+			Collection: publication.RegistryNSID,
+			RKey:       materialRegistryKey,
+			Value:      value,
+		}},
+	})
+	if err != nil {
+		return MaterialRegistryOutcome{}, atprotoMaterialRefusal(ErrATProtoMaterialRegistry, "request", err)
+	}
+	status, _, err := transport.transport.Do(
+		ctx,
+		"POST",
+		atprotoMaterialApplyEndpoint,
+		nil,
+		body,
+		"application/json",
+	)
+	if err != nil {
+		return MaterialRegistryOutcome{Status: MaterialRegistryUnknown}, err
+	}
+	if status < 200 || status >= 300 {
+		return MaterialRegistryOutcome{Status: MaterialRegistryRefused}, errors.New(
+			"the provider refused the vault registry write",
+		)
+	}
+	return MaterialRegistryOutcome{Status: MaterialRegistryCreated}, nil
+}
+
 func (transport *ATProtoMaterialTransport) ReadView(
 	ctx context.Context,
 ) (publicationstate.SuppliedRepositoryView, error) {
@@ -388,7 +469,7 @@ func atprotoMaterialHead(revision *atproto.Revision) (publication.HeadRecord, []
 	return head, bytes.Clone(proven.Data), true, nil
 }
 
-func atprotoMaterialRegistry(revision *atproto.Revision) (publication.RegistryRecord, []byte, bool, error) {
+func atprotoMaterialRegistry(revision *atproto.Revision) (publication.RegistryRecord, bool, error) {
 	membership := revision.Membership()
 	records := revision.Records()
 	key := atproto.RecordKey{Collection: publication.RegistryNSID, RKey: materialRegistryKey}
@@ -398,7 +479,7 @@ func atprotoMaterialRegistry(revision *atproto.Revision) (publication.RegistryRe
 			continue
 		}
 		if member.RKey != materialRegistryKey {
-			return publication.RegistryRecord{}, nil, false, atprotoMaterialRefusal(
+			return publication.RegistryRecord{}, false, atprotoMaterialRefusal(
 				ErrATProtoMaterialView,
 				"registry_key",
 				nil,
@@ -407,18 +488,18 @@ func atprotoMaterialRegistry(revision *atproto.Revision) (publication.RegistryRe
 		present = true
 	}
 	if !present {
-		return publication.RegistryRecord{}, nil, false, nil
+		return publication.RegistryRecord{}, false, nil
 	}
 	proven, found := records[key]
 	if !found {
-		return publication.RegistryRecord{}, nil, false, atprotoMaterialRefusal(
+		return publication.RegistryRecord{}, false, atprotoMaterialRefusal(
 			ErrATProtoMaterialView,
 			"registry",
 			nil,
 		)
 	}
 	if err := atprotoMaterialRoundTrip(proven, membership[key]); err != nil {
-		return publication.RegistryRecord{}, nil, false, atprotoMaterialRefusal(
+		return publication.RegistryRecord{}, false, atprotoMaterialRefusal(
 			ErrATProtoMaterialView,
 			"registry_round_trip",
 			err,
@@ -426,16 +507,16 @@ func atprotoMaterialRegistry(revision *atproto.Revision) (publication.RegistryRe
 	}
 	record, err := publication.DecodeRegistry(proven.Data)
 	if err != nil {
-		return publication.RegistryRecord{}, nil, false, atprotoMaterialRefusal(
+		return publication.RegistryRecord{}, false, atprotoMaterialRefusal(
 			ErrATProtoMaterialView,
 			"registry",
 			err,
 		)
 	}
 	if err := atprotoMaterialRegistryEntries(revision, record); err != nil {
-		return publication.RegistryRecord{}, nil, false, err
+		return publication.RegistryRecord{}, false, err
 	}
-	return record, bytes.Clone(proven.Data), true, nil
+	return record, true, nil
 }
 
 func atprotoMaterialRegistryEntries(revision *atproto.Revision, record publication.RegistryRecord) error {
@@ -446,17 +527,10 @@ func atprotoMaterialRegistryEntries(revision *atproto.Revision, record publicati
 	if !present {
 		return atprotoMaterialRefusal(ErrATProtoMaterialView, "registry_head", nil)
 	}
-	did := revision.DID()
-	if did == "" {
-		return atprotoMaterialRefusal(ErrATProtoMaterialView, "registry_authority", nil)
-	}
 	for _, entry := range record.Vaults {
-		authority, collection, rkey, err := publication.DecodeHeadURI(entry.Head)
+		collection, rkey, err := publication.DecodeHeadPath(entry.Head)
 		if err != nil {
 			return atprotoMaterialRefusal(ErrATProtoMaterialView, "registry_head", err)
-		}
-		if authority != did {
-			return atprotoMaterialRefusal(ErrATProtoMaterialView, "registry_authority", nil)
 		}
 		if collection != publication.HeadNSID || rkey != materialHeadKey {
 			return atprotoMaterialRefusal(ErrATProtoMaterialView, "registry_head", nil)

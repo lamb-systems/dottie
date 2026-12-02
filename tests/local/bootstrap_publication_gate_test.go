@@ -230,7 +230,10 @@ func TestBootstrappedAccountPublishesOnlyV2AndPullsIntoASecondHome(t *testing.T)
 	require.NoError(t, err)
 	assert.Equal(
 		t,
-		[]string{"app.bsky.actor.profile", publication.HeadNSID, publication.SnapshotNSID},
+		[]string{
+			"app.bsky.actor.profile", publication.HeadNSID, publication.RegistryNSID,
+			publication.SnapshotNSID,
+		},
 		bootstrapGateCollections(t, publishedRevision),
 	)
 	view, err := adapter.ReadView(ctx)

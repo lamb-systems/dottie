@@ -11,8 +11,7 @@ const (
 	RegistryNSID      = "systems.lamb.dottie.vaultRegistryV2"
 	MaxRegistryVaults = 8
 	MaxAliasBytes     = 63
-	MaxHeadURIBytes   = 512
-	MaxDIDBytes       = 2048
+	MaxHeadPathBytes  = 512
 	maxRKeyBytes      = 512
 )
 
@@ -189,7 +188,7 @@ func validateRegistry(record RegistryRecord) error {
 			return violation(ErrInvalidRecord, "vault", "duplicate")
 		}
 		vaults[entry.Vault] = struct{}{}
-		if err := validateHeadURI(entry.Head); err != nil {
+		if err := validateHeadPath(entry.Head); err != nil {
 			return err
 		}
 		if _, ok := heads[entry.Head]; ok {
@@ -210,54 +209,26 @@ func validateRegistry(record RegistryRecord) error {
 	return nil
 }
 
-func validateHeadURI(head string) error {
-	_, _, _, err := DecodeHeadURI(head)
+func validateHeadPath(head string) error {
+	_, _, err := DecodeHeadPath(head)
 	return err
 }
 
-func DecodeHeadURI(head string) (string, string, string, error) {
-	if len(head) == 0 || len(head) > MaxHeadURIBytes {
-		return "", "", "", violation(ErrInvalidRecord, "head", "length")
+func DecodeHeadPath(head string) (string, string, error) {
+	if len(head) == 0 || len(head) > MaxHeadPathBytes {
+		return "", "", violation(ErrInvalidRecord, "head", "length")
 	}
-	remainder, ok := strings.CutPrefix(head, "at://")
-	if !ok {
-		return "", "", "", violation(ErrInvalidRecord, "head", "scheme")
+	parts := strings.Split(head, "/")
+	if len(parts) != 2 {
+		return "", "", violation(ErrInvalidRecord, "head", "form")
 	}
-	if strings.ContainsAny(remainder, "?#\\ \t\r\n") {
-		return "", "", "", violation(ErrInvalidRecord, "head", "form")
+	if !validCollection(parts[0]) {
+		return "", "", violation(ErrInvalidRecord, "head", "collection")
 	}
-	parts := strings.Split(remainder, "/")
-	if len(parts) != 3 {
-		return "", "", "", violation(ErrInvalidRecord, "head", "form")
+	if !validRecordKey(parts[1]) {
+		return "", "", violation(ErrInvalidRecord, "head", "rkey")
 	}
-	if err := validateAuthority(parts[0]); err != nil {
-		return "", "", "", err
-	}
-	if !validCollection(parts[1]) {
-		return "", "", "", violation(ErrInvalidRecord, "head", "collection")
-	}
-	if !validRecordKey(parts[2]) {
-		return "", "", "", violation(ErrInvalidRecord, "head", "rkey")
-	}
-	return parts[0], parts[1], parts[2], nil
-}
-
-func validateAuthority(authority string) error {
-	if len(authority) > MaxDIDBytes {
-		return violation(ErrInvalidRecord, "head", "authority")
-	}
-	if _, ok := strings.CutPrefix(authority, "did:"); !ok {
-		return violation(ErrInvalidRecord, "head", "authority")
-	}
-	for index := range len(authority) {
-		character := authority[index]
-		alphanumeric := character >= 'a' && character <= 'z' || character >= 'A' && character <= 'Z' ||
-			character >= '0' && character <= '9'
-		if !alphanumeric && !strings.ContainsRune(".:%-_", rune(character)) {
-			return violation(ErrInvalidRecord, "head", "authority")
-		}
-	}
-	return nil
+	return parts[0], parts[1], nil
 }
 
 func validCollection(collection string) bool {

@@ -270,6 +270,7 @@ func runPushCommand(
 		}
 	} else {
 		output += renderPush(status)
+		output += renderRegistryOutcome(result.Registry)
 	}
 	if err := writeCommandOutput(command, output); err != nil {
 		if status == service.StatusCommitted {
@@ -712,6 +713,24 @@ func writeUnresolvedAttemptHint(command *urfave.Command, directory string) {
 
 func renderPush(status service.StatusState) string {
 	return "push: " + escapeField(string(status)) + "\n"
+}
+
+func renderRegistryOutcome(outcome service.MaterialRegistryOutcome) string {
+	switch outcome.Status {
+	case service.MaterialRegistryCreated:
+		return "registry: created\n"
+	case service.MaterialRegistryPresent:
+		return "registry: present; it was not rewritten\n"
+	case service.MaterialRegistryMoved:
+		return "registry: not created (the repository moved since the publication; the next committed publication retries)\n"
+	case service.MaterialRegistryRefused:
+		return "registry: refused by the provider; the publication stands\n"
+	case service.MaterialRegistryUnknown:
+		return "registry: unknown (the write outcome was not resolved); the publication stands\n"
+	case service.MaterialRegistryNotApplicable:
+		return ""
+	}
+	return ""
 }
 
 func renderPushFailure(status service.StatusState, err error) string {

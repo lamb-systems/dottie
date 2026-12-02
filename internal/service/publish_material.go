@@ -81,6 +81,31 @@ type MaterialTransport interface {
 	PrepareWrites(ctx context.Context, batch MaterialWriteBatch) (MaterialPreparedWrites, error)
 	SendWrites(ctx context.Context, prepared MaterialPreparedWrites) (MaterialWriteOutcome, error)
 	ReadView(ctx context.Context) (publicationstate.SuppliedRepositoryView, error)
+	CreateRegistry(
+		ctx context.Context,
+		expected publicationstate.SuppliedContext,
+		request MaterialRegistryRequest,
+	) (MaterialRegistryOutcome, error)
+}
+
+type MaterialRegistryRequest struct {
+	Vault [32]byte
+	Alias string
+}
+
+type MaterialRegistryStatus string
+
+const (
+	MaterialRegistryCreated       MaterialRegistryStatus = "created"
+	MaterialRegistryPresent       MaterialRegistryStatus = "present"
+	MaterialRegistryMoved         MaterialRegistryStatus = "moved"
+	MaterialRegistryRefused       MaterialRegistryStatus = "refused"
+	MaterialRegistryUnknown       MaterialRegistryStatus = "unknown"
+	MaterialRegistryNotApplicable MaterialRegistryStatus = "not_applicable"
+)
+
+type MaterialRegistryOutcome struct {
+	Status MaterialRegistryStatus
 }
 
 type MaterialWriteBatch struct {
@@ -181,9 +206,10 @@ type MaterialPublishProposal struct {
 }
 
 type MaterialPublishResult struct {
-	Floor   publicationstate.Floor
-	Attempt publicationstate.Attempt
-	Outcome publicationstate.AttemptOutcome
+	Floor    publicationstate.Floor
+	Attempt  publicationstate.Attempt
+	Outcome  publicationstate.AttemptOutcome
+	Registry MaterialRegistryOutcome
 }
 
 func (coordinator *Coordinator) PreparePublishMaterial(
@@ -680,10 +706,33 @@ func (coordinator *Coordinator) PublishMaterial(
 		return MaterialPublishResult{Attempt: resolution.Attempt, Outcome: resolution.Outcome}, err
 	}
 	return MaterialPublishResult{
-		Floor:   finalization.Floor,
-		Attempt: finalization.Attempt,
-		Outcome: resolution.Outcome,
+		Floor:    finalization.Floor,
+		Attempt:  finalization.Attempt,
+		Outcome:  resolution.Outcome,
+		Registry: coordinator.createPublishedRegistry(ctx, proposal, resolved),
 	}, nil
+}
+
+func (coordinator *Coordinator) createPublishedRegistry(
+	ctx context.Context,
+	proposal MaterialPublishProposal,
+	confirmed publicationstate.SuppliedRepositoryView,
+) MaterialRegistryOutcome {
+	if confirmed.Origin.Backend != publicationstate.BackendPublicRepo {
+		return MaterialRegistryOutcome{Status: MaterialRegistryNotApplicable}
+	}
+	outcome, err := proposal.Transport.CreateRegistry(
+		ctx,
+		confirmed.SuppliedContext,
+		MaterialRegistryRequest{Vault: confirmed.Origin.Vault},
+	)
+	if err != nil {
+		if outcome.Status == "" {
+			return MaterialRegistryOutcome{Status: MaterialRegistryUnknown}
+		}
+		return outcome
+	}
+	return outcome
 }
 
 func (coordinator *Coordinator) retireRejectedMaterialSubmission(

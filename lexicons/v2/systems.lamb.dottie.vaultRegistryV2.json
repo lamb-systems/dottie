@@ -4,7 +4,7 @@
   "defs": {
     "main": {
       "type": "record",
-      "description": "The v2 vault index. Each entry names a published vault fingerprint and the URI of its head record. The registry is an index, never a prerequisite: a chain is readable from its own head, so a missing registry loses discovery and nothing else. It lists public vaults only and is absent on an account that publishes no second vault.",
+      "description": "The v2 vault index. Each entry names a published vault fingerprint and the location of its head record inside this account's repository, as collection/rkey. The registry is an index, never a prerequisite: a chain is readable from its own head, so a missing registry loses discovery and nothing else. It lists public vaults only and is absent on an account that publishes no second vault.",
       "key": "literal:self",
       "record": {
         "type": "object",
@@ -35,7 +35,6 @@
                 },
                 "head": {
                   "type": "string",
-                  "format": "at-uri",
                   "maxLength": 512
                 },
                 "alias": {

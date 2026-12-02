@@ -978,6 +978,7 @@ func runSyncPushHalf(
 		output += renderPushFailure(status, publishErr)
 	} else {
 		output += renderPush(status)
+		output += renderRegistryOutcome(result.Registry)
 	}
 	if writeErr := writeCommandOutput(command, output); writeErr != nil {
 		if status == service.StatusCommitted {
