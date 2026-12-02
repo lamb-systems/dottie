@@ -298,6 +298,10 @@ func RecordCID(encoded []byte) ([]byte, error) {
 		if _, err := DecodeHead(encoded); err != nil {
 			return nil, err
 		}
+	case RegistryNSID:
+		if _, err := DecodeRegistry(encoded); err != nil {
+			return nil, err
+		}
 	default:
 		return nil, violation(ErrInvalidRecord, "$type", "unsupported")
 	}
