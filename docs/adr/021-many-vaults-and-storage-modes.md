@@ -28,8 +28,8 @@ own local state directory, and **its own storage mode: `public` or `spaces`**.
 ### Discovery is a registry, and it is opt-in
 
 `systems.lamb.dottie.vaultRegistryV2` is a single record at key `self` listing the vaults an account
-publishes: for each, the vault fingerprint, the URI of its head record, and its storage mode. Later it
-carries a display name and a default marker.
+publishes: for each, the vault fingerprint, the URI of its head record, its storage mode, and optionally an
+alias. Later it carries a default marker.
 
 The registry is written only when an account publishes more than one vault. An account that never does
 keeps exactly today's layout and behaviour:
@@ -47,6 +47,27 @@ A vault's **layout and storage mode are fixed at first publication** and never c
 a vault between storage modes means publishing a new vault and re-adopting the targets, because the
 alternative — re-creating a chain's records under new keys or in a new repository — is exactly the
 in-place rewrite this decision refuses.
+
+### Aliases
+
+A vault's identity is a 32-byte fingerprint, which nobody should have to type. Every vault may carry an
+**optional alias**: a short, human-chosen label, unique within the account, usable wherever `--vault` is
+accepted.
+
+- **The alias is chosen locally and then published.** `account bootstrap` records it in the local vault
+  selection, and the next push writes it into the registry entry. A machine therefore knows its own aliases
+  without a network round trip, and other machines learn them from the registry.
+- **A local alias wins over a published one.** A record can relabel a vault for machines that have not
+  chosen a label; it cannot change what this machine's alias already means.
+- **The fingerprint always wins over an alias.** A `--vault` value that parses as a 32-byte fingerprint is
+  never treated as an alias, and aliases are capped short enough that a fingerprint can never be one.
+- **Every resolution prints the fingerprint.** `--vault main` reports the vault it resolved to and where
+  the alias came from, so a surprising mapping is visible without inspecting the repository.
+- **Ambiguity refuses.** Two entries claiming one alias, or an alias that matches nothing, refuses and
+  lists the aliases that do exist rather than guessing.
+
+The alias is a label, never authority: it changes no key, grants no access, and cannot point outside the
+account's own vaults, because a registry entry must name a head in this account whose fingerprint matches.
 
 ### Additional public vaults get their own collections
 
@@ -111,10 +132,11 @@ prevented it. Nothing in this decision makes a name authoritative; the fingerpri
 
 Resolution order, unchanged in shape and extended at one point:
 
-1. an explicit `--vault`;
+1. an explicit `--vault`, given as a fingerprint or as an alias resolved locally and then from the
+   registry;
 2. the binding recorded on this machine;
 3. the registry's default, **only when the machine holds no binding**;
-4. otherwise refuse as ambiguous, naming `--vault`.
+4. otherwise refuse as ambiguous, naming `--vault` and the aliases this machine knows.
 
 A recorded local binding is never overridden by a remote default. A remote record can say which vault a
 stranger should look at first; it cannot change what this machine has already chosen.
@@ -160,10 +182,12 @@ vault, fixed when it is first published, not a default that can drift underneath
 
 ## Rollout
 
-1. The registry record, listing the single existing public vault. No behaviour change: absent registry
-   means the mono-vault path, present registry means one verified entry.
-2. Additional public vaults: the extra collection pair, a layout-aware reader and writer, and a bootstrap
+1. The registry record and its backfill, listing the single existing public vault, with the alias it was
+   bootstrapped under.
+2. Aliases as selectors: `--vault` accepts one, the local selection stores it, every command prints what it
+   resolved to.
+3. Additional public vaults: the extra collection pair, a layout-aware reader and writer, and a bootstrap
    that permits a second vault.
-3. Storage mode: the `spaces` backend as a per-vault mode on the local binding, with spaces support
+4. Storage mode: the `spaces` backend as a per-vault mode on the local binding, with spaces support
    implemented behind it and no silent fallback.
-4. Registry defaults, display names and per-vault listing in `status` and `position status`.
+5. Registry defaults, display names and per-vault listing in `status` and `position status`.
