@@ -74,6 +74,8 @@ const (
 
 const materialHeadKey = "self"
 
+const materialRegistryKey = "self"
+
 type MaterialTransport interface {
 	UploadPayload(ctx context.Context, payload []byte) (publication.BlobReference, error)
 	PrepareWrites(ctx context.Context, batch MaterialWriteBatch) (MaterialPreparedWrites, error)

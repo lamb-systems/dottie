@@ -211,30 +211,35 @@ func validateRegistry(record RegistryRecord) error {
 }
 
 func validateHeadURI(head string) error {
+	_, _, _, err := DecodeHeadURI(head)
+	return err
+}
+
+func DecodeHeadURI(head string) (string, string, string, error) {
 	if len(head) == 0 || len(head) > MaxHeadURIBytes {
-		return violation(ErrInvalidRecord, "head", "length")
+		return "", "", "", violation(ErrInvalidRecord, "head", "length")
 	}
 	remainder, ok := strings.CutPrefix(head, "at://")
 	if !ok {
-		return violation(ErrInvalidRecord, "head", "scheme")
+		return "", "", "", violation(ErrInvalidRecord, "head", "scheme")
 	}
 	if strings.ContainsAny(remainder, "?#\\ \t\r\n") {
-		return violation(ErrInvalidRecord, "head", "form")
+		return "", "", "", violation(ErrInvalidRecord, "head", "form")
 	}
 	parts := strings.Split(remainder, "/")
 	if len(parts) != 3 {
-		return violation(ErrInvalidRecord, "head", "form")
+		return "", "", "", violation(ErrInvalidRecord, "head", "form")
 	}
 	if err := validateAuthority(parts[0]); err != nil {
-		return err
+		return "", "", "", err
 	}
 	if !validCollection(parts[1]) {
-		return violation(ErrInvalidRecord, "head", "collection")
+		return "", "", "", violation(ErrInvalidRecord, "head", "collection")
 	}
 	if !validRecordKey(parts[2]) {
-		return violation(ErrInvalidRecord, "head", "rkey")
+		return "", "", "", violation(ErrInvalidRecord, "head", "rkey")
 	}
-	return nil
+	return parts[0], parts[1], parts[2], nil
 }
 
 func validateAuthority(authority string) error {

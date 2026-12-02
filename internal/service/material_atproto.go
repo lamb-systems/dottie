@@ -388,6 +388,86 @@ func atprotoMaterialHead(revision *atproto.Revision) (publication.HeadRecord, []
 	return head, bytes.Clone(proven.Data), true, nil
 }
 
+func atprotoMaterialRegistry(revision *atproto.Revision) (publication.RegistryRecord, []byte, bool, error) {
+	membership := revision.Membership()
+	records := revision.Records()
+	key := atproto.RecordKey{Collection: publication.RegistryNSID, RKey: materialRegistryKey}
+	present := false
+	for member := range membership {
+		if member.Collection != publication.RegistryNSID {
+			continue
+		}
+		if member.RKey != materialRegistryKey {
+			return publication.RegistryRecord{}, nil, false, atprotoMaterialRefusal(
+				ErrATProtoMaterialView,
+				"registry_key",
+				nil,
+			)
+		}
+		present = true
+	}
+	if !present {
+		return publication.RegistryRecord{}, nil, false, nil
+	}
+	proven, found := records[key]
+	if !found {
+		return publication.RegistryRecord{}, nil, false, atprotoMaterialRefusal(
+			ErrATProtoMaterialView,
+			"registry",
+			nil,
+		)
+	}
+	if err := atprotoMaterialRoundTrip(proven, membership[key]); err != nil {
+		return publication.RegistryRecord{}, nil, false, atprotoMaterialRefusal(
+			ErrATProtoMaterialView,
+			"registry_round_trip",
+			err,
+		)
+	}
+	record, err := publication.DecodeRegistry(proven.Data)
+	if err != nil {
+		return publication.RegistryRecord{}, nil, false, atprotoMaterialRefusal(
+			ErrATProtoMaterialView,
+			"registry",
+			err,
+		)
+	}
+	if err := atprotoMaterialRegistryEntries(revision, record); err != nil {
+		return publication.RegistryRecord{}, nil, false, err
+	}
+	return record, bytes.Clone(proven.Data), true, nil
+}
+
+func atprotoMaterialRegistryEntries(revision *atproto.Revision, record publication.RegistryRecord) error {
+	head, _, present, err := atprotoMaterialHead(revision)
+	if err != nil {
+		return err
+	}
+	if !present {
+		return atprotoMaterialRefusal(ErrATProtoMaterialView, "registry_head", nil)
+	}
+	did := revision.DID()
+	if did == "" {
+		return atprotoMaterialRefusal(ErrATProtoMaterialView, "registry_authority", nil)
+	}
+	for _, entry := range record.Vaults {
+		authority, collection, rkey, err := publication.DecodeHeadURI(entry.Head)
+		if err != nil {
+			return atprotoMaterialRefusal(ErrATProtoMaterialView, "registry_head", err)
+		}
+		if authority != did {
+			return atprotoMaterialRefusal(ErrATProtoMaterialView, "registry_authority", nil)
+		}
+		if collection != publication.HeadNSID || rkey != materialHeadKey {
+			return atprotoMaterialRefusal(ErrATProtoMaterialView, "registry_head", nil)
+		}
+		if head.Vault != entry.Vault {
+			return atprotoMaterialRefusal(ErrATProtoMaterialView, "registry_vault", nil)
+		}
+	}
+	return nil
+}
+
 func (transport *ATProtoMaterialTransport) view(
 	revision *atproto.Revision,
 ) (publicationstate.SuppliedRepositoryView, error) {
