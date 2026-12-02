@@ -121,12 +121,24 @@ func runPositionStatus(
 	if err != nil {
 		return refused(errors.New("publication state location is unavailable"))
 	}
+	var directory string
 	if vault == ([32]byte{}) {
-		stored, bindingErr := publicationstate.ReadBinding(paths.PublicationStateDir())
-		if bindingErr != nil {
+		layout, layoutErr := readPublicationStateLayout(paths)
+		if layoutErr != nil {
+			return refused(layoutErr)
+		}
+		stored, selectionErr := layout.single()
+		if errors.Is(selectionErr, errNoLocalVault) {
+			_, bindingErr := publicationstate.ReadBinding(paths.PublicationStateDir())
 			return refused(bindingErr)
 		}
-		vault = stored.Vault
+		if selectionErr != nil {
+			return refused(selectionErr)
+		}
+		vault = stored.Binding.Vault
+		directory = stored.Directory
+	} else {
+		directory = publicationStateDirectoryFor(paths, vault)
 	}
 	binding := publicationstate.Binding{
 		AccountDID: did.String(),
@@ -134,7 +146,7 @@ func runPositionStatus(
 		Repository: "at://" + did.String(),
 		Vault:      vault,
 	}
-	inspection, err := publicationstate.Inspect(ctx, paths.PublicationStateDir(), binding)
+	inspection, err := publicationstate.Inspect(ctx, directory, binding)
 	if err != nil {
 		return refused(err)
 	}

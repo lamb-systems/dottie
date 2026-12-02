@@ -81,6 +81,7 @@ type pullRemoteFactory func(context.Context, *urfave.Command, pushSession, publi
 
 type pullApplySources struct {
 	Paths         platform.Paths
+	StateDir      string
 	Configuration config.Config
 	Token         config.Token
 	Local         *service.PublicationLocalContext
@@ -88,6 +89,13 @@ type pullApplySources struct {
 }
 
 type pullApplySourcesFactory func(context.Context, *urfave.Command, publicationstate.Binding) (pullApplySources, error)
+
+func (sources pullApplySources) stateDir() string {
+	if sources.StateDir != "" {
+		return sources.StateDir
+	}
+	return sources.Paths.PublicationStateDir()
+}
 
 type pullApplyMaterial struct {
 	Base           model.Snapshot
@@ -261,7 +269,7 @@ func runPullCommand(
 			3,
 		)
 	}
-	vault, err := resolvePublicationVault(ctx, command, "pull", vaults, session, override, paths.PublicationStateDir())
+	vault, err := resolvePublicationVault(ctx, command, "pull", vaults, session, override, paths)
 	if err != nil {
 		return err
 	}
@@ -272,16 +280,16 @@ func runPullCommand(
 		AccountDID: did.String(), Backend: publicationstate.BackendPublicRepo,
 		Repository: "at://" + did.String(), Vault: vault.Vault,
 	}
-	store, err := openPublicationPositionStore(paths.PublicationStateDir(), binding)
+	store, err := openPublicationPositionStore(vault.Directory, binding)
 	if err != nil {
 		return pullProvisionRefusal(command, err)
 	}
 	if err := store.Close(); err != nil {
 		return pullProvisionRefusal(command, err)
 	}
-	inspection, err := publicationstate.Inspect(ctx, paths.PublicationStateDir(), binding)
+	inspection, err := publicationstate.Inspect(ctx, vault.Directory, binding)
 	if err != nil {
-		writeRebuildRequiredHint(command, err, paths.PublicationStateDir())
+		writeRebuildRequiredHint(command, err, vault.Directory)
 		return pullUnreadableExit(command, pullStoreReason(err))
 	}
 	remote, err := remotes(ctx, command, session, binding)
@@ -1198,16 +1206,16 @@ func applyPullPreparation(
 	preparation pullApplyPreparation,
 	output string,
 ) (string, error) {
-	current, err := publicationstate.Inspect(ctx, preparation.Sources.Paths.PublicationStateDir(), input.Binding)
+	current, err := publicationstate.Inspect(ctx, preparation.Sources.stateDir(), input.Binding)
 	if err != nil || current.Present != input.Present || current.Floor.Revision != input.Floor.Revision {
 		return output, urfave.Exit(
 			input.label()+" refused: the accepted floor changed after the apply plan was prepared; re-run dottie "+input.label(),
 			3,
 		)
 	}
-	journal, err := publicationstate.OpenJournal(preparation.Sources.Paths.PublicationStateDir())
+	journal, err := publicationstate.OpenJournal(preparation.Sources.stateDir())
 	if err != nil {
-		writeRebuildRequiredHint(input.Command, err, preparation.Sources.Paths.PublicationStateDir())
+		writeRebuildRequiredHint(input.Command, err, preparation.Sources.stateDir())
 		return output, urfave.Exit(
 			input.label()+" refused: the apply journal cannot be opened ("+escapeField(
 				pullStoreReason(err),
@@ -1239,7 +1247,7 @@ func applyPullPreparation(
 		output += renderPullSettingsReport(settingsReport)
 	}
 	accepted, acceptErr := service.AcceptPublication(ctx, service.PublicationAcceptRequest{
-		Directory: preparation.Sources.Paths.PublicationStateDir(), Binding: input.Binding,
+		Directory: preparation.Sources.stateDir(), Binding: input.Binding,
 		Mode: preparation.Staged.Mode, FloorRevision: input.Floor.Revision,
 		StateToken: preparation.Staged.StateToken, Confirmation: preparation.Staged.Confirmation,
 		Observation: preparation.Observation,
@@ -1341,7 +1349,7 @@ func runPullNonInteractive(
 	); err != nil {
 		return urfave.Exit(nonInteractiveRefusal("the review could not be written"), 3)
 	}
-	current, err := publicationstate.Inspect(ctx, preparation.Sources.Paths.PublicationStateDir(), input.Binding)
+	current, err := publicationstate.Inspect(ctx, preparation.Sources.stateDir(), input.Binding)
 	if err != nil || current.Present != input.Present || current.Floor.Revision != input.Floor.Revision {
 		return urfave.Exit(
 			nonInteractiveRefusal("the accepted floor changed after the review was written"),
@@ -1615,7 +1623,7 @@ func acceptPullPosition(
 	output string,
 ) (string, error) {
 	guard, err := openPullApplyJournalGuard(
-		ctx, input.Command, preparation.Sources.Paths.PublicationStateDir(), "pull",
+		ctx, input.Command, preparation.Sources.stateDir(), "pull",
 	)
 	if err != nil {
 		return output, err
@@ -1624,7 +1632,7 @@ func acceptPullPosition(
 	if _, err := guard.resolve(ctx, "pull", input.Floor.Revision, preparation.Sources.Settings); err != nil {
 		return output, err
 	}
-	current, err := publicationstate.Inspect(ctx, preparation.Sources.Paths.PublicationStateDir(), input.Binding)
+	current, err := publicationstate.Inspect(ctx, preparation.Sources.stateDir(), input.Binding)
 	if err != nil || current.Present != input.Present || current.Floor.Revision != input.Floor.Revision {
 		return output, urfave.Exit(
 			"pull refused: the accepted floor changed after the acceptance was prepared; re-run dottie pull",
@@ -1632,7 +1640,7 @@ func acceptPullPosition(
 		)
 	}
 	accepted, acceptErr := service.AcceptPublication(ctx, service.PublicationAcceptRequest{
-		Directory: preparation.Sources.Paths.PublicationStateDir(), Binding: input.Binding,
+		Directory: preparation.Sources.stateDir(), Binding: input.Binding,
 		Mode: preparation.Staged.Mode, FloorRevision: input.Floor.Revision,
 		StateToken: preparation.Staged.StateToken, Confirmation: preparation.Staged.Confirmation,
 		Observation: preparation.Observation,
@@ -2222,7 +2230,7 @@ func pullAdoptionConfirmationToken(
 }
 
 func productionPullApplySourcesFactory(env func(string) string, settings service.SettingsPort) pullApplySourcesFactory {
-	return func(ctx context.Context, _ *urfave.Command, _ publicationstate.Binding) (pullApplySources, error) {
+	return func(ctx context.Context, _ *urfave.Command, binding publicationstate.Binding) (pullApplySources, error) {
 		paths, err := platform.Resolve(env)
 		if err != nil {
 			return pullApplySources{}, err
@@ -2236,6 +2244,9 @@ func productionPullApplySourcesFactory(env func(string) string, settings service
 			return pullApplySources{}, err
 		}
 		sources := pullApplySources{Paths: paths, Configuration: configuration, Token: snapshot.Token}
+		if layout, layoutErr := readPublicationStateLayout(paths); layoutErr == nil {
+			sources.StateDir = layout.directoryFor(binding.Vault)
+		}
 		local, err := service.NewProvisioningLocalContext(paths, service.LocalFilesCapture{}, settings)
 		if err != nil {
 			return pullApplySources{}, err
