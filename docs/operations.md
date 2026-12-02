@@ -21,6 +21,11 @@ directory is public.
 Deployment is a plain branch-source build from `docs/` on `main`. There is no workflow, no deploy
 token and nothing fork-triggerable.
 
+`client-metadata.json` is the authorization server's input, not a local setting: editing the scope list
+grants nothing until `https://dottie.lamb.systems/client-metadata.json` serves the new bytes, so a
+release that requests a scope ships after the file that names it. The registry collection was added
+that way and is requested without being required.
+
 ## Lexicons
 
 Schemas live in `lexicons/`. Before publication, schema authority comes from DNS alone: a

@@ -1,8 +1,9 @@
 # 021 — Many vaults per account, and a storage mode per vault
 
-Status: accepted, 2026-12-02. Not implemented. Supersedes ADR 010's decision that this scope does not
-implement Spaces, and replaces the single-published-vault rule that `account bootstrap` and publication
-selection currently enforce. ADR 020's amendments are untouched.
+Status: accepted, 2026-12-02. Implemented for the public registry and for aliases as selectors. Not
+implemented: additional public vaults, the per-vault storage mode, and registry defaults. Supersedes
+ADR 010's decision that this scope does not implement Spaces, and replaces the single-published-vault
+rule that `account bootstrap` and publication selection enforced. ADR 020's amendments are untouched.
 
 ## Context
 
@@ -28,8 +29,8 @@ own local state directory, and **its own storage mode: `public` or `spaces`**.
 ### Discovery is a registry, and it is opt-in
 
 `systems.lamb.dottie.vaultRegistryV2` is a single record at key `self` listing the vaults an account
-publishes: for each, the vault fingerprint, the location of its head record, its storage mode, and
-optionally an alias. Later it carries a default marker.
+publishes: for each, the vault fingerprint, the location of its head record, and optionally an alias.
+Later it carries a default marker, and a storage mode for each vault when a second mode exists.
 
 The head location is written **inside the repository** — `collection/rkey`, the same form a record URI uses
 after its authority — rather than as an absolute at-uri. Two reasons, and neither is brevity. Published v2
@@ -38,14 +39,21 @@ knows is this account's, and a registry record that spelled out `at://did:…` w
 record to name the account that owns it. And a relative location cannot name another account at all, so
 cross-account redirection is not a case to refuse but a case that cannot be written down.
 
-The registry is written only when an account publishes more than one vault. An account that never does
-keeps exactly today's layout and behaviour:
+The registry is created once, by the first committed publication that runs with the registry grant, and
+not rewritten afterwards by this build:
 
-- **no registry record → the mono-vault path**, unchanged;
+- **no registry record → the mono-vault path**, unchanged, whether the account never wrote one or the
+  session lacks the grant;
 - **a registry record → it is the single discovery surface**, and it lists the existing public vault too,
-  as a full head URI, rather than implying it.
+  as a repository-internal head location, rather than implying it.
 
-The registry is an index, never a prerequisite. Reading a vault starts from its head URI and walks that
+Creating it eagerly rather than on the second vault is deliberate. A registry that appears only when a
+second vault does would be written for the first time by the machine that needs it most, under the least
+scrutiny, and the discovery path that consumes it would never have run in production before. Writing it
+on the first publication costs one record, exercises the reader immediately, and is reversible: deleting
+the record returns the account to the mono-vault path.
+
+The registry is an index, never a prerequisite. Reading a vault starts from its head record and walks that
 chain; the registry only says which heads exist. A deleted or corrupt registry therefore loses discovery,
 never data, and the reader refuses a registry entry whose head is missing, undecodable, or belongs to a
 different vault, reporting it rather than guessing.
@@ -128,8 +136,11 @@ security review is evidenced; this decision does not claim one.
 
 ### Bootstrap stops enforcing one vault, and names stop being identities
 
-`account bootstrap` no longer refuses an account that already holds a Dottie publication. It derives the
-vault identity, refuses only if that fingerprint is already published, and records it.
+*Not implemented in this rollout; `account bootstrap` still refuses an account that already holds a
+Dottie publication, registry record included.*
+
+`account bootstrap` derives the vault identity, refuses only if that fingerprint is already published, and
+records it.
 
 The guarantee is therefore vault-identity uniqueness, not name uniqueness. Vault identities are not
 reproducible by design: the seed that derives one is discarded. Two bootstraps with the same

@@ -54,7 +54,7 @@ dottie account default --handle you.example.com   # or --did DID; selects it whe
 dottie targets add --id niri ~/.config/niri
 dottie targets add --preset neovim       # root and excludes come from the catalog
 dottie targets add --id desktop --preset gnome
-dottie account bootstrap --vault-name main --device-id laptop
+dottie account bootstrap --vault-name main --device-id laptop --alias main
 dottie push
 dottie push --confirm <token from the previous output>
 # or, in one step:
@@ -97,17 +97,26 @@ overwrite something you edited, and it will not merge.
 stored by `dottie account default` (`--did DID` or `--handle HANDLE`), then the only authorized
 session. With several authorized accounts and no configured default, an account selector is
 required. `dottie account default` shows the stored value and `dottie account default --clear`
-removes it. `--vault` is there for installs that know several vaults. Exit codes: `0` for a
+removes it. `--vault` is there for installs that know several vaults, and takes either the 32-byte
+fingerprint or a lowercase alias; `account bootstrap --alias` records one, and `--vault` resolves a
+local alias first and a published one second. Exit codes: `0` for a
 committed publication or a no-op, `2` for a usage error, `3` for a refusal, `4` for a partial or
 indeterminate outcome. A queued or indeterminate publication is never reported as success.
 
 ## How it works
 
-A publication is two records in your repository. `vaultSnapshotV2` is an immutable link in a chain:
-one payload segment per target, a pointer to its predecessor, a publication id and a sequence. Each
-segment names its target and picks one form — an ordered list of file entries with paths, modes,
-sizes and blob CIDs, one packed tar blob for a single target, or inline GNOME settings.
-`vaultHeadV2` is the single mutable pointer at `self` naming the current snapshot.
+A publication is two records in your repository, plus an index record once the account has one.
+`vaultSnapshotV2` is an immutable link in a chain: one payload segment per target, a pointer to its
+predecessor, a publication id and a sequence. Each segment names its target and picks one form — an
+ordered list of file entries with paths, modes, sizes and blob CIDs, one packed tar blob for a single
+target, or inline GNOME settings. `vaultHeadV2` is the mutable pointer at `self` naming the current
+snapshot.
+
+`vaultRegistryV2` is a single record at `self` that indexes the vault: its 32-byte fingerprint, the
+location of its head record inside the repository as `collection/rkey`, and an optional alias. It is
+written once, by the first committed publication that runs with the registry scope granted, and this
+build never rewrites it. An account that never runs a publication after signing in with that scope has
+no registry record, and then discovery is the single head at `self`, exactly as before.
 
 `pull` reads the head, walks back through the chain, fetches and verifies every payload blob against
 its CID and size, and reads the inline settings straight from the record.
@@ -212,6 +221,16 @@ upside is that losing your machine's keys does not lose the data: your account c
 - A target's portable root is part of its identity. A machine that moves a configured target, or
   adopts one whose path resolves to a different portable root than the published one, is refused.
   Re-adopt the target at the published path.
+- The registry is created once and never rewritten by this build. A machine that publishes before its
+  session holds the registry scope gets no registry until it signs in again and then commits another
+  publication, and an alias recorded after the registry exists stays local rather than reaching it. A
+  registry-resolved alias is refused for `pull --non-interactive` and for `sync`, because neither has a
+  human reviewing which vault a stranger's record chose; pass the fingerprint or record the alias
+  locally. `position status` does not resolve aliases at all: it does not open the local state store.
+- `account bootstrap` still refuses an account that already holds any Dottie publication, the registry
+  record included. Several vaults per account, additional head and snapshot collections, and a per-vault
+  storage mode are designed in `docs/adr/021-many-vaults-and-storage-modes.md` and are not implemented
+  here.
 - Concurrent publication from two machines at once is refused rather than merged.
 - No power-loss evidence. Process death, yes. Sudden power loss, untested.
 
