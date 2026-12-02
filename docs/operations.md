@@ -26,9 +26,15 @@ token and nothing fork-triggerable.
 Schemas live in `lexicons/`. Before publication, schema authority comes from DNS alone: a
 `_lexicon.dottie.lamb.systems` TXT record naming the publishing DID. The site does not serve it.
 
-The v2 schemas are `systems.lamb.dottie.vaultSnapshotV2` and `systems.lamb.dottie.vaultHeadV2`.
-If a published schema changes, existing records do not follow it: bump the schema version in the
-record and keep the old schema resolvable.
+The v2 schemas are `systems.lamb.dottie.vaultSnapshotV2`, `systems.lamb.dottie.vaultHeadV2` and
+`systems.lamb.dottie.vaultRegistryV2`. If a published schema changes, existing records do not
+follow it: bump the schema version in the record and keep the old schema resolvable.
+
+The registry collection is requested at sign-in but not required: `client-metadata.json` and the
+sign-in request ask for it, and only the v2 publication profile is required. A grant without
+it is a valid session that cannot read or write a registry, so it neither writes one nor falls back
+to reporting one as absent. Do not move it into the required set: doing so fails sign-in wherever
+the authorization server declines the scope.
 
 ## Packaging
 

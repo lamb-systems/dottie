@@ -279,7 +279,7 @@ func (f *fakeOAuth) serveHTTP(writer http.ResponseWriter, request *http.Request)
 				TokenEndpoint:         f.tokenEndpoint,
 				PARSEndpoint:          f.parEndpoint,
 				RevocationEndpoint:    f.revocationEndpoint,
-				ScopesSupported:       VaultScopes(),
+				ScopesSupported:       RequestedLoginScopes(),
 			},
 		)
 	case host == issuerHost && request.URL.Path == "/par":
