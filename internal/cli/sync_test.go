@@ -775,6 +775,81 @@ func TestSyncPlainPushWhenTheAcceptedFloorMatchesTheProvider(t *testing.T) {
 	assert.Equal(t, syncTestLocalB, string(last.Entries[1].File.Content))
 }
 
+func TestSyncRefusesAVaultChosenByAPublishedAlias(t *testing.T) {
+	root := t.TempDir()
+	paths := platform.Paths{
+		Home:       filepath.Join(root, "home"),
+		ConfigHome: filepath.Join(root, "config"),
+		StateHome:  filepath.Join(root, "state"),
+		CacheHome:  filepath.Join(root, "cache"),
+		DataHome:   filepath.Join(root, "data"),
+	}
+	for _, directory := range []string{paths.Home, paths.ConfigHome, paths.StateHome, paths.CacheHome, paths.DataHome} {
+		require.NoError(t, os.MkdirAll(directory, 0o700))
+		require.NoError(t, os.Chmod(directory, 0o700))
+	}
+	t.Setenv("HOME", paths.Home)
+	t.Setenv("XDG_CONFIG_HOME", paths.ConfigHome)
+	t.Setenv("XDG_STATE_HOME", paths.StateHome)
+	t.Setenv("XDG_CACHE_HOME", paths.CacheHome)
+	t.Setenv("XDG_DATA_HOME", paths.DataHome)
+
+	binding := publicationstate.Binding{
+		AccountDID: pullTestDID, Backend: publicationstate.BackendPublicRepo, Vault: [32]byte{0x62},
+	}
+	binding.Repository = "at://" + binding.AccountDID
+	var stdout, stderr bytes.Buffer
+	exitCode := 0
+	vaults := func(context.Context, *urfave.Command, pushSession) (service.PublishedVault, error) {
+		return service.PublishedVault{
+			Vault: binding.Vault,
+			Registry: service.PublishedRegistry{
+				Status: service.RegistryVerified,
+				Vaults: []publication.RegistryEntry{{
+					Vault: binding.Vault,
+					Head:  publication.HeadNSID + "/self",
+					Alias: "work",
+				}},
+			},
+		}, nil
+	}
+	sessions := func(context.Context, *urfave.Command) (pushSession, error) {
+		return pushSession{Session: &atproto.Session{DID: pullTestDID, Scopes: atproto.VaultScopes()}}, nil
+	}
+	remotes := func(context.Context, *urfave.Command, pushSession, publicationstate.Binding) (pullRemote, error) {
+		return pullRemote{}, errors.New("the provider reader must not be constructed")
+	}
+	previews := func(context.Context, *urfave.Command, publicationstate.Binding) (syncPushPreviewSources, error) {
+		return syncPushPreviewSources{}, errors.New("the preview must not be constructed")
+	}
+	pushes := func(context.Context, *urfave.Command, pushSession) (publicationPushSources, error) {
+		return publicationPushSources{}, errors.New("the push sources must not be constructed")
+	}
+	command := newSyncCommand(
+		&stdout,
+		&stderr,
+		&exitCode,
+		sessions,
+		remotes,
+		vaults,
+		productionPullApplySourcesFactory(os.Getenv, manualGNOMESettings()),
+		previews,
+		pushes,
+		pushTestDIDs(pullTestDID),
+	)
+	ctx := context.Background()
+	if err := command.Run(
+		ctx,
+		[]string{"dottie", "sync", "--did", pullTestDID, "--vault", "work"},
+	); err != nil &&
+		exitCode == 0 {
+		command.ExitErrHandler(ctx, command, err)
+	}
+	require.Equal(t, 3, exitCode)
+	assert.Contains(t, stderr.String(), "sync refused: a sync run is unattended")
+	assert.Contains(t, stderr.String(), "nothing was changed")
+}
+
 func TestSyncRefusesAChangedPullPlan(t *testing.T) {
 	fixture := newSyncTestFixture(t, "")
 	fixture.confirmedScenario(t)
@@ -1106,7 +1181,7 @@ func TestSyncRequiresTheDIDSelectorAndRejectsUnknownFlags(t *testing.T) {
 		want string
 	}{
 		{name: "unknown flag", args: []string{"--bogus", "true"}, want: "flag provided but not defined"},
-		{name: "malformed vault", args: []string{"--did", fixture.binding.AccountDID, "--vault", "abcd"}, want: "--vault must be a 32-byte hexadecimal identifier"},
+		{name: "malformed vault", args: []string{"--did", fixture.binding.AccountDID, "--vault", "Not-An-Alias"}, want: "--vault must be a 32-byte hexadecimal identifier or a lowercase alias"},
 		{name: "malformed confirmation", args: []string{"--did", fixture.binding.AccountDID, "--vault", pullTestVaultHex(), "--confirm", "abcd"}, want: "32-byte hexadecimal confirmation"},
 		{name: "positional argument", args: []string{"--did", fixture.binding.AccountDID, "--vault", pullTestVaultHex(), "extra"}, want: "sync takes no positional arguments"},
 	} {

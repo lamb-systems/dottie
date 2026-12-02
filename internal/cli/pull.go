@@ -162,7 +162,7 @@ func newPullCommand(
 		Name:                      "pull",
 		DisableSliceFlagSeparator: true,
 		Flags: []urfave.Flag{
-			&urfave.StringFlag{Name: "vault", Usage: "local vault fingerprint", OnlyOnce: true},
+			&urfave.StringFlag{Name: "vault", Usage: "vault fingerprint or local alias", OnlyOnce: true},
 			&urfave.StringFlag{Name: "did", Usage: "signed-in account DID", OnlyOnce: true},
 			&urfave.StringFlag{Name: "handle", Usage: "signed-in account handle", OnlyOnce: true},
 			&urfave.StringFlag{Name: "confirm", Usage: "confirmation printed by an earlier apply plan", OnlyOnce: true},
@@ -246,13 +246,13 @@ func runPullCommand(
 	if err != nil {
 		return urfave.Exit("pull refused: the local publication state location is unavailable", 3)
 	}
-	override := [32]byte{}
+	selector := vaultSelector{}
 	if command.IsSet("vault") {
-		parsed, parseErr := parseVaultFingerprint(command.String("vault"))
-		if parseErr != nil || parsed == [32]byte{} {
-			return usageExit("--vault must be a 32-byte hexadecimal identifier")
+		parsed, parseErr := parseVaultSelector(command.String("vault"))
+		if parseErr != nil {
+			return usageExit("--vault must be a 32-byte hexadecimal identifier or a lowercase alias")
 		}
-		override = parsed
+		selector = parsed
 	}
 	session, err := sessions(ctx, command)
 	if err != nil {
@@ -269,12 +269,20 @@ func runPullCommand(
 			3,
 		)
 	}
-	vault, err := resolvePublicationVault(ctx, command, "pull", vaults, session, override, paths)
+	vault, err := resolvePublicationVault(ctx, command, "pull", vaults, session, selector, paths)
 	if err != nil {
 		return err
 	}
 	if err := writeResolvedVault(command, vault); err != nil {
 		return err
+	}
+	if nonInteractive && vault.Origin == pullVaultFromPublishedAlias {
+		return urfave.Exit(
+			"pull refused: --non-interactive will not act on a vault chosen by a published alias ("+
+				escapeField(vault.Alias)+"); pass the 32-byte fingerprint, or record the alias locally with "+
+				"dottie account bootstrap --alias; nothing was changed",
+			3,
+		)
 	}
 	binding := publicationstate.Binding{
 		AccountDID: did.String(), Backend: publicationstate.BackendPublicRepo,

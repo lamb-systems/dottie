@@ -713,6 +713,25 @@ func (coordinator *Coordinator) PublishMaterial(
 	}, nil
 }
 
+func (coordinator *Coordinator) localVaultAlias(
+	ctx context.Context,
+	binding publicationstate.Binding,
+) string {
+	if coordinator.deps.State == nil {
+		return ""
+	}
+	selections, err := coordinator.deps.State.VaultSelections(ctx)
+	if err != nil {
+		return ""
+	}
+	for _, selection := range selections {
+		if selection.Vault == binding.Vault && selection.AccountDID == binding.AccountDID {
+			return selection.Alias
+		}
+	}
+	return ""
+}
+
 func (coordinator *Coordinator) createPublishedRegistry(
 	ctx context.Context,
 	proposal MaterialPublishProposal,
@@ -724,7 +743,10 @@ func (coordinator *Coordinator) createPublishedRegistry(
 	outcome, err := proposal.Transport.CreateRegistry(
 		ctx,
 		confirmed.SuppliedContext,
-		MaterialRegistryRequest{Vault: confirmed.Origin.Vault},
+		MaterialRegistryRequest{
+			Vault: confirmed.Origin.Vault,
+			Alias: coordinator.localVaultAlias(ctx, confirmed.Origin),
+		},
 	)
 	if err != nil {
 		if outcome.Status == "" {

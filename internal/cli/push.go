@@ -76,7 +76,7 @@ func newPushCommand(
 	push := configure(&urfave.Command{
 		Name: "push",
 		Flags: []urfave.Flag{
-			&urfave.StringFlag{Name: "vault", Usage: "local vault fingerprint", OnlyOnce: true},
+			&urfave.StringFlag{Name: "vault", Usage: "vault fingerprint or local alias", OnlyOnce: true},
 			&urfave.StringFlag{Name: "device-id", Usage: "local device identifier", OnlyOnce: true},
 			&urfave.StringFlag{Name: "did", Usage: "signed-in account DID", OnlyOnce: true},
 			&urfave.StringFlag{Name: "handle", Usage: "signed-in account handle", OnlyOnce: true},
@@ -546,7 +546,7 @@ func productionPushSourcesFactory(openKeyring accountKeyringFactory, env func(st
 
 func openPublicationPushSources(
 	ctx context.Context,
-	_ *urfave.Command,
+	command *urfave.Command,
 	session pushSession,
 	selection service.VaultSelection,
 	openKeyring accountKeyringFactory,
@@ -577,6 +577,12 @@ func openPublicationPushSources(
 		if err != nil {
 			_ = store.Close()
 			return publicationPushSources{}, err
+		}
+		if resolved.Origin == pullVaultFromAlias {
+			if err := writeResolvedVault(command, resolved); err != nil {
+				_ = store.Close()
+				return publicationPushSources{}, err
+			}
 		}
 		loaded, err := configuration.Load(ctx)
 		if err != nil {

@@ -31,6 +31,7 @@ import (
 	"github.com/lamb-systems/dottie/internal/publicationstate"
 	"github.com/lamb-systems/dottie/internal/remote/atproto"
 	"github.com/lamb-systems/dottie/internal/service"
+	"github.com/lamb-systems/dottie/internal/state"
 )
 
 const pullTestDID = "did:plc:abcdefghijklmnopqrstuvwx"
@@ -495,6 +496,17 @@ func (fixture *pullTestFixture) configureRoot(t *testing.T, mode config.Mode, ro
 	require.NoError(t, os.MkdirAll(filepath.Join(fixture.paths.Home, root), 0o700))
 }
 
+func (fixture *pullTestFixture) recordAlias(t *testing.T, alias, accountDID string) {
+	t.Helper()
+	store, err := state.Open(fixture.paths)
+	require.NoError(t, err)
+	require.NoError(t, store.PutVaultSelection(context.Background(), state.VaultSelection{
+		Vault: fixture.binding.Vault, DeviceID: "pull-test", RecordedAt: 1,
+		Alias: alias, AccountDID: accountDID,
+	}))
+	require.NoError(t, store.Close())
+}
+
 func (fixture *pullTestFixture) targetPath(name string) string {
 	return filepath.Join(fixture.paths.Home, "config", name)
 }
@@ -892,6 +904,128 @@ func TestPullReportsAnUnavailableRegistryWithoutChangingTheVault(t *testing.T) {
 	assert.Contains(t, stderr.String(), "pull: the published vault registry is unavailable")
 	assert.Contains(t, stderr.String(), "sign in again")
 	assert.Contains(t, stdout.String(), "vault: "+pullTestVaultHex()+" (adopted from the published position at self)\n")
+}
+
+func TestPullResolvesALocalAliasWithoutContactingTheProvider(t *testing.T) {
+	fixture := newPullTestFixture(t)
+	fixture.configure(t, "")
+	fixture.recordAlias(t, "work", pullTestDID)
+	reader := &pullTestReader{view: fixture.view(), payloads: fixture.payloads()}
+	vaultCalls := 0
+	vaults := func(context.Context, *urfave.Command, pushSession) (service.PublishedVault, error) {
+		vaultCalls++
+		return service.PublishedVault{}, errors.New("the provider must not be contacted for a local alias")
+	}
+	var stdout, stderr bytes.Buffer
+	code := 0
+	command := newPullTestCommandWithVaults(
+		t,
+		fixture,
+		&stdout,
+		&stderr,
+		&code,
+		pullTestSession(),
+		nil,
+		reader,
+		nil,
+		pushTestDIDs(pullTestDID),
+		vaults,
+	)
+	code = runPullForTest(command, &code, "--did", pullTestDID, "--vault", "work")
+	require.Equal(t, 0, code, stderr.String())
+	assert.Zero(t, vaultCalls, "a local alias contacted the provider")
+	assert.Contains(
+		t,
+		stdout.String(),
+		"vault: "+pullTestVaultHex()+" (resolved from the local alias work)",
+	)
+}
+
+func TestPullResolvesAPublishedAliasAndStillRefusesItForNonInteractive(t *testing.T) {
+	fixture := newPullTestFixture(t)
+	fixture.configure(t, "")
+	reader := &pullTestReader{view: fixture.view(), payloads: fixture.payloads()}
+	vaults := func(context.Context, *urfave.Command, pushSession) (service.PublishedVault, error) {
+		return service.PublishedVault{
+			Vault: fixture.binding.Vault,
+			Registry: service.PublishedRegistry{
+				Status: service.RegistryVerified,
+				Vaults: []publication.RegistryEntry{{
+					Vault: fixture.binding.Vault,
+					Head:  publication.HeadNSID + "/self",
+					Alias: "work",
+				}},
+			},
+		}, nil
+	}
+	run := func(args ...string) (int, string, string) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		code := 0
+		command := newPullTestCommandWithVaults(
+			t,
+			fixture,
+			&stdout,
+			&stderr,
+			&code,
+			pullTestSession(),
+			nil,
+			reader,
+			nil,
+			pushTestDIDs(pullTestDID),
+			vaults,
+		)
+		code = runPullForTest(command, &code, args...)
+		return code, stdout.String(), stderr.String()
+	}
+	code, stdout, stderr := run("--did", pullTestDID, "--vault", "work")
+	require.Equal(t, 0, code, stderr)
+	assert.Contains(
+		t,
+		stdout,
+		"vault: "+pullTestVaultHex()+" (resolved from the published alias work)",
+	)
+
+	code, stdout, stderr = run("--did", pullTestDID, "--vault", "work", "--non-interactive")
+	require.Equal(t, 3, code)
+	assert.Contains(t, stderr, "will not act on a vault chosen by a published alias")
+	assert.Contains(t, stderr, "nothing was changed")
+	assert.NotContains(t, stdout, "pull: first-use")
+	state, err := os.Stat(fixture.paths.PublicationStateDir())
+	if err == nil {
+		assert.NotNil(t, state, "a refused unattended run left a state directory")
+	}
+}
+
+func TestPullRefusesAnAliasThatResolvesNowhere(t *testing.T) {
+	fixture := newPullTestFixture(t)
+	fixture.configure(t, "")
+	reader := &pullTestReader{view: fixture.view(), payloads: fixture.payloads()}
+	vaults := func(context.Context, *urfave.Command, pushSession) (service.PublishedVault, error) {
+		return service.PublishedVault{
+			Vault:    fixture.binding.Vault,
+			Registry: service.PublishedRegistry{Status: service.RegistryUnavailable},
+		}, nil
+	}
+	var stdout, stderr bytes.Buffer
+	code := 0
+	command := newPullTestCommandWithVaults(
+		t,
+		fixture,
+		&stdout,
+		&stderr,
+		&code,
+		pullTestSession(),
+		nil,
+		reader,
+		nil,
+		pushTestDIDs(pullTestDID),
+		vaults,
+	)
+	code = runPullForTest(command, &code, "--did", pullTestDID, "--vault", "work")
+	require.Equal(t, 3, code)
+	assert.Contains(t, stderr.String(), "no local vault records the alias work")
+	assert.Contains(t, stderr.String(), publication.RegistryNSID)
 }
 
 func TestPullRendersTheSameVaultLineWithAVerifiedOrAbsentRegistry(t *testing.T) {
@@ -1324,7 +1458,7 @@ func TestPullRequiresTheAccountAndVaultSelectors(t *testing.T) {
 		want string
 	}{
 		{name: "invalid did", args: []string{"--did", "not-a-did", "--vault", pullTestVaultHex()}, want: "--did must be a valid account DID"},
-		{name: "malformed vault", args: []string{"--did", pullTestDID, "--vault", "abcd"}, want: "--vault must be a 32-byte hexadecimal identifier"},
+		{name: "malformed vault", args: []string{"--did", pullTestDID, "--vault", "Not-An-Alias"}, want: "--vault must be a 32-byte hexadecimal identifier or a lowercase alias"},
 		{name: "malformed confirmation", args: []string{"--did", pullTestDID, "--vault", pullTestVaultHex(), "--confirm", "abcd"}, want: "--confirm must be the 32-byte hexadecimal confirmation printed by dottie pull"},
 		{name: "positional argument", args: []string{"--did", pullTestDID, "--vault", pullTestVaultHex(), "extra"}, want: "pull takes no positional arguments"},
 	} {

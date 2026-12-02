@@ -53,8 +53,10 @@ type GenesisPreflightPort interface {
 }
 
 type VaultSelection struct {
-	Vault    [32]byte
-	DeviceID string
+	Vault      [32]byte
+	DeviceID   string
+	Alias      string
+	AccountDID string
 }
 
 type SettingRef struct {

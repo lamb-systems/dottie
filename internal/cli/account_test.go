@@ -57,6 +57,132 @@ func (port injectedBootstrapPreflight) Preflight(ctx context.Context) error {
 	return atproto.CheckNoDottiePublication(ctx, port.reader, port.transport, port.did)
 }
 
+func TestAccountBootstrapRecordsAPublishedAlias(t *testing.T) {
+	root := t.TempDir()
+	paths := platform.Paths{
+		Home:       filepath.Join(root, "home"),
+		ConfigHome: filepath.Join(root, "config"),
+		StateHome:  filepath.Join(root, "state"),
+		CacheHome:  filepath.Join(root, "cache"),
+		DataHome:   filepath.Join(root, "data"),
+	}
+	for _, directory := range []string{paths.Home, paths.ConfigHome, paths.StateHome, paths.CacheHome, paths.DataHome} {
+		require.NoError(t, os.MkdirAll(directory, 0o700))
+	}
+	const did = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa"
+	repositoryKey, err := atprototest.NewSigningKey()
+	require.NoError(t, err)
+	pds, err := atprototest.NewMemoryPDS(did, repositoryKey)
+	require.NoError(t, err)
+	method := pds.VerificationMethod()
+	reader := atproto.RevisionReader{
+		Transport:     pds,
+		DIDDocumentID: did,
+		VerificationMethods: []atproto.VerificationMethod{{
+			ID:                 method.ID,
+			Type:               method.Type,
+			Controller:         method.Controller,
+			PublicKeyMultibase: method.PublicKeyMultibase,
+		}},
+	}
+	factory := func(_ context.Context, command *urfave.Command) (bootstrapCoordinator, func(), error) {
+		if command.String("did") != did {
+			return nil, func() {}, errors.New("unexpected authenticated identity")
+		}
+		store, err := state.Open(paths)
+		if err != nil {
+			return nil, func() {}, err
+		}
+		port := injectedBootstrapPreflight{transport: pds, reader: reader, did: did}
+		coordinator, err := service.NewCoordinator(service.Dependencies{
+			State: store, GenesisPreflight: port,
+			Clock: func() time.Time { return time.Unix(1_800_000_000, 0) },
+		})
+		if err != nil {
+			_ = store.Close()
+			return nil, func() {}, err
+		}
+		return coordinator, func() { _ = store.Close() }, nil
+	}
+	open := func() (accountKeyring, error) { return &memoryAccountKeyring{}, nil }
+	run := func(args ...string) (int, string) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		code := 0
+		command := newAccountCommandWithFactories(
+			&stdout,
+			&stderr,
+			open,
+			&code,
+			accountSessionOptions{env: func(string) string { return "" }},
+			factory,
+		)
+		code = runAccountCommandForAccountTest(command, &code, args...)
+		return code, stdout.String() + stderr.String()
+	}
+	t.Setenv("HOME", paths.Home)
+	t.Setenv("XDG_CONFIG_HOME", paths.ConfigHome)
+	t.Setenv("XDG_STATE_HOME", paths.StateHome)
+	t.Setenv("XDG_CACHE_HOME", paths.CacheHome)
+	t.Setenv("XDG_DATA_HOME", paths.DataHome)
+
+	code, output := run(
+		"bootstrap", "--vault-name", "personal", "--device-id", "root-device", "--did", did, "--alias", "work",
+	)
+	require.Equal(t, 0, code, output)
+	assert.Contains(t, output, "vault alias: work (published in the vault registry)")
+
+	store, err := state.Open(paths)
+	require.NoError(t, err)
+	selections, err := store.VaultSelections(context.Background())
+	require.NoError(t, err)
+	require.Len(t, selections, 1)
+	assert.Equal(t, "work", selections[0].Alias)
+	assert.Equal(t, did, selections[0].AccountDID)
+	require.NoError(t, store.Close())
+
+	code, output = run(
+		"bootstrap", "--vault-name", "second", "--device-id", "root-device", "--did", did,
+		"--alias", "Bad Alias",
+	)
+	assert.Equal(t, 2, code, output)
+	assert.Contains(t, output, "--alias must be")
+
+	code, output = run(
+		"bootstrap", "--vault-name", "third", "--device-id", "root-device", "--did", did, "--alias", "work",
+	)
+	assert.Equal(t, 3, code, output)
+	assert.Contains(t, output, "bootstrap recorded no local vault")
+}
+
+func TestAccountBootstrapDropsAConflictingDefaultAlias(t *testing.T) {
+	store, err := state.Open(platform.Paths{StateHome: t.TempDir()})
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, store.Close()) })
+	coordinator, err := service.NewCoordinator(service.Dependencies{
+		State: store,
+		Clock: func() time.Time { return time.Unix(1_800_000_000, 0) },
+	})
+	require.NoError(t, err)
+	ctx := context.Background()
+	first, err := coordinator.InitializeVault(ctx, service.BootstrapRequest{
+		VaultName: "personal", DeviceID: "root-device", Alias: "personal", AliasFromName: true,
+		AccountDID: "did:plc:one",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "personal", first.Alias)
+	assert.False(t, first.AliasDropped)
+
+	second, err := coordinator.InitializeVault(ctx, service.BootstrapRequest{
+		VaultName: "personal", DeviceID: "root-device", Alias: "personal", AliasFromName: true,
+		AccountDID: "did:plc:one",
+	})
+	require.NoError(t, err)
+	assert.Empty(t, second.Alias)
+	assert.True(t, second.AliasDropped)
+	assert.NotEqual(t, first.Vault, second.Vault)
+}
+
 func TestAccountBootstrapCommandRecordsLocalIdentityWithoutPublishing(t *testing.T) {
 	root := t.TempDir()
 	paths := platform.Paths{

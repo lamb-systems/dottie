@@ -20,6 +20,7 @@ import (
 	"github.com/lamb-systems/dottie/internal/platform"
 	"github.com/lamb-systems/dottie/internal/publication"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
+	"github.com/lamb-systems/dottie/internal/state"
 )
 
 var (
@@ -1556,6 +1557,40 @@ func TestPublishMaterialCreatesTheRegistryOnlyAfterACommittedPublication(t *test
 	require.ErrorIs(t, err, ErrPublishMaterial)
 	assert.Empty(t, rejected.transport.registry, "an unresolved publication wrote a registry")
 	assert.Empty(t, result.Registry.Status)
+}
+
+func TestPublishMaterialPublishesTheLocalVaultAlias(t *testing.T) {
+	ctx := context.Background()
+	fixture := newMaterialPublishFixture(t)
+	require.NoError(t, fixture.coordinator.deps.State.PutVaultSelection(ctx, state.VaultSelection{
+		Vault:      fixture.binding.Vault,
+		DeviceID:   "alias-device",
+		RecordedAt: 1,
+		Alias:      "work",
+		AccountDID: fixture.binding.AccountDID,
+	}))
+	proposal := fixture.prepare(t)
+	_, err := fixture.coordinator.PublishMaterial(ctx, proposal, proposal.Confirmation)
+	require.NoError(t, err)
+	require.Len(t, fixture.transport.registry, 1)
+	assert.Equal(t, "work", fixture.transport.registry[0].Alias)
+}
+
+func TestPublishMaterialPublishesNoAliasRecordedForAnotherAccount(t *testing.T) {
+	ctx := context.Background()
+	fixture := newMaterialPublishFixture(t)
+	require.NoError(t, fixture.coordinator.deps.State.PutVaultSelection(ctx, state.VaultSelection{
+		Vault:      fixture.binding.Vault,
+		DeviceID:   "alias-device",
+		RecordedAt: 1,
+		Alias:      "work",
+		AccountDID: "did:plc:other",
+	}))
+	proposal := fixture.prepare(t)
+	_, err := fixture.coordinator.PublishMaterial(ctx, proposal, proposal.Confirmation)
+	require.NoError(t, err)
+	require.Len(t, fixture.transport.registry, 1)
+	assert.Empty(t, fixture.transport.registry[0].Alias)
 }
 
 func TestPublishMaterialReportsTheRegistryOutcomeWithoutFailingThePublication(t *testing.T) {

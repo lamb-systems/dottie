@@ -96,7 +96,26 @@ func (coordinator *Coordinator) selectVault(ctx context.Context, requested Vault
 			}
 		}
 		if len(matches) == 1 {
-			return VaultSelection{Vault: matches[0].Vault, DeviceID: matches[0].DeviceID}, nil
+			return resolvedSelection(matches[0]), nil
+		}
+		if len(matches) > 1 {
+			return VaultSelection{}, ErrAmbiguousVaultSelection
+		}
+		return VaultSelection{}, ErrNoVaultSelection
+	}
+	if requested.Alias != "" {
+		if requested.AccountDID == "" {
+			return VaultSelection{}, ErrNoVaultSelection
+		}
+		matches := make([]state.VaultSelection, 0, 1)
+		for _, selection := range selections {
+			if selection.Alias == requested.Alias && selection.AccountDID == requested.AccountDID &&
+				(requested.DeviceID == "" || requested.DeviceID == selection.DeviceID) {
+				matches = append(matches, selection)
+			}
+		}
+		if len(matches) == 1 {
+			return resolvedSelection(matches[0]), nil
 		}
 		if len(matches) > 1 {
 			return VaultSelection{}, ErrAmbiguousVaultSelection
@@ -109,7 +128,16 @@ func (coordinator *Coordinator) selectVault(ctx context.Context, requested Vault
 	if len(selections) != 1 {
 		return VaultSelection{}, ErrAmbiguousVaultSelection
 	}
-	return VaultSelection{Vault: selections[0].Vault, DeviceID: selections[0].DeviceID}, nil
+	return resolvedSelection(selections[0]), nil
+}
+
+func resolvedSelection(selection state.VaultSelection) VaultSelection {
+	return VaultSelection{
+		Vault:      selection.Vault,
+		DeviceID:   selection.DeviceID,
+		Alias:      selection.Alias,
+		AccountDID: selection.AccountDID,
+	}
 }
 
 func (coordinator *Coordinator) ResolveSelection(

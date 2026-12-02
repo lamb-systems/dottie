@@ -8,11 +8,13 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strconv"
 	"time"
 
 	urfave "github.com/urfave/cli/v3"
 
 	"github.com/lamb-systems/dottie/internal/platform"
+	"github.com/lamb-systems/dottie/internal/publication"
 	"github.com/lamb-systems/dottie/internal/remote/atproto"
 	"github.com/lamb-systems/dottie/internal/service"
 	"github.com/lamb-systems/dottie/internal/state"
@@ -89,11 +91,16 @@ func newAccountCommandWithFactories(
 	}
 	deviceIDFlag := &urfave.StringFlag{Name: "device-id", Usage: "device identifier", OnlyOnce: true}
 	vaultNameFlag := &urfave.StringFlag{Name: "vault-name", Usage: "vault name", OnlyOnce: true}
+	aliasFlag := &urfave.StringFlag{
+		Name:     "alias",
+		Usage:    "optional lowercase label for --vault, published in the vault registry",
+		OnlyOnce: true,
+	}
 
 	bootstrap := configure(&urfave.Command{
 		Name: "bootstrap",
 		Flags: []urfave.Flag{
-			vaultNameFlag, deviceIDFlag,
+			vaultNameFlag, deviceIDFlag, aliasFlag,
 			&urfave.StringFlag{Name: "did", Usage: "signed-in account DID", OnlyOnce: true},
 			&urfave.StringFlag{Name: "handle", Usage: "signed-in account handle", OnlyOnce: true},
 		},
@@ -138,8 +145,16 @@ func newAccountCommandWithFactories(
 					3,
 				)
 			}
+			alias, fromName, aliasErr := bootstrapAlias(command)
+			if aliasErr != nil {
+				return aliasErr
+			}
 			result, initializeErr := coordinator.InitializeVault(ctx, service.BootstrapRequest{
-				VaultName: command.String("vault-name"), DeviceID: command.String("device-id"),
+				VaultName:     command.String("vault-name"),
+				DeviceID:      command.String("device-id"),
+				Alias:         alias,
+				AliasFromName: fromName,
+				AccountDID:    command.String("did"),
 			})
 			if initializeErr != nil {
 				if result.Outcome == service.BootstrapNotRecorded {
@@ -273,11 +288,36 @@ func (port sessionGenesisPreflight) Preflight(ctx context.Context) error {
 }
 
 func renderBootstrapOutcome(result service.BootstrapResult) string {
-	return fmt.Sprintf(
+	rendered := fmt.Sprintf(
 		"bootstrap: %s\nvault fingerprint: %x\n",
 		escapeField(string(result.Outcome)),
 		result.Vault,
 	)
+	if result.AliasDropped {
+		return rendered + "vault alias: none (the vault name is already an alias in this account; pass --alias to choose another)\n"
+	}
+	if result.Alias == "" {
+		return rendered + "vault alias: none (pass --alias to select this vault with --vault alias; an alias is published)\n"
+	}
+	return rendered + "vault alias: " + escapeField(result.Alias) + " (published in the vault registry)\n"
+}
+
+func bootstrapAlias(command *urfave.Command) (string, bool, error) {
+	if command.IsSet("alias") {
+		alias := command.String("alias")
+		if err := publication.ValidateAlias(alias); err != nil {
+			return "", false, usageExit(
+				"--alias must be 1 to " + strconv.Itoa(publication.MaxAliasBytes) +
+					" lowercase letters, digits, dashes or underscores, starting with a letter or digit",
+			)
+		}
+		return alias, false, nil
+	}
+	name := command.String("vault-name")
+	if publication.ValidateAlias(name) == nil {
+		return name, true, nil
+	}
+	return "", false, nil
 }
 func parseVaultFingerprint(value string) ([32]byte, error) {
 	var fingerprint [32]byte
