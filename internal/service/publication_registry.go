@@ -32,25 +32,66 @@ type PublishedRegistry struct {
 	Vaults []publication.RegistryEntry
 }
 
+type PublishedVault struct {
+	Vault    [32]byte
+	Registry PublishedRegistry
+}
+
 func ReadPublishedRegistry(ctx context.Context, config PublicationRegistryConfig) (PublishedRegistry, error) {
-	if ctx == nil || config.DID == "" || config.Session == nil || config.Reader.Transport == nil {
-		return PublishedRegistry{}, ErrPublicationRegistryInput
-	}
-	if config.Reader.DIDDocumentID != config.DID || config.Session.DID != config.DID {
-		return PublishedRegistry{}, ErrPublicationRegistryIdentity
-	}
-	if err := config.Session.RequirePublicationScopes(); err != nil {
-		return PublishedRegistry{}, err
-	}
-	if !atproto.HasRegistryScope(config.Session.Scopes) {
-		return PublishedRegistry{Status: RegistryUnavailable}, nil
-	}
-	if err := ctx.Err(); err != nil {
-		return PublishedRegistry{}, err
-	}
-	revision, err := config.Reader.Read(ctx, config.DID)
+	revision, err := readPublicationRevision(ctx, config)
 	if err != nil {
 		return PublishedRegistry{}, err
+	}
+	return publishedRegistryFromRevision(revision, config.Session.Scopes)
+}
+
+func ResolvePublishedVault(ctx context.Context, config PublicationRegistryConfig) (PublishedVault, error) {
+	revision, err := readPublicationRevision(ctx, config)
+	if err != nil {
+		return PublishedVault{}, err
+	}
+	registry, err := publishedRegistryFromRevision(revision, config.Session.Scopes)
+	if err != nil {
+		return PublishedVault{}, err
+	}
+	if registry.Status == RegistryVerified {
+		if len(registry.Vaults) != 1 {
+			return PublishedVault{}, atprotoMaterialRefusal(ErrATProtoMaterialView, "registry_vaults", nil)
+		}
+		return PublishedVault{Vault: registry.Vaults[0].Vault, Registry: registry}, nil
+	}
+	head, _, present, err := atprotoMaterialHead(revision)
+	if err != nil {
+		return PublishedVault{}, err
+	}
+	if !present {
+		return PublishedVault{}, ErrPublicationHeadAbsent
+	}
+	return PublishedVault{Vault: head.Vault, Registry: registry}, nil
+}
+
+func readPublicationRevision(ctx context.Context, config PublicationRegistryConfig) (*atproto.Revision, error) {
+	if ctx == nil || config.DID == "" || config.Session == nil || config.Reader.Transport == nil {
+		return nil, ErrPublicationRegistryInput
+	}
+	if config.Reader.DIDDocumentID != config.DID || config.Session.DID != config.DID {
+		return nil, ErrPublicationRegistryIdentity
+	}
+	if err := config.Session.RequirePublicationScopes(); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return config.Reader.Read(ctx, config.DID)
+}
+
+func publishedRegistryFromRevision(
+	revision *atproto.Revision,
+	granted []string,
+) (PublishedRegistry, error) {
+	if !atproto.HasRegistryScope(granted) {
+		return PublishedRegistry{Status: RegistryUnavailable}, nil
 	}
 	record, _, present, err := atprotoMaterialRegistry(revision)
 	if err != nil {

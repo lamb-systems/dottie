@@ -220,8 +220,12 @@ func (fixture *syncTestFixture) session() pushSession {
 	return pushSession{Session: &atproto.Session{DID: fixture.binding.AccountDID, Scopes: atproto.VaultScopes()}}
 }
 
-func (fixture *syncTestFixture) pullVaults(context.Context, *urfave.Command, pushSession) ([32]byte, error) {
-	return fixture.binding.Vault, nil
+func (fixture *syncTestFixture) pullVaults(
+	context.Context,
+	*urfave.Command,
+	pushSession,
+) (service.PublishedVault, error) {
+	return service.PublishedVault{Vault: fixture.binding.Vault}, nil
 }
 
 func (fixture *syncTestFixture) blob(_ context.Context, blob publication.BlobReference) ([]byte, error) {
@@ -1508,9 +1512,9 @@ func TestSyncResolvesThePublishedVaultWhenNoBindingIsStored(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	exitCode := 0
 	vaultCalls := 0
-	vaults := func(context.Context, *urfave.Command, pushSession) ([32]byte, error) {
+	vaults := func(context.Context, *urfave.Command, pushSession) (service.PublishedVault, error) {
 		vaultCalls++
-		return fixture.binding.Vault, nil
+		return service.PublishedVault{Vault: fixture.binding.Vault}, nil
 	}
 	sessions := func(context.Context, *urfave.Command) (pushSession, error) { return fixture.session(), nil }
 	remotes := func(context.Context, *urfave.Command, pushSession, publicationstate.Binding) (pullRemote, error) {
@@ -1554,6 +1558,51 @@ func TestSyncResolvesThePublishedVaultWhenNoBindingIsStored(t *testing.T) {
 		"dottie: sync refused: sync needs an accepted publication floor to reconcile against; run dottie pull --confirm first to accept the published position, then run dottie sync; nothing was changed\n",
 		stderr.String(),
 	)
+}
+
+func TestSyncReportsAnUnavailableRegistryOnTheFallbackVault(t *testing.T) {
+	fixture := newSyncTestFixture(t, "")
+	fixture.setEnvironment(t)
+	var stdout, stderr bytes.Buffer
+	exitCode := 0
+	vaults := func(context.Context, *urfave.Command, pushSession) (service.PublishedVault, error) {
+		return service.PublishedVault{
+			Vault:    fixture.binding.Vault,
+			Registry: service.PublishedRegistry{Status: service.RegistryUnavailable},
+		}, nil
+	}
+	sessions := func(context.Context, *urfave.Command) (pushSession, error) { return fixture.session(), nil }
+	remotes := func(context.Context, *urfave.Command, pushSession, publicationstate.Binding) (pullRemote, error) {
+		return pullRemote{}, errors.New("the provider reader must not be constructed")
+	}
+	previews := func(context.Context, *urfave.Command, publicationstate.Binding) (syncPushPreviewSources, error) {
+		return syncPushPreviewSources{}, errors.New("the preview must not be constructed")
+	}
+	pushes := func(context.Context, *urfave.Command, pushSession) (publicationPushSources, error) {
+		return publicationPushSources{}, errors.New("the push sources must not be constructed")
+	}
+	command := newSyncCommand(
+		&stdout,
+		&stderr,
+		&exitCode,
+		sessions,
+		remotes,
+		vaults,
+		productionPullApplySourcesFactory(os.Getenv, manualGNOMESettings()),
+		previews,
+		pushes,
+		pushTestDIDs(fixture.binding.AccountDID),
+	)
+	ctx := context.Background()
+	if err := command.Run(
+		ctx,
+		[]string{"dottie", "sync", "--did", fixture.binding.AccountDID},
+	); err != nil &&
+		exitCode == 0 {
+		command.ExitErrHandler(ctx, command, err)
+	}
+	assert.Contains(t, stderr.String(), "sync: the published vault registry is unavailable")
+	assert.Contains(t, stdout.String(), "vault: "+pullTestVaultHex()+" (adopted from the published position at self)")
 }
 
 func TestSyncConfirmationTokenBindsTheCandidateRecord(t *testing.T) {

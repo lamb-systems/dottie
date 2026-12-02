@@ -9,6 +9,7 @@ import (
 	urfave "github.com/urfave/cli/v3"
 
 	"github.com/lamb-systems/dottie/internal/platform"
+	"github.com/lamb-systems/dottie/internal/publication"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
 	"github.com/lamb-systems/dottie/internal/remote/atproto"
 	"github.com/lamb-systems/dottie/internal/service"
@@ -19,7 +20,7 @@ const (
 	pullVaultFromProvider = "provider"
 )
 
-type pullVaultFactory func(context.Context, *urfave.Command, pushSession) ([32]byte, error)
+type pullVaultFactory func(context.Context, *urfave.Command, pushSession) (service.PublishedVault, error)
 
 type vaultSelectionSource interface {
 	ResolveSelection(context.Context, service.VaultSelection) (service.VaultSelection, error)
@@ -138,8 +139,13 @@ func resolvePublicationVault(
 	if err != nil {
 		return resolvedVault{}, publishedVaultFailure(command, label, err)
 	}
+	if published.Registry.Status == service.RegistryUnavailable {
+		if err := writeRegistryUnavailable(command, label); err != nil {
+			return resolvedVault{}, err
+		}
+	}
 	return resolvedVault{
-		Vault: published, Origin: pullVaultFromProvider, Directory: paths.PublicationStateDir(),
+		Vault: published.Vault, Origin: pullVaultFromProvider, Directory: paths.PublicationStateDir(),
 	}, nil
 }
 
@@ -210,18 +216,28 @@ func publishedVaultFailure(command *urfave.Command, label string, err error) err
 }
 
 func productionPullVaultFactory(openKeyring accountKeyringFactory, env func(string) string) pullVaultFactory {
-	return func(ctx context.Context, _ *urfave.Command, session pushSession) ([32]byte, error) {
+	return func(
+		ctx context.Context,
+		_ *urfave.Command,
+		session pushSession,
+	) (service.PublishedVault, error) {
 		identity, _, reader, closeResources, err := openAuthorizedPublicationReader(ctx, openKeyring, env, session)
 		if err != nil {
-			return [32]byte{}, err
+			return service.PublishedVault{}, err
 		}
 		defer closeResources()
-		head, err := service.ReadPublishedHead(ctx, service.PublicationHeadConfig{
+		return service.ResolvePublishedVault(ctx, service.PublicationRegistryConfig{
 			DID: identity.DID, Session: session.Session, Reader: reader,
 		})
-		if err != nil {
-			return [32]byte{}, err
-		}
-		return head.Vault, nil
 	}
+}
+
+func writeRegistryUnavailable(command *urfave.Command, label string) error {
+	_, err := fmt.Fprintf(
+		command.ErrWriter,
+		"%s: the published vault registry is unavailable: this session holds no grant for %s, so only the vault at self is discovered; sign in again to add it\n",
+		label,
+		publication.RegistryNSID,
+	)
+	return err
 }

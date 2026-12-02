@@ -305,15 +305,19 @@ func (gate *joinGate) push(t *testing.T, machine *joinGateMachine, args ...strin
 	return code, stdout.String(), stderr.String()
 }
 
-func (gate *joinGate) pullVaults(ctx context.Context, _ *urfave.Command, session pushSession) ([32]byte, error) {
+func (gate *joinGate) pullVaults(
+	ctx context.Context,
+	_ *urfave.Command,
+	session pushSession,
+) (service.PublishedVault, error) {
 	gate.vaultReads++
 	head, err := service.ReadPublishedHead(ctx, service.PublicationHeadConfig{
 		DID: joinGateDID, Session: session.Session, Reader: gate.revisionReader(),
 	})
 	if err != nil {
-		return [32]byte{}, err
+		return service.PublishedVault{}, err
 	}
-	return head.Vault, nil
+	return service.PublishedVault{Vault: head.Vault}, nil
 }
 
 func (gate *joinGate) pull(t *testing.T, machine *joinGateMachine, args ...string) (int, string, string) {

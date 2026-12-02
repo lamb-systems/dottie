@@ -81,6 +81,73 @@ func TestReadPublishedRegistryKeepsAnUngrantedRegistryApartFromAnAbsentOne(t *te
 	assert.Equal(t, RegistryAbsent, present.Status)
 }
 
+func TestResolvePublishedVaultUsesTheRegistryOnlyWhenItVerifies(t *testing.T) {
+	ctx := context.Background()
+	binding := atprotoMaterialBinding(atprotoMaterialDID)
+
+	verified := newATProtoMaterialRepository(t, atprotoMaterialDID)
+	verified.setRecords(t, atprotoMaterialRegistryRecords(t, binding, "main"))
+	resolved, err := ResolvePublishedVault(
+		ctx,
+		publicationRegistryConfig(verified, publicationRegistrySession()),
+	)
+	require.NoError(t, err)
+	assert.Equal(t, binding.Vault, resolved.Vault)
+	assert.Equal(t, RegistryVerified, resolved.Registry.Status)
+	require.Len(t, resolved.Registry.Vaults, 1)
+	assert.Equal(t, "main", resolved.Registry.Vaults[0].Alias)
+
+	absent := newATProtoMaterialRepository(t, atprotoMaterialDID)
+	absent.setRecords(t, atprotoMaterialGenesisRecords(t, binding))
+	resolved, err = ResolvePublishedVault(ctx, publicationRegistryConfig(absent, publicationRegistrySession()))
+	require.NoError(t, err)
+	assert.Equal(t, binding.Vault, resolved.Vault)
+	assert.Equal(t, RegistryAbsent, resolved.Registry.Status)
+	assert.Empty(t, resolved.Registry.Vaults)
+
+	unavailable := newATProtoMaterialRepository(t, atprotoMaterialDID)
+	unavailable.setRecords(t, atprotoMaterialRegistryRecords(t, binding, ""))
+	resolved, err = ResolvePublishedVault(
+		ctx,
+		publicationRegistryConfig(unavailable, publicationWithoutRegistryScope()),
+	)
+	require.NoError(t, err)
+	assert.Equal(t, binding.Vault, resolved.Vault)
+	assert.Equal(t, RegistryUnavailable, resolved.Registry.Status)
+	assert.Empty(t, resolved.Registry.Vaults)
+
+	corrupt := newATProtoMaterialRepository(t, atprotoMaterialDID)
+	corrupt.setRecords(t, atprotoMaterialRegistryRecordsWithEntry(
+		t,
+		binding,
+		func(entry *publication.RegistryEntry) {
+			entry.Head = "at://did:plc:zyxwvutsrqponmlkjihgfedc/" + publication.HeadNSID + "/" + materialHeadKey
+		},
+	))
+	resolved, err = ResolvePublishedVault(ctx, publicationRegistryConfig(corrupt, publicationRegistrySession()))
+	requireATProtoMaterialRefusal(t, err, ErrATProtoMaterialView, "registry_authority")
+	assert.Equal(t, PublishedVault{}, resolved)
+}
+
+func TestResolvePublishedVaultRefusesAPublicationWithoutAHead(t *testing.T) {
+	ctx := context.Background()
+	binding := atprotoMaterialBinding(atprotoMaterialDID)
+
+	headless := newATProtoMaterialRepository(t, atprotoMaterialDID)
+	records := atprotoMaterialGenesisRecords(t, binding)
+	delete(records, atproto.RecordKey{Collection: publication.HeadNSID, RKey: materialHeadKey})
+	headless.setRecords(t, records)
+	resolved, err := ResolvePublishedVault(ctx, publicationRegistryConfig(headless, publicationRegistrySession()))
+	require.ErrorIs(t, err, ErrPublicationHeadAbsent)
+	assert.Equal(t, PublishedVault{}, resolved)
+
+	empty := newATProtoMaterialRepository(t, atprotoMaterialDID)
+	empty.setRecords(t, map[atproto.RecordKey][]byte{})
+	resolved, err = ResolvePublishedVault(ctx, publicationRegistryConfig(empty, publicationRegistrySession()))
+	require.ErrorIs(t, err, ErrPublicationHeadAbsent)
+	assert.Equal(t, PublishedVault{}, resolved)
+}
+
 func TestReadPublishedRegistryRefusesARegistryItCannotVerify(t *testing.T) {
 	ctx := context.Background()
 	binding := atprotoMaterialBinding(atprotoMaterialDID)

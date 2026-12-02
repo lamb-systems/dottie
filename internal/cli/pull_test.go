@@ -554,8 +554,8 @@ func newPullTestCommandWithDIDs(
 		reader,
 		factoryCalls,
 		dids,
-		func(context.Context, *urfave.Command, pushSession) ([32]byte, error) {
-			return fixture.binding.Vault, nil
+		func(context.Context, *urfave.Command, pushSession) (service.PublishedVault, error) {
+			return service.PublishedVault{Vault: fixture.binding.Vault}, nil
 		},
 	)
 }
@@ -829,9 +829,9 @@ func TestPullAdoptsThePublishedVaultWhenNoBindingIsStored(t *testing.T) {
 	fixture.configure(t, "")
 	reader := &pullTestReader{view: fixture.view(), payloads: fixture.payloads()}
 	vaultCalls := 0
-	vaults := func(context.Context, *urfave.Command, pushSession) ([32]byte, error) {
+	vaults := func(context.Context, *urfave.Command, pushSession) (service.PublishedVault, error) {
 		vaultCalls++
-		return fixture.binding.Vault, nil
+		return service.PublishedVault{Vault: fixture.binding.Vault}, nil
 	}
 	var stdout, stderr bytes.Buffer
 	code := 0
@@ -862,14 +862,93 @@ func TestPullAdoptsThePublishedVaultWhenNoBindingIsStored(t *testing.T) {
 	assert.Equal(t, fixture.binding, stored, "the adopted binding was not recorded")
 }
 
+func TestPullReportsAnUnavailableRegistryWithoutChangingTheVault(t *testing.T) {
+	fixture := newPullTestFixture(t)
+	fixture.configure(t, "")
+	reader := &pullTestReader{view: fixture.view(), payloads: fixture.payloads()}
+	vaults := func(context.Context, *urfave.Command, pushSession) (service.PublishedVault, error) {
+		return service.PublishedVault{
+			Vault:    fixture.binding.Vault,
+			Registry: service.PublishedRegistry{Status: service.RegistryUnavailable},
+		}, nil
+	}
+	var stdout, stderr bytes.Buffer
+	code := 0
+	command := newPullTestCommandWithVaults(
+		t,
+		fixture,
+		&stdout,
+		&stderr,
+		&code,
+		pullTestSession(),
+		nil,
+		reader,
+		nil,
+		pushTestDIDs(pullTestDID),
+		vaults,
+	)
+	code = runPullForTest(command, &code, "--did", pullTestDID)
+	require.Equal(t, 0, code, stderr.String())
+	assert.Contains(t, stderr.String(), "pull: the published vault registry is unavailable")
+	assert.Contains(t, stderr.String(), "sign in again")
+	assert.Contains(t, stdout.String(), "vault: "+pullTestVaultHex()+" (adopted from the published position at self)\n")
+}
+
+func TestPullRendersTheSameVaultLineWithAVerifiedOrAbsentRegistry(t *testing.T) {
+	run := func(status service.RegistryStatus, entries []publication.RegistryEntry) (string, string) {
+		t.Helper()
+		fixture := newPullTestFixture(t)
+		fixture.configure(t, "")
+		reader := &pullTestReader{view: fixture.view(), payloads: fixture.payloads()}
+		vaults := func(context.Context, *urfave.Command, pushSession) (service.PublishedVault, error) {
+			return service.PublishedVault{
+				Vault:    fixture.binding.Vault,
+				Registry: service.PublishedRegistry{Status: status, Vaults: entries},
+			}, nil
+		}
+		var stdout, stderr bytes.Buffer
+		code := 0
+		command := newPullTestCommandWithVaults(
+			t,
+			fixture,
+			&stdout,
+			&stderr,
+			&code,
+			pullTestSession(),
+			nil,
+			reader,
+			nil,
+			pushTestDIDs(pullTestDID),
+			vaults,
+		)
+		code = runPullForTest(command, &code, "--did", pullTestDID)
+		require.Equal(t, 0, code, stderr.String())
+		lines := strings.Split(stderr.String()+stdout.String(), "\n")
+		return lines[0], stderr.String()
+	}
+	absentLine, absentErr := run(service.RegistryAbsent, nil)
+	verifiedLine, verifiedErr := run(service.RegistryVerified, []publication.RegistryEntry{{
+		Vault: [32]byte{0x62},
+		Head:  "at://" + pullTestDID + "/" + publication.HeadNSID + "/self",
+	}})
+	assert.Equal(
+		t,
+		"vault: "+pullTestVaultHex()+" (adopted from the published position at self)",
+		absentLine,
+	)
+	assert.Equal(t, absentLine, verifiedLine)
+	assert.Equal(t, absentErr, verifiedErr)
+	assert.NotContains(t, verifiedErr, "registry is unavailable")
+}
+
 func TestPullUsesTheExplicitVaultWithoutReadingThePublishedVault(t *testing.T) {
 	fixture := newPullTestFixture(t)
 	fixture.accept(t)
 	reader := &pullTestReader{view: fixture.view()}
 	vaultCalls := 0
-	vaults := func(context.Context, *urfave.Command, pushSession) ([32]byte, error) {
+	vaults := func(context.Context, *urfave.Command, pushSession) (service.PublishedVault, error) {
 		vaultCalls++
-		return [32]byte{0x77}, nil
+		return service.PublishedVault{Vault: [32]byte{0x77}}, nil
 	}
 	var stdout, stderr bytes.Buffer
 	code := 0
@@ -898,9 +977,9 @@ func TestPullPrefersTheStoredBindingOverThePublishedVault(t *testing.T) {
 	fixture.accept(t)
 	reader := &pullTestReader{view: fixture.view()}
 	vaultCalls := 0
-	vaults := func(context.Context, *urfave.Command, pushSession) ([32]byte, error) {
+	vaults := func(context.Context, *urfave.Command, pushSession) (service.PublishedVault, error) {
 		vaultCalls++
-		return [32]byte{0x77}, nil
+		return service.PublishedVault{Vault: [32]byte{0x77}}, nil
 	}
 	var stdout, stderr bytes.Buffer
 	code := 0
@@ -931,8 +1010,8 @@ func TestPullRefusesAnAccountWithNoPublishedVault(t *testing.T) {
 	fixture := newPullTestFixture(t)
 	factoryCalls := 0
 	reader := &pullTestReader{view: fixture.view()}
-	vaults := func(context.Context, *urfave.Command, pushSession) ([32]byte, error) {
-		return [32]byte{}, service.ErrPublicationHeadAbsent
+	vaults := func(context.Context, *urfave.Command, pushSession) (service.PublishedVault, error) {
+		return service.PublishedVault{}, service.ErrPublicationHeadAbsent
 	}
 	var stdout, stderr bytes.Buffer
 	code := 0
@@ -962,8 +1041,8 @@ func TestPullRefusesAnAccountWithNoPublishedVault(t *testing.T) {
 
 func TestPullTreatsAnUnresolvedPublishedVaultReadAsIndeterminate(t *testing.T) {
 	fixture := newPullTestFixture(t)
-	vaults := func(context.Context, *urfave.Command, pushSession) ([32]byte, error) {
-		return [32]byte{}, atproto.ErrRevisionMoving
+	vaults := func(context.Context, *urfave.Command, pushSession) (service.PublishedVault, error) {
+		return service.PublishedVault{}, atproto.ErrRevisionMoving
 	}
 	var stdout, stderr bytes.Buffer
 	code := 0
@@ -994,9 +1073,9 @@ func TestPullWithoutAVaultStillRefusesAnUnusablePositionStore(t *testing.T) {
 	require.NoError(t, os.MkdirAll(directory, 0o700))
 	require.NoError(t, os.Chmod(directory, 0o755))
 	vaultCalls := 0
-	vaults := func(context.Context, *urfave.Command, pushSession) ([32]byte, error) {
+	vaults := func(context.Context, *urfave.Command, pushSession) (service.PublishedVault, error) {
 		vaultCalls++
-		return fixture.binding.Vault, nil
+		return service.PublishedVault{Vault: fixture.binding.Vault}, nil
 	}
 	var stdout, stderr bytes.Buffer
 	code := 0
@@ -1206,9 +1285,9 @@ func TestPullResolvesAnOmittedVaultFromTheStoredBinding(t *testing.T) {
 	fixture.accept(t)
 	reader := &pullTestReader{view: fixture.view()}
 	vaultCalls := 0
-	vaults := func(context.Context, *urfave.Command, pushSession) ([32]byte, error) {
+	vaults := func(context.Context, *urfave.Command, pushSession) (service.PublishedVault, error) {
 		vaultCalls++
-		return fixture.binding.Vault, nil
+		return service.PublishedVault{Vault: fixture.binding.Vault}, nil
 	}
 	var stdout, stderr bytes.Buffer
 	code := 0

@@ -169,8 +169,8 @@ func newPullTestCommandWithSettings(
 		exitCode,
 		sessions,
 		remotes,
-		func(context.Context, *urfave.Command, pushSession) ([32]byte, error) {
-			return fixture.binding.Vault, nil
+		func(context.Context, *urfave.Command, pushSession) (service.PublishedVault, error) {
+			return service.PublishedVault{Vault: fixture.binding.Vault}, nil
 		},
 		productionPullApplySourcesFactory(os.Getenv, settings),
 		pushTestDIDs(pullTestDID),
