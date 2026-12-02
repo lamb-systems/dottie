@@ -15,6 +15,7 @@ import (
 
 	"github.com/lamb-systems/dottie/internal/config"
 	"github.com/lamb-systems/dottie/internal/platform"
+	"github.com/lamb-systems/dottie/internal/publication"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
 	"github.com/lamb-systems/dottie/internal/remote/atproto"
 	"github.com/lamb-systems/dottie/internal/service"
@@ -635,6 +636,7 @@ func openPublicationPushSources(
 			},
 			Transport:       transport,
 			BlobUploadLimit: limit,
+			RegistryGranted: atproto.HasRegistryScope(session.Session.Scopes),
 		})
 		if err != nil {
 			closeResources()
@@ -729,12 +731,15 @@ func renderRegistryOutcome(outcome service.MaterialRegistryOutcome) string {
 		return "registry: present; it was not rewritten\n"
 	case service.MaterialRegistryMoved:
 		return "registry: not created (the repository moved since the publication; the next committed publication retries)\n"
+	case service.MaterialRegistryNotGranted:
+		return "registry: not written (this session holds no grant for " + publication.RegistryNSID +
+			"; sign in again to add it); the publication stands\n"
+	case service.MaterialRegistryUnverified:
+		return "registry: not written (the existing registry does not verify, so it was left alone); the publication stands\n"
 	case service.MaterialRegistryRefused:
 		return "registry: refused by the provider; the publication stands\n"
 	case service.MaterialRegistryUnknown:
 		return "registry: unknown (the write outcome was not resolved); the publication stands\n"
-	case service.MaterialRegistryNotApplicable:
-		return ""
 	}
 	return ""
 }

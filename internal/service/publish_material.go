@@ -96,12 +96,13 @@ type MaterialRegistryRequest struct {
 type MaterialRegistryStatus string
 
 const (
-	MaterialRegistryCreated       MaterialRegistryStatus = "created"
-	MaterialRegistryPresent       MaterialRegistryStatus = "present"
-	MaterialRegistryMoved         MaterialRegistryStatus = "moved"
-	MaterialRegistryRefused       MaterialRegistryStatus = "refused"
-	MaterialRegistryUnknown       MaterialRegistryStatus = "unknown"
-	MaterialRegistryNotApplicable MaterialRegistryStatus = "not_applicable"
+	MaterialRegistryCreated    MaterialRegistryStatus = "created"
+	MaterialRegistryPresent    MaterialRegistryStatus = "present"
+	MaterialRegistryMoved      MaterialRegistryStatus = "moved"
+	MaterialRegistryNotGranted MaterialRegistryStatus = "not_granted"
+	MaterialRegistryUnverified MaterialRegistryStatus = "unverified"
+	MaterialRegistryRefused    MaterialRegistryStatus = "refused"
+	MaterialRegistryUnknown    MaterialRegistryStatus = "unknown"
 )
 
 type MaterialRegistryOutcome struct {
@@ -716,20 +717,20 @@ func (coordinator *Coordinator) PublishMaterial(
 func (coordinator *Coordinator) localVaultAlias(
 	ctx context.Context,
 	binding publicationstate.Binding,
-) string {
+) (string, error) {
 	if coordinator.deps.State == nil {
-		return ""
+		return "", nil
 	}
 	selections, err := coordinator.deps.State.VaultSelections(ctx)
 	if err != nil {
-		return ""
+		return "", err
 	}
 	for _, selection := range selections {
 		if selection.Vault == binding.Vault && selection.AccountDID == binding.AccountDID {
-			return selection.Alias
+			return selection.Alias, nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
 func (coordinator *Coordinator) createPublishedRegistry(
@@ -737,16 +738,14 @@ func (coordinator *Coordinator) createPublishedRegistry(
 	proposal MaterialPublishProposal,
 	confirmed publicationstate.SuppliedRepositoryView,
 ) MaterialRegistryOutcome {
-	if confirmed.Origin.Backend != publicationstate.BackendPublicRepo {
-		return MaterialRegistryOutcome{Status: MaterialRegistryNotApplicable}
+	alias, err := coordinator.localVaultAlias(ctx, confirmed.Origin)
+	if err != nil {
+		return MaterialRegistryOutcome{Status: MaterialRegistryUnknown}
 	}
 	outcome, err := proposal.Transport.CreateRegistry(
 		ctx,
 		confirmed.SuppliedContext,
-		MaterialRegistryRequest{
-			Vault: confirmed.Origin.Vault,
-			Alias: coordinator.localVaultAlias(ctx, confirmed.Origin),
-		},
+		MaterialRegistryRequest{Vault: confirmed.Origin.Vault, Alias: alias},
 	)
 	if err != nil {
 		if outcome.Status == "" {

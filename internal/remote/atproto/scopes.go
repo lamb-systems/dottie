@@ -180,7 +180,7 @@ func RequestedLoginScopes() []string {
 func HasRegistryScope(granted []string) bool {
 	registry := "repo:" + publication.RegistryNSID
 	for _, scope := range granted {
-		if scope == registry || strings.HasPrefix(scope, "transition:") {
+		if scope == registry || scope == "transition:generic" {
 			return true
 		}
 	}

@@ -108,6 +108,7 @@ type ATProtoMaterialConfig struct {
 	Reader          atproto.RevisionReader
 	Transport       atproto.Transport
 	BlobUploadLimit int64
+	RegistryGranted bool
 }
 
 type ATProtoMaterialTransport struct {
@@ -116,6 +117,7 @@ type ATProtoMaterialTransport struct {
 	reader          atproto.RevisionReader
 	transport       atproto.Transport
 	blobUploadLimit int64
+	registryGranted bool
 	prepared        *atprotoMaterialPreparedWrites
 }
 
@@ -123,7 +125,8 @@ func NewATProtoMaterialTransport(config ATProtoMaterialConfig) (*ATProtoMaterial
 	transport := &ATProtoMaterialTransport{
 		binding: config.Binding, did: config.DID, reader: config.Reader,
 		transport: config.Transport, blobUploadLimit: config.BlobUploadLimit,
-		prepared: &atprotoMaterialPreparedWrites{writes: make(map[string][]byte)},
+		registryGranted: config.RegistryGranted,
+		prepared:        &atprotoMaterialPreparedWrites{writes: make(map[string][]byte)},
 	}
 	if err := transport.join(); err != nil {
 		return nil, err
@@ -334,23 +337,26 @@ func (transport *ATProtoMaterialTransport) CreateRegistry(
 	if request.Vault != transport.binding.Vault {
 		return MaterialRegistryOutcome{}, atprotoMaterialRefusal(ErrATProtoMaterialRegistry, "vault", nil)
 	}
+	if !transport.registryGranted {
+		return MaterialRegistryOutcome{Status: MaterialRegistryNotGranted}, nil
+	}
+	digest, err := atprotoMaterialCommitDigest(expected)
+	if err != nil {
+		return MaterialRegistryOutcome{}, atprotoMaterialRefusal(ErrATProtoMaterialRegistry, "context", err)
+	}
 	revision, err := transport.reader.Read(ctx, transport.did)
 	if err != nil {
 		return MaterialRegistryOutcome{}, err
 	}
-	if revision.Rev() != expected.RepositoryRevision {
+	if revision.Rev() != expected.RepositoryRevision || revision.CommitCID() != digest {
 		return MaterialRegistryOutcome{Status: MaterialRegistryMoved}, nil
 	}
 	_, present, err := atprotoMaterialRegistry(revision)
 	if err != nil {
-		return MaterialRegistryOutcome{Status: MaterialRegistryRefused}, err
+		return MaterialRegistryOutcome{Status: MaterialRegistryUnverified}, err
 	}
 	if present {
 		return MaterialRegistryOutcome{Status: MaterialRegistryPresent}, nil
-	}
-	swapCommit, err := atprotoMaterialCommitDigest(expected)
-	if err != nil {
-		return MaterialRegistryOutcome{}, atprotoMaterialRefusal(ErrATProtoMaterialRegistry, "context", err)
 	}
 	entry := publication.RegistryEntry{
 		Vault: request.Vault,
@@ -370,7 +376,7 @@ func (transport *ATProtoMaterialTransport) CreateRegistry(
 	}
 	body, err := json.Marshal(atprotoMaterialApplyWrites{
 		Repo:       transport.did,
-		SwapCommit: swapCommit,
+		SwapCommit: digest,
 		Writes: []atprotoMaterialWrite{{
 			Type:       atprotoMaterialCreateAction,
 			Collection: publication.RegistryNSID,
@@ -381,7 +387,7 @@ func (transport *ATProtoMaterialTransport) CreateRegistry(
 	if err != nil {
 		return MaterialRegistryOutcome{}, atprotoMaterialRefusal(ErrATProtoMaterialRegistry, "request", err)
 	}
-	status, _, err := transport.transport.Do(
+	status, response, err := transport.transport.Do(
 		ctx,
 		"POST",
 		atprotoMaterialApplyEndpoint,
@@ -396,6 +402,9 @@ func (transport *ATProtoMaterialTransport) CreateRegistry(
 		return MaterialRegistryOutcome{Status: MaterialRegistryRefused}, errors.New(
 			"the provider refused the vault registry write",
 		)
+	}
+	if err := atprotoMaterialCommitReference(response); err != nil {
+		return MaterialRegistryOutcome{Status: MaterialRegistryUnknown}, err
 	}
 	return MaterialRegistryOutcome{Status: MaterialRegistryCreated}, nil
 }

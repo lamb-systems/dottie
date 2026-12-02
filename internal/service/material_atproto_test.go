@@ -532,7 +532,7 @@ func newATProtoMaterialTransport(
 	t.Helper()
 	transport, err := NewATProtoMaterialTransport(ATProtoMaterialConfig{
 		Binding: binding, DID: did, Reader: repository.readerFor(did),
-		Transport: repository, BlobUploadLimit: atprotoMaterialUploadCap,
+		Transport: repository, BlobUploadLimit: atprotoMaterialUploadCap, RegistryGranted: true,
 	})
 	require.NoError(t, err)
 	return transport
@@ -727,6 +727,29 @@ func TestMaterialATProtoGenesisPublishesThroughCoordinator(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, present)
 	assert.Equal(t, result.Floor, floor)
+}
+
+func TestMaterialATProtoSkipsTheRegistryWithoutTheGrant(t *testing.T) {
+	ctx := context.Background()
+	binding := atprotoMaterialBinding(atprotoMaterialDID)
+	repository := newATProtoMaterialRepository(t, atprotoMaterialDID)
+	transport := newATProtoMaterialTransport(t, binding, atprotoMaterialDID, repository)
+	transport.registryGranted = false
+	doBefore := repository.doCount()
+
+	outcome, err := transport.CreateRegistry(
+		ctx,
+		publicationstate.SuppliedContext{RepositoryRevision: "rev", RepositoryDigest: []byte("digest")},
+		MaterialRegistryRequest{
+			Vault: binding.Vault,
+		})
+	require.NoError(t, err)
+	assert.Equal(t, MaterialRegistryNotGranted, outcome.Status)
+	assert.Equal(t, doBefore, repository.doCount(), "an ungranted session contacted the provider")
+	assert.Empty(
+		t,
+		repository.record(atproto.RecordKey{Collection: publication.RegistryNSID, RKey: materialRegistryKey}),
+	)
 }
 
 func TestMaterialATProtoSuccessorFencesPreviousCommit(t *testing.T) {
@@ -1067,7 +1090,7 @@ func TestMaterialATProtoRefusesIdentityMismatch(t *testing.T) {
 		repository := newATProtoMaterialRepository(t, atprotoMaterialOtherDID)
 		_, err := NewATProtoMaterialTransport(ATProtoMaterialConfig{
 			Binding: binding, DID: atprotoMaterialOtherDID, Reader: repository.reader(),
-			Transport: repository, BlobUploadLimit: atprotoMaterialUploadCap,
+			Transport: repository, BlobUploadLimit: atprotoMaterialUploadCap, RegistryGranted: true,
 		})
 		require.ErrorIs(t, err, ErrATProtoMaterialIdentity)
 		assert.Equal(t, 0, repository.doCount())
@@ -1080,7 +1103,7 @@ func TestMaterialATProtoRefusesIdentityMismatch(t *testing.T) {
 		substituted.AccountDID = atprotoMaterialDID
 		_, err := NewATProtoMaterialTransport(ATProtoMaterialConfig{
 			Binding: substituted, DID: atprotoMaterialOtherDID, Reader: repository.reader(),
-			Transport: repository, BlobUploadLimit: atprotoMaterialUploadCap,
+			Transport: repository, BlobUploadLimit: atprotoMaterialUploadCap, RegistryGranted: true,
 		})
 		requireATProtoMaterialRefusal(t, err, ErrATProtoMaterialIdentity, "identity")
 		assert.Equal(t, 0, repository.doCount())
@@ -1092,7 +1115,7 @@ func TestMaterialATProtoRefusesIdentityMismatch(t *testing.T) {
 		mismatched.Repository = "at://" + atprotoMaterialOtherDID
 		_, err := NewATProtoMaterialTransport(ATProtoMaterialConfig{
 			Binding: mismatched, DID: atprotoMaterialDID, Reader: repository.reader(),
-			Transport: repository, BlobUploadLimit: atprotoMaterialUploadCap,
+			Transport: repository, BlobUploadLimit: atprotoMaterialUploadCap, RegistryGranted: true,
 		})
 		require.ErrorIs(t, err, ErrATProtoMaterialIdentity)
 		assert.Equal(t, 0, repository.doCount())
@@ -1104,7 +1127,7 @@ func TestMaterialATProtoRefusesIdentityMismatch(t *testing.T) {
 		zeroVault.Vault = [32]byte{}
 		_, err := NewATProtoMaterialTransport(ATProtoMaterialConfig{
 			Binding: zeroVault, DID: atprotoMaterialDID, Reader: repository.reader(),
-			Transport: repository, BlobUploadLimit: atprotoMaterialUploadCap,
+			Transport: repository, BlobUploadLimit: atprotoMaterialUploadCap, RegistryGranted: true,
 		})
 		require.ErrorIs(t, err, ErrATProtoMaterialIdentity)
 		assert.Equal(t, 0, repository.doCount())
@@ -1115,7 +1138,7 @@ func TestMaterialATProtoRefusesIdentityMismatch(t *testing.T) {
 		repository.setRecords(t, atprotoMaterialGenesisRecords(t, atprotoMaterialBinding(atprotoMaterialOtherDID)))
 		transport, err := NewATProtoMaterialTransport(ATProtoMaterialConfig{
 			Binding: binding, DID: atprotoMaterialDID, Reader: repository.readerFor(atprotoMaterialDID),
-			Transport: repository, BlobUploadLimit: atprotoMaterialUploadCap,
+			Transport: repository, BlobUploadLimit: atprotoMaterialUploadCap, RegistryGranted: true,
 		})
 		require.NoError(t, err)
 		view, viewErr := transport.ReadView(ctx)

@@ -942,24 +942,24 @@ func TestPullResolvesALocalAliasWithoutContactingTheProvider(t *testing.T) {
 }
 
 func TestPullResolvesAPublishedAliasAndStillRefusesItForNonInteractive(t *testing.T) {
-	fixture := newPullTestFixture(t)
-	fixture.configure(t, "")
-	reader := &pullTestReader{view: fixture.view(), payloads: fixture.payloads()}
-	vaults := func(context.Context, *urfave.Command, pushSession) (service.PublishedVault, error) {
-		return service.PublishedVault{
-			Vault: fixture.binding.Vault,
-			Registry: service.PublishedRegistry{
-				Status: service.RegistryVerified,
-				Vaults: []publication.RegistryEntry{{
-					Vault: fixture.binding.Vault,
-					Head:  publication.HeadNSID + "/self",
-					Alias: "work",
-				}},
-			},
-		}, nil
-	}
-	run := func(args ...string) (int, string, string) {
+	run := func(t *testing.T, args ...string) (int, string, string) {
 		t.Helper()
+		fixture := newPullTestFixture(t)
+		fixture.configure(t, "")
+		reader := &pullTestReader{view: fixture.view(), payloads: fixture.payloads()}
+		vaults := func(context.Context, *urfave.Command, pushSession) (service.PublishedVault, error) {
+			return service.PublishedVault{
+				Vault: fixture.binding.Vault,
+				Registry: service.PublishedRegistry{
+					Status: service.RegistryVerified,
+					Vaults: []publication.RegistryEntry{{
+						Vault: fixture.binding.Vault,
+						Head:  publication.HeadNSID + "/self",
+						Alias: "work",
+					}},
+				},
+			}, nil
+		}
 		var stdout, stderr bytes.Buffer
 		code := 0
 		command := newPullTestCommandWithVaults(
@@ -978,23 +978,57 @@ func TestPullResolvesAPublishedAliasAndStillRefusesItForNonInteractive(t *testin
 		code = runPullForTest(command, &code, args...)
 		return code, stdout.String(), stderr.String()
 	}
-	code, stdout, stderr := run("--did", pullTestDID, "--vault", "work")
-	require.Equal(t, 0, code, stderr)
-	assert.Contains(
-		t,
-		stdout,
-		"vault: "+pullTestVaultHex()+" (resolved from the published alias work)",
-	)
 
-	code, stdout, stderr = run("--did", pullTestDID, "--vault", "work", "--non-interactive")
-	require.Equal(t, 3, code)
-	assert.Contains(t, stderr, "will not act on a vault chosen by a published alias")
-	assert.Contains(t, stderr, "nothing was changed")
-	assert.NotContains(t, stdout, "pull: first-use")
-	state, err := os.Stat(fixture.paths.PublicationStateDir())
-	if err == nil {
-		assert.NotNil(t, state, "a refused unattended run left a state directory")
-	}
+	t.Run("reviewed run resolves it", func(t *testing.T) {
+		code, stdout, stderr := run(t, "--did", pullTestDID, "--vault", "work")
+		require.Equal(t, 0, code, stderr)
+		assert.Contains(
+			t,
+			stdout,
+			"vault: "+pullTestVaultHex()+" (resolved from the published alias work)",
+		)
+	})
+
+	t.Run("unattended run refuses before provisioning", func(t *testing.T) {
+		fixture := newPullTestFixture(t)
+		fixture.configure(t, "")
+		reader := &pullTestReader{view: fixture.view(), payloads: fixture.payloads()}
+		vaults := func(context.Context, *urfave.Command, pushSession) (service.PublishedVault, error) {
+			return service.PublishedVault{
+				Vault: fixture.binding.Vault,
+				Registry: service.PublishedRegistry{
+					Status: service.RegistryVerified,
+					Vaults: []publication.RegistryEntry{{
+						Vault: fixture.binding.Vault,
+						Head:  publication.HeadNSID + "/self",
+						Alias: "work",
+					}},
+				},
+			}, nil
+		}
+		var stdout, stderr bytes.Buffer
+		code := 0
+		command := newPullTestCommandWithVaults(
+			t,
+			fixture,
+			&stdout,
+			&stderr,
+			&code,
+			pullTestSession(),
+			nil,
+			reader,
+			nil,
+			pushTestDIDs(pullTestDID),
+			vaults,
+		)
+		code = runPullForTest(command, &code, "--did", pullTestDID, "--vault", "work", "--non-interactive")
+		require.Equal(t, 3, code)
+		assert.Contains(t, stderr.String(), "will not act on a vault chosen by a published alias")
+		assert.Contains(t, stderr.String(), "nothing was changed")
+		assert.NotContains(t, stdout.String(), "pull: first-use")
+		assert.NoDirExists(t, fixture.paths.PublicationStateDir())
+		assert.NoFileExists(t, filepath.Join(fixture.paths.AppStateDir(), "state.db"))
+	})
 }
 
 func TestPullRefusesAnAliasThatResolvesNowhere(t *testing.T) {

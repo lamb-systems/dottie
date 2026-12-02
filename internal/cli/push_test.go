@@ -554,6 +554,77 @@ func TestPushRendersEveryRegistryOutcomeOnACommittedPublication(t *testing.T) {
 	}
 }
 
+type noVaultSelectionSource struct{}
+
+func (noVaultSelectionSource) ResolveSelection(
+	context.Context,
+	service.VaultSelection,
+) (service.VaultSelection, error) {
+	return service.VaultSelection{}, service.ErrNoVaultSelection
+}
+
+type vaultSelectionStub struct {
+	selection service.VaultSelection
+	requested service.VaultSelection
+}
+
+func (stub *vaultSelectionStub) ResolveSelection(
+	_ context.Context,
+	requested service.VaultSelection,
+) (service.VaultSelection, error) {
+	stub.requested = requested
+	return stub.selection, nil
+}
+
+func TestPushTreatsAnExplicitSelectorAsRequiredAndAnOmittedOneAsFallback(t *testing.T) {
+	fixture := newPullTestFixture(t)
+	fixture.accept(t)
+	directory := fixture.paths.PublicationStateDir()
+	ctx := context.Background()
+
+	omitted, err := resolvePublicationSelection(
+		ctx,
+		noVaultSelectionSource{},
+		service.VaultSelection{},
+		directory,
+		fixture.binding.AccountDID,
+	)
+	require.NoError(t, err)
+	assert.Equal(t, fixture.binding.Vault, omitted.Vault)
+	assert.Equal(t, pullVaultFromBinding, omitted.Origin)
+
+	explicit, err := resolvePublicationSelection(
+		ctx,
+		noVaultSelectionSource{},
+		service.VaultSelection{Alias: "missing"},
+		directory,
+		fixture.binding.AccountDID,
+	)
+	require.ErrorIs(t, err, service.ErrNoVaultSelection)
+	assert.Equal(t, resolvedVault{}, explicit)
+
+	stub := &vaultSelectionStub{selection: service.VaultSelection{
+		Vault: [32]byte{0x62}, DeviceID: "device-a", Alias: "work",
+	}}
+	resolved, err := resolvePublicationSelection(
+		ctx,
+		stub,
+		service.VaultSelection{Alias: "work"},
+		directory,
+		fixture.binding.AccountDID,
+	)
+	require.NoError(t, err)
+	assert.Equal(t, [32]byte{0x62}, resolved.Vault)
+	assert.Equal(t, "work", resolved.Alias)
+	assert.Equal(t, pullVaultFromAlias, resolved.Origin)
+	assert.Equal(
+		t,
+		fixture.binding.AccountDID,
+		stub.requested.AccountDID,
+		"the alias was not scoped to the account",
+	)
+}
+
 func TestPushConfirmsARePreparedProposalAfterStateChanged(t *testing.T) {
 	fixture := newPublicationPushTestFixture(t)
 	var stdout, stderr bytes.Buffer

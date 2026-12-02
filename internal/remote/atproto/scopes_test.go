@@ -55,6 +55,7 @@ func TestHasRegistryScopeSeparatesAGrantFromThePublicationProfile(t *testing.T) 
 		{name: "explicit registry", granted: append(VaultScopes(), RegistryScopes()...), want: true},
 		{name: "requested login set", granted: RequestedLoginScopes(), want: true},
 		{name: "transition grant", granted: []string{"atproto", "transition:generic"}, want: true},
+		{name: "transition grant for another service", granted: []string{"atproto", "transition:chat.bsky"}},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {

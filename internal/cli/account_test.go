@@ -155,6 +155,54 @@ func TestAccountBootstrapRecordsAPublishedAlias(t *testing.T) {
 	assert.Contains(t, output, "bootstrap recorded no local vault")
 }
 
+func TestAccountBootstrapRecordsAnAliasWhenTheDIDComesFromAHandle(t *testing.T) {
+	store, err := state.Open(platform.Paths{StateHome: t.TempDir()})
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, store.Close()) })
+	coordinator, err := service.NewCoordinator(service.Dependencies{
+		State: store,
+		Clock: func() time.Time { return time.Unix(1_800_000_000, 0) },
+	})
+	require.NoError(t, err)
+	const did = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa"
+	command := &urfave.Command{
+		Name: "bootstrap",
+		Flags: []urfave.Flag{
+			&urfave.StringFlag{Name: "vault-name"},
+			&urfave.StringFlag{Name: "did"},
+			&urfave.StringFlag{Name: "handle"},
+			&urfave.StringFlag{Name: "alias"},
+		},
+		Action: func(ctx context.Context, command *urfave.Command) error {
+			if err := command.Set("did", did); err != nil {
+				return err
+			}
+			alias, fromName, err := bootstrapAlias(command)
+			require.NoError(t, err)
+			result, err := coordinator.InitializeVault(ctx, service.BootstrapRequest{
+				VaultName:     command.String("vault-name"),
+				DeviceID:      "root-device",
+				Alias:         alias,
+				AliasFromName: fromName,
+				AccountDID:    command.String("did"),
+			})
+			require.NoError(t, err)
+			assert.Equal(t, "main", result.Alias)
+			assert.False(t, result.AliasDropped)
+			return nil
+		},
+	}
+	require.NoError(t, command.Run(
+		context.Background(),
+		[]string{"bootstrap", "--vault-name", "main", "--handle", "you.example.com"},
+	))
+	selections, err := store.VaultSelections(context.Background())
+	require.NoError(t, err)
+	require.Len(t, selections, 1)
+	assert.Equal(t, "main", selections[0].Alias)
+	assert.Equal(t, did, selections[0].AccountDID)
+}
+
 func TestAccountBootstrapDropsAConflictingDefaultAlias(t *testing.T) {
 	store, err := state.Open(platform.Paths{StateHome: t.TempDir()})
 	require.NoError(t, err)

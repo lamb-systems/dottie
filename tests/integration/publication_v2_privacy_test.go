@@ -184,7 +184,7 @@ func newPublicationPrivacyFixture(
 		DID:             publicationPrivacyDID,
 		Reader:          revisionReader,
 		Transport:       transport,
-		BlobUploadLimit: publicationPrivacyBlobLimit,
+		BlobUploadLimit: publicationPrivacyBlobLimit, RegistryGranted: true,
 	})
 	require.NoError(t, err)
 	blobs := atproto.BlobReader{Transport: pds, Budgets: atproto.DefaultBudgets()}

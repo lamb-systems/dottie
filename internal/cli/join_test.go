@@ -230,7 +230,7 @@ func (gate *joinGate) pushSources(ctx context.Context) (publicationPushSources, 
 	}
 	adapter, err := service.NewATProtoMaterialTransport(service.ATProtoMaterialConfig{
 		Binding: binding, DID: joinGateDID, Reader: gate.revisionReader(), Transport: gate.pds,
-		BlobUploadLimit: int64(publication.MaxBlobBytes),
+		BlobUploadLimit: int64(publication.MaxBlobBytes), RegistryGranted: true,
 	})
 	if err != nil {
 		closeStore()
@@ -265,7 +265,7 @@ func (gate *joinGate) pullRemotes(
 ) (pullRemote, error) {
 	adapter, err := service.NewATProtoMaterialTransport(service.ATProtoMaterialConfig{
 		Binding: binding, DID: joinGateDID, Reader: gate.revisionReader(), Transport: gate.pds,
-		BlobUploadLimit: int64(publication.MaxBlobBytes),
+		BlobUploadLimit: int64(publication.MaxBlobBytes), RegistryGranted: true,
 	})
 	if err != nil {
 		return pullRemote{}, err

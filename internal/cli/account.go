@@ -248,6 +248,10 @@ func productionBootstrapFactory(openKeyring accountKeyringFactory, env func(stri
 			}
 			return nil, func() {}, err
 		}
+		if err := command.Set("did", identity.DID); err != nil {
+			closeResources()
+			return nil, func() {}, err
+		}
 		session, err := client.LoadSession(ctx, identity.DID)
 		if err != nil {
 			closeResources()

@@ -132,8 +132,10 @@ discloses the vault fingerprint, the repository-internal location of its head as
 and the label the owner chose for it. It carries no account identifier of its own: the record lives in
 the account's repository, and a location relative to that repository cannot name another account at
 all, so cross-account redirection is not a case the reader refuses but a case the record cannot
-express. An alias is published the moment the registry is, is chosen by the owner, and is the one
-free-text field in a v2 record; do not put a secret in it. Each segment also
+express. An alias is published with the registry that carries it, is chosen by the owner, and is
+arbitrary text the owner supplies, like a target id or a path; it is not a place for a secret. The
+registry also makes the set of a vault's aliases enumerable, which is new even though each head was
+already public. Each segment also
 discloses its target id, its portable root of base, relative path and kind when it has one, and its
 form. A file-set segment discloses every file path, mode, size and blob CID, although not the file
 content in the record itself; the blobs are plaintext. A packed segment discloses one blob CID and
@@ -152,12 +154,13 @@ allowlist and a fixed unknown label before it can reach output.
 Discovery reads the registry record when the session holds the `repo:` grant for
 `systems.lamb.dottie.vaultRegistryV2`, and falls back to the single head at `self` when it does not.
 That grant is requested at sign-in and deliberately not required, so a session without it keeps
-publishing, pulling and syncing exactly as before and reports the registry as unavailable rather than
-as absent. The distinction matters: `sync.getRepo` is scope-filtered, so a filtered response and an
-account that never wrote a registry look identical, and treating the first as the second is what would
-let a missing grant read as "this account has no registry". A registry record that is present but
-malformed, or whose entry points at a head this build cannot verify, is refused rather than ignored,
-so corrupting one record cannot silently downgrade discovery.
+publishing, pulling and syncing exactly as before. The decision is the client's alone: it consults its
+own grant before reading anything, and a session without the grant reports the registry as unavailable
+rather than absent, without asking the provider and without then treating whatever it received as
+evidence of absence. The same predicate gates the write, so a session without the grant never sends a
+registry write and says so instead. A registry record that is present but malformed, or whose entry
+points at a head this build cannot verify, is refused rather than ignored, so corrupting one record
+cannot silently downgrade discovery.
 
 A client cannot observe hosted provider logs or server-side storage. An owner-authorized read-only
 observation on a disposable identity found that `com.atproto.sync.listBlobs` required an
@@ -257,9 +260,9 @@ only locally recorded vaults, not multiple published vaults on one account.
 
 `--alias` records a label for `--vault`, stored with the account that recorded it so it cannot select a
 vault recorded under another. It defaults to the vault name when that name is already a legal alias. An
-alias is published in the registry, so it is public the moment a publication writes one; it is the one
-free-text field in a v2 record and must not carry a secret. Its uniqueness is per account, which is why
-the local selection refuses an alias without one.
+alias is published in the registry when the publication that creates the registry writes it, so it is
+public from then on and must not carry a secret. Its uniqueness is per account, which is why the local
+selection refuses an alias without one.
 
 Bootstrap mints no secret for offline use, prints none and flushes none, and it stores nothing it
 could later re-derive the identity from. A local selection failure exits 3 with

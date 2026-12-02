@@ -362,7 +362,12 @@ func newPublicationTwoMachineFixture(t *testing.T) *publicationTwoMachineFixture
 		Repository: "at://" + publicationTwoMachineDID, Vault: [32]byte{0x74, 0x77, 0x6f},
 	}
 	adapter, err := service.NewATProtoMaterialTransport(service.ATProtoMaterialConfig{
-		Binding: binding, DID: publicationTwoMachineDID, Reader: reader, Transport: pds, BlobUploadLimit: 1 << 20,
+		Binding:         binding,
+		DID:             publicationTwoMachineDID,
+		Reader:          reader,
+		Transport:       pds,
+		BlobUploadLimit: 1 << 20,
+		RegistryGranted: true,
 	})
 	require.NoError(t, err)
 	session := &atproto.Session{DID: publicationTwoMachineDID, Scopes: atproto.VaultScopes()}

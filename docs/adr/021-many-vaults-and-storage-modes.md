@@ -70,16 +70,19 @@ A vault's identity is a 32-byte fingerprint, which nobody should have to type. E
 accepted.
 
 - **The alias is chosen locally and then published.** `account bootstrap` records it in the local vault
-  selection, and the next push writes it into the registry entry. A machine therefore knows its own aliases
-  without a network round trip, and other machines learn them from the registry.
+  selection, and the publication that creates the registry writes it into that entry. A machine therefore
+  knows its own aliases without a network round trip, and other machines learn them from the registry.
+  Since this rollout creates the registry once and never rewrites it, an alias recorded after the record
+  exists stays local. Publishing it would mean rewriting a published index, which item 3 owns.
 - **A local alias wins over a published one.** A record can relabel a vault for machines that have not
   chosen a label; it cannot change what this machine's alias already means.
 - **The fingerprint always wins over an alias.** A `--vault` value that parses as a 32-byte fingerprint is
   never treated as an alias, and aliases are capped short enough that a fingerprint can never be one.
 - **Every resolution prints the fingerprint.** `--vault main` reports the vault it resolved to and where
   the alias came from, so a surprising mapping is visible without inspecting the repository.
-- **Ambiguity refuses.** Two entries claiming one alias, or an alias that matches nothing, refuses and
-  lists the aliases that do exist rather than guessing.
+- **Ambiguity refuses.** Two entries claiming one alias, or an alias that matches nothing, refuses rather
+  than guessing. A local alias is unique per account, and a published registry that names one alias twice
+  does not verify at all.
 
 The alias is a label, never authority: it changes no key, grants no access, and cannot point outside the
 account's own vaults, because a registry entry names a head inside this repository and its fingerprint must

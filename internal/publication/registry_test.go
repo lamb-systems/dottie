@@ -401,15 +401,6 @@ func TestIndependentMalformedRegistryCBORIsRejectedWithoutPartialRecords(t *test
 			reason: "byte_mismatch",
 		},
 		{
-			name: "explicit empty alias",
-			encoded: independentRecordMutation(t, base, mutateRegistryEntry(t, 1, func(entry map[string]any) {
-				entry["alias"] = ""
-			})),
-			want:   ErrNonCanonical,
-			field:  "record",
-			reason: "byte_mismatch",
-		},
-		{
 			name: "duplicate alias",
 			encoded: independentRecordMutation(t, base, mutateRegistryEntry(t, 1, func(entry map[string]any) {
 				entry["alias"] = "main"

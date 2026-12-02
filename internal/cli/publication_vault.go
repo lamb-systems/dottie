@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	urfave "github.com/urfave/cli/v3"
 
@@ -128,6 +129,9 @@ func resolvePublicationSelection(
 	if !errors.Is(err, service.ErrNoVaultSelection) && !errors.Is(err, service.ErrAmbiguousVaultSelection) {
 		return resolvedVault{}, err
 	}
+	if requested.Vault != ([32]byte{}) || requested.Alias != "" {
+		return resolvedVault{}, err
+	}
 	stored, bindingErr := publicationstate.ReadBinding(directory)
 	if bindingErr != nil || stored.Vault == ([32]byte{}) || stored.AccountDID != accountDID {
 		return resolvedVault{}, err
@@ -221,11 +225,7 @@ func resolvePublishedAliasVault(
 	if err != nil {
 		return resolvedVault{}, publishedVaultFailure(command, label, err)
 	}
-	finding := pullFinding{Kind: pullFindingUnreadable, Reason: pullReasonHead}
 	if published.Registry.Status != service.RegistryVerified {
-		if err := writeCommandOutput(command, renderPullFinding(finding)); err != nil {
-			return resolvedVault{}, err
-		}
 		return resolvedVault{}, urfave.Exit(
 			label+" refused: no local vault records the alias "+escapeField(selector.Alias)+
 				", and the published registry is unavailable; sign in again to grant "+publication.RegistryNSID+
@@ -244,9 +244,6 @@ func resolvePublishedAliasVault(
 			Directory: paths.PublicationStateDir(),
 		}, nil
 	}
-	if err := writeCommandOutput(command, renderPullFinding(finding)); err != nil {
-		return resolvedVault{}, err
-	}
 	return resolvedVault{}, urfave.Exit(
 		label+" refused: no local vault and no published registry entry carries the alias "+
 			escapeField(selector.Alias)+"; pass the 32-byte fingerprint; nothing was changed",
@@ -259,6 +256,9 @@ func resolveLocalVaultAlias(
 	alias, accountDID string,
 	paths platform.Paths,
 ) ([32]byte, error) {
+	if _, err := os.Lstat(filepath.Join(paths.AppStateDir(), "state.db")); err != nil {
+		return [32]byte{}, service.ErrNoVaultSelection
+	}
 	store, err := state.Open(paths)
 	if err != nil {
 		return [32]byte{}, err
