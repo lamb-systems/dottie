@@ -1,6 +1,9 @@
 # 010 — Spaces stays out of scope, with a dated reassessment
 
-Status: accepted, 2026-10-31.
+Status: accepted, 2026-10-31. Superseded in part by ADR 021, which admits spaces as a per-vault storage
+mode and replaces the single-published-vault rule this record assumed. Its two standing constraints
+survive: end-to-end encryption is still required before any vault may claim confidentiality, and a
+private vault must never silently fall back to public storage.
 
 ## Context
 
