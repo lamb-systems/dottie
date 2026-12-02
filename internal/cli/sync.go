@@ -545,7 +545,7 @@ func runSyncCommand(
 			3,
 		)
 	}
-	vault, err := resolvePublicationVault(ctx, command, "sync", vaults, session, override, paths.PublicationStateDir())
+	vault, err := resolvePublicationVault(ctx, command, "sync", vaults, session, override, paths)
 	if err != nil {
 		return err
 	}
@@ -556,9 +556,9 @@ func runSyncCommand(
 		AccountDID: did.String(), Backend: publicationstate.BackendPublicRepo,
 		Repository: "at://" + did.String(), Vault: vault.Vault,
 	}
-	inspection, err := publicationstate.Inspect(ctx, paths.PublicationStateDir(), binding)
+	inspection, err := publicationstate.Inspect(ctx, vault.Directory, binding)
 	if err != nil {
-		writeRebuildRequiredHint(command, err, paths.PublicationStateDir())
+		writeRebuildRequiredHint(command, err, vault.Directory)
 		if publicationPositionAbsent(err) {
 			return syncNewcomerRefusal(command, pullStoreReason(err))
 		}
@@ -686,7 +686,7 @@ func runSyncCommand(
 		guard, guardErr := openPullApplyJournalGuard(
 			ctx,
 			command,
-			preparation.Sources.Paths.PublicationStateDir(),
+			preparation.Sources.stateDir(),
 			"sync",
 		)
 		if guardErr != nil {

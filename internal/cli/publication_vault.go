@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 
 	urfave "github.com/urfave/cli/v3"
 
+	"github.com/lamb-systems/dottie/internal/platform"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
 	"github.com/lamb-systems/dottie/internal/remote/atproto"
 	"github.com/lamb-systems/dottie/internal/service"
@@ -24,8 +26,55 @@ type vaultSelectionSource interface {
 }
 
 type resolvedVault struct {
-	Vault  [32]byte
-	Origin string
+	Vault     [32]byte
+	Origin    string
+	Directory string
+}
+
+var (
+	errNoLocalVault        = errors.New("no local publication vault is recorded")
+	errAmbiguousLocalVault = errors.New("the local publication state holds several vaults; pass --vault")
+)
+
+type publicationStateLayout struct {
+	paths       platform.Paths
+	directories []publicationstate.BindingDirectory
+}
+
+func readPublicationStateLayout(paths platform.Paths) (publicationStateLayout, error) {
+	directories, err := publicationstate.ReadBindingDirectories(paths.PublicationStateDir())
+	if err != nil {
+		return publicationStateLayout{}, err
+	}
+	return publicationStateLayout{paths: paths, directories: directories}, nil
+}
+
+func (layout publicationStateLayout) directoryFor(vault [32]byte) string {
+	for _, entry := range layout.directories {
+		if entry.Binding.Vault == vault {
+			return entry.Directory
+		}
+	}
+	return layout.paths.PublicationStateDir()
+}
+
+func publicationStateDirectoryFor(paths platform.Paths, vault [32]byte) string {
+	directory := paths.PublicationStateDirFor(vault)
+	if info, err := os.Lstat(directory); err == nil && info.IsDir() {
+		return directory
+	}
+	return paths.PublicationStateDir()
+}
+
+func (layout publicationStateLayout) single() (publicationstate.BindingDirectory, error) {
+	switch len(layout.directories) {
+	case 0:
+		return publicationstate.BindingDirectory{}, errNoLocalVault
+	case 1:
+		return layout.directories[0], nil
+	default:
+		return publicationstate.BindingDirectory{}, errAmbiguousLocalVault
+	}
 }
 
 func requestedVaultSelection(command *urfave.Command) (service.VaultSelection, error) {
@@ -67,23 +116,31 @@ func resolvePublicationVault(
 	vaults pullVaultFactory,
 	session pushSession,
 	override [32]byte,
-	directory string,
+	paths platform.Paths,
 ) (resolvedVault, error) {
 	if override != ([32]byte{}) {
-		return resolvedVault{Vault: override}, nil
+		return resolvedVault{Vault: override, Directory: publicationStateDirectoryFor(paths, override)}, nil
 	}
-	stored, err := publicationstate.ReadBinding(directory)
-	if err != nil && !publicationPositionAbsent(err) {
+	layout, err := readPublicationStateLayout(paths)
+	if err != nil {
 		return resolvedVault{}, unreadablePositionExit(command, label, pullStoreReason(err))
 	}
-	if stored.Vault != ([32]byte{}) {
-		return resolvedVault{Vault: stored.Vault, Origin: pullVaultFromBinding}, nil
+	stored, err := layout.single()
+	switch {
+	case err == nil:
+		return resolvedVault{
+			Vault: stored.Binding.Vault, Origin: pullVaultFromBinding, Directory: stored.Directory,
+		}, nil
+	case !errors.Is(err, errNoLocalVault):
+		return resolvedVault{}, urfave.Exit(label+" refused: "+err.Error()+"; nothing was changed", 3)
 	}
 	published, err := vaults(ctx, command, session)
 	if err != nil {
 		return resolvedVault{}, publishedVaultFailure(command, label, err)
 	}
-	return resolvedVault{Vault: published, Origin: pullVaultFromProvider}, nil
+	return resolvedVault{
+		Vault: published, Origin: pullVaultFromProvider, Directory: paths.PublicationStateDir(),
+	}, nil
 }
 
 func publicationPositionAbsent(err error) bool {

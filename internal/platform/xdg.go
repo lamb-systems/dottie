@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -95,6 +96,10 @@ func (p Paths) AppStateDir() string {
 
 func (p Paths) PublicationStateDir() string {
 	return filepath.Join(p.AppStateDir(), "publication-state")
+}
+
+func (p Paths) PublicationStateDirFor(vault [32]byte) string {
+	return filepath.Join(p.PublicationStateDir(), hex.EncodeToString(vault[:]))
 }
 
 func (p Paths) AppCacheDir() string {
