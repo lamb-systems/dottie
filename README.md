@@ -116,11 +116,12 @@ target, or inline GNOME settings. `vaultHeadV2` is the mutable pointer naming th
 `self` for the original vault and at its lowercase-hex fingerprint for an additional one.
 
 `vaultRegistryV2` is a single record at `self` that indexes the vaults: each 32-byte fingerprint, the
-location of its head record inside the repository as `collection/rkey`, and an optional alias. It is
-written by the first committed publication that runs with the registry scope granted, and later
-publications append an entry for a vault that is not listed. Existing entries are never rewritten. An
-account that never runs a publication after signing in with that scope has no registry record, and then
-discovery is the single head at `self`, exactly as before.
+location of its head record inside the repository as `collection/rkey`, and an optional alias. It also
+carries an optional default marker for no-selector discovery. It is written by the first committed
+publication that runs with the registry scope granted, and later publications append an entry for a vault
+that is not listed. Existing entries are never rewritten, and the default is preserved across appends.
+An account that never runs a publication after signing in with that scope has no registry record, and
+then discovery is the single head at `self`, exactly as before.
 
 `pull` reads the head, walks back through the chain, fetches and verifies every payload blob against
 its CID and size, and reads the inline settings straight from the record.
@@ -234,10 +235,11 @@ upside is that losing your machine's keys does not lose the data: your account c
   `position status` resolves local aliases and lists every local binding for the selected account.
 - `account bootstrap` allows a new fingerprint when the account already publishes a different vault and
   the session holds the registry grant. It refuses a fingerprint that is already published, a legacy
-  Dottie publication, or a repository whose heads it cannot classify. The reader and writer understand fingerprint-keyed heads and
-  fingerprint-scoped snapshot keys in the existing collections. Fresh-machine default selection and a
-  per-vault storage mode are designed in `docs/adr/021-many-vaults-and-storage-modes.md` and are not
-  implemented here.
+  Dottie publication, or a repository whose heads it cannot classify. The reader and writer understand
+  fingerprint-keyed heads and fingerprint-scoped snapshot keys in the existing collections. Fresh-machine
+  no-selector discovery uses the registry default when this machine has no local binding; a per-vault
+  storage mode is designed in `docs/adr/021-many-vaults-and-storage-modes.md` and is not implemented
+  here.
 - Concurrent publication from two machines at once is refused rather than merged.
 - No power-loss evidence. Process death, yes. Sudden power loss, untested.
 

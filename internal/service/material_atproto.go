@@ -412,9 +412,25 @@ func (transport *ATProtoMaterialTransport) CreateRegistry(
 	if len(entries) > publication.MaxRegistryVaults {
 		return MaterialRegistryOutcome{Status: MaterialRegistryCapacity}, nil
 	}
+	defaultVault := record.Default
+	if !present {
+		defaultVault = [32]byte{}
+	}
+	if defaultVault == ([32]byte{}) && len(entries) > 1 {
+		for _, entry := range entries {
+			if entry.Head == publication.HeadNSID+"/"+publication.HeadRKeySelf {
+				defaultVault = entry.Vault
+				break
+			}
+		}
+		if defaultVault == ([32]byte{}) {
+			defaultVault = request.Vault
+		}
+	}
 	encoded, err := publication.EncodeRegistry(publication.RegistryRecord{
 		SchemaVersion: publication.SchemaVersion,
 		Vaults:        entries,
+		Default:       defaultVault,
 	})
 	if err != nil {
 		return MaterialRegistryOutcome{}, atprotoMaterialRefusal(ErrATProtoMaterialRegistry, "record", err)

@@ -4,7 +4,7 @@
   "defs": {
     "main": {
       "type": "record",
-      "description": "The v2 vault index. Each entry names a published vault fingerprint and the location of its head record inside this account's repository, as collection/rkey. The registry is an index, never a prerequisite: a chain is readable from its own head, so a missing registry loses discovery and nothing else. It lists public vaults only. A committed publication that runs with the registry grant attempts to create it when absent.",
+      "description": "The v2 vault index. Each entry names a published vault fingerprint and the location of its head record inside this account's repository, as collection/rkey. The registry is an index, never a prerequisite: a chain is readable from its own head, so a missing registry loses discovery and nothing else. It lists public vaults only. The optional default field names the vault a machine with no local binding should select first; it must match a listed vault. A committed publication that runs with the registry grant attempts to create it when absent.",
       "key": "literal:self",
       "record": {
         "type": "object",
@@ -44,6 +44,11 @@
                 }
               }
             }
+          },
+          "default": {
+            "type": "bytes",
+            "minLength": 32,
+            "maxLength": 32
           }
         }
       }

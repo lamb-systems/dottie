@@ -1,8 +1,8 @@
 # 021 — Many vaults per account, and a storage mode per vault
 
 Status: accepted, 2026-12-02. Implemented for the public registry, aliases as selectors, per-vault local
-state and account-scoped selection, and per-vault listing in `status` and `position status`. Not
-implemented: additional public vaults, the per-vault storage mode, and registry defaults. Supersedes
+state and account-scoped selection, per-vault listing in `status` and `position status`, additional
+public vaults, and registry defaults. Not implemented: the per-vault storage mode. Supersedes
 ADR 010's decision that this scope does not implement Spaces, and replaces the single-published-vault
 rule that `account bootstrap` and publication selection enforced. ADR 020's amendments are untouched.
 
@@ -33,7 +33,9 @@ own local state directory, and **its own storage mode: `public` or `spaces`**.
 
 `systems.lamb.dottie.vaultRegistryV2` is a single record at key `self` listing the vaults an account
 publishes: for each, the vault fingerprint, the location of its head record, and optionally an alias.
-Later it carries a default marker, and a storage mode for each vault when a second mode exists.
+It also carries an optional default marker; this build sets it to the original vault when the registry
+lists one, otherwise to the vault that created the registry, and preserves it across appends. A storage
+mode for each vault is added when a second mode exists.
 
 The head location is written **inside the repository** — `collection/rkey`, the same form a record URI uses
 after its authority — rather than as an absolute at-uri. Two reasons, and neither is brevity. Published v2
@@ -175,6 +177,11 @@ Resolution order, unchanged in shape and extended at one point:
 2. the binding recorded on this machine;
 3. the registry's default, **only when the machine holds no binding**;
 4. otherwise refuse as ambiguous, naming `--vault` and the aliases this machine knows.
+
+The default marker is part of the registry record and must name a listed vault. A fresh machine uses it
+only for no-selector discovery; a local binding always wins. A registry with one verified entry and one
+verified head remains selectable without a marker for compatibility; the marker is added when a second
+entry makes discovery ambiguous.
 
 A recorded local binding is never overridden by a remote default. A remote record can say which vault a
 stranger should look at first; it cannot change what this machine has already chosen.

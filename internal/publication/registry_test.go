@@ -191,7 +191,7 @@ func TestIndependentMalformedRegistryCBORIsRejectedWithoutPartialRecords(t *test
 			encoded: independentRecordMutation(
 				t,
 				base,
-				func(value map[string]any) { value["default"] = true },
+				func(value map[string]any) { value["unexpected"] = true },
 			),
 			want:   ErrInvalidRecord,
 			field:  "record",
@@ -581,4 +581,20 @@ func TestRegistryEntryLayoutMatchesTheHeadVault(t *testing.T) {
 
 	_, err = RegistryEntryLayout(RegistryEntry{Vault: vault, Head: SnapshotNSID + "/" + HeadRKeySelf})
 	requireViolation(t, err, ErrInvalidRecord, "head", "collection")
+}
+
+func TestRegistryDefaultRoundTripsAndMustNameAListedVault(t *testing.T) {
+	first, second := fixtureRegistryVaults(2)[0], fixtureRegistryVaults(2)[1]
+	record := RegistryRecord{
+		SchemaVersion: SchemaVersion, Vaults: []RegistryEntry{first, second}, Default: second.Vault,
+	}
+	encoded, err := EncodeRegistry(record)
+	require.NoError(t, err)
+	decoded, err := DecodeRegistry(encoded)
+	require.NoError(t, err)
+	assert.Equal(t, second.Vault, decoded.Default)
+
+	record.Default = [32]byte{0x7f}
+	_, err = EncodeRegistry(record)
+	requireViolation(t, err, ErrInvalidRecord, "default", "vault")
 }

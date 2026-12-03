@@ -581,3 +581,46 @@ func TestResolvePublishedVaultDoesNotInferFromAnIncompleteRegistry(t *testing.T)
 	assert.Equal(t, RegistryVerified, resolved.Registry.Status)
 	assert.Len(t, resolved.Registry.Vaults, 1)
 }
+
+func TestResolvePublishedVaultUsesTheRegistryDefault(t *testing.T) {
+	ctx := context.Background()
+	original := atprotoMaterialBinding(atprotoMaterialDID)
+	extra := original
+	extra.Vault = [32]byte{0x7d, 0x8c}
+	extra.KeyLayout = publication.KeyLayoutExtra
+	records := atprotoMaterialGenesisRecords(t, original)
+	for key, data := range atprotoMaterialGenesisRecords(t, extra) {
+		switch key.Collection {
+		case publication.SnapshotNSID:
+			remote, err := extra.KeyLayout.SnapshotRKey(extra.Vault, key.RKey)
+			require.NoError(t, err)
+			records[atproto.RecordKey{Collection: publication.SnapshotNSID, RKey: remote}] = data
+		case publication.HeadNSID:
+			remote, err := extra.KeyLayout.HeadRKey(extra.Vault)
+			require.NoError(t, err)
+			records[atproto.RecordKey{Collection: publication.HeadNSID, RKey: remote}] = data
+		default:
+			require.FailNowf(t, "unexpected genesis collection", "%q", key.Collection)
+		}
+	}
+	extraHead, err := extra.KeyLayout.HeadRKey(extra.Vault)
+	require.NoError(t, err)
+	records[atprotoMaterialRegistryKey()] = atprotoMaterialRegistryRecord(t, []publication.RegistryEntry{
+		{Vault: original.Vault, Head: publication.HeadNSID + "/" + publication.HeadRKeySelf},
+		{Vault: extra.Vault, Head: publication.HeadNSID + "/" + extraHead},
+	})
+	repository := newATProtoMaterialRepository(t, atprotoMaterialDID)
+	repository.setRecords(t, records)
+	// Re-encode the registry with the extra vault as the default.
+	record, err := publication.DecodeRegistry(records[atprotoMaterialRegistryKey()])
+	require.NoError(t, err)
+	record.Default = extra.Vault
+	encoded, err := publication.EncodeRegistry(record)
+	require.NoError(t, err)
+	records[atprotoMaterialRegistryKey()] = encoded
+	repository.setRecords(t, records)
+	resolved, err := ResolvePublishedVault(ctx, publicationRegistryConfig(repository, publicationRegistrySession()))
+	require.NoError(t, err)
+	assert.Equal(t, extra.Vault, resolved.Vault)
+	assert.Equal(t, publication.KeyLayoutExtra, resolved.KeyLayout)
+}

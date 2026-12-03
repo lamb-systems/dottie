@@ -793,7 +793,7 @@ func TestV2SchemasMatchTheCodecContract(t *testing.T) {
 	)
 	assert.Equal(
 		t,
-		[]string{"schemaVersion", "vaults"},
+		[]string{"default", "schemaVersion", "vaults"},
 		sortedPropertyKeys(registry.Defs["main"].Record.Properties),
 	)
 	assert.Equal(

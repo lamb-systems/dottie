@@ -28,8 +28,9 @@ type PublicationRegistryConfig struct {
 }
 
 type PublishedRegistry struct {
-	Status RegistryStatus
-	Vaults []publication.RegistryEntry
+	Status  RegistryStatus
+	Vaults  []publication.RegistryEntry
+	Default [32]byte
 }
 
 type PublishedVault struct {
@@ -59,6 +60,23 @@ func ResolvePublishedVault(ctx context.Context, config PublicationRegistryConfig
 		heads, _, err := atprotoMaterialHeads(revision)
 		if err != nil {
 			return PublishedVault{}, err
+		}
+		if registry.Default != ([32]byte{}) {
+			_, selfPresent := heads[publication.HeadRKeySelf]
+			for _, entry := range registry.Vaults {
+				if entry.Vault != registry.Default {
+					continue
+				}
+				layout, layoutErr := publication.RegistryEntryLayout(entry)
+				if layoutErr != nil {
+					return PublishedVault{}, atprotoMaterialRefusal(ErrATProtoMaterialView, "registry_head", layoutErr)
+				}
+				if layout == publication.KeyLayoutExtra && !selfPresent {
+					return PublishedVault{Registry: registry}, nil
+				}
+				return PublishedVault{Vault: entry.Vault, KeyLayout: layout, Registry: registry}, nil
+			}
+			return PublishedVault{}, atprotoMaterialRefusal(ErrATProtoMaterialView, "registry_default", nil)
 		}
 		if len(registry.Vaults) != 1 || len(heads) != 1 {
 			return PublishedVault{Registry: registry}, nil
@@ -115,5 +133,5 @@ func publishedRegistryFromRevision(
 	if !present {
 		return PublishedRegistry{Status: RegistryAbsent}, nil
 	}
-	return PublishedRegistry{Status: RegistryVerified, Vaults: record.Vaults}, nil
+	return PublishedRegistry{Status: RegistryVerified, Vaults: record.Vaults, Default: record.Default}, nil
 }

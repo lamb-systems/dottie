@@ -129,7 +129,7 @@ A file-set entry list is strictly more evidence than a packed blob reference, no
 V2 typed repository records are public plaintext metadata. The published head and snapshot records
 disclose the vault and publication identifiers, sequence, parent and CIDs. The registry record
 discloses the vault fingerprint, the repository-internal location of its head as `collection/rkey`,
-and the label the owner chose for it. It carries no account identifier of its own: the record lives in
+the label the owner chose for it, and the default vault selected for machines with no local binding. It carries no account identifier of its own: the record lives in
 the account's repository, and a location relative to that repository cannot name another account at
 all, so cross-account redirection is not a case the reader refuses but a case the record cannot
 express. An alias is published with the registry that carries it, is chosen by the owner, and is

@@ -2044,6 +2044,7 @@ func TestMaterialATProtoCreatesARegistryListingMixedHeads(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, present)
 	assert.Len(t, registry.Vaults, 2)
+	assert.Equal(t, fixture.binding.Vault, registry.Default)
 }
 
 func TestMaterialATProtoExtraLayoutWritesExtraRKeys(t *testing.T) {
@@ -2103,11 +2104,27 @@ func TestMaterialATProtoRegistryAppendsTheExtraVault(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, present)
 	require.Len(t, registry.Vaults, 2)
+	assert.Equal(t, original.binding.Vault, registry.Default)
 	extraHead, err := extra.KeyLayout.HeadRKey(extra.Vault)
 	require.NoError(t, err)
 	assert.Contains(t, registry.Vaults, publication.RegistryEntry{
 		Vault: extra.Vault, Head: publication.HeadNSID + "/" + extraHead,
 	})
+	registry.Default = extra.Vault
+	encoded, err := publication.EncodeRegistry(registry)
+	require.NoError(t, err)
+	original.repository.commitRecord(t, atprotoMaterialRegistryKey(), encoded)
+	third := atprotoMaterialBinding(atprotoMaterialDID)
+	third.Vault = [32]byte{0x33, 0x93}
+	third.KeyLayout = publication.KeyLayoutExtra
+	thirdFixture := newATProtoMaterialFixtureWithBinding(t, third, original.repository)
+	thirdFixture.publish(t)
+	revision, err = original.repository.reader().Read(context.Background(), atprotoMaterialDID)
+	require.NoError(t, err)
+	registry, present, err = atprotoMaterialRegistry(revision)
+	require.NoError(t, err)
+	require.True(t, present)
+	assert.Equal(t, extra.Vault, registry.Default)
 }
 
 func TestMaterialATProtoRefusesAnExtraViewOverAHeadlessOriginalSnapshot(t *testing.T) {
