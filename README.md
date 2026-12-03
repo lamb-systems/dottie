@@ -232,10 +232,10 @@ upside is that losing your machine's keys does not lose the data: your account c
   rewriting that entry. A registry-resolved alias is refused for `pull --non-interactive` and for `sync`, because
   neither has a human reviewing which vault a stranger's record chose. Pass the fingerprint.
   `position status` resolves local aliases and lists every local binding for the selected account.
-- `account bootstrap` still refuses an account that already holds any Dottie publication, the registry
-  record included. The reader and writer understand fingerprint-keyed heads and fingerprint-scoped
-  snapshot keys in the existing collections, but an additional vault can only be published once a local
-  binding or verified registry entry selects it. Bootstrap, fresh-machine default selection and a
+- `account bootstrap` allows a new fingerprint when the account already publishes a different vault and
+  the session holds the registry grant. It refuses a fingerprint that is already published, a legacy
+  Dottie publication, or a repository whose heads it cannot classify. The reader and writer understand fingerprint-keyed heads and
+  fingerprint-scoped snapshot keys in the existing collections. Fresh-machine default selection and a
   per-vault storage mode are designed in `docs/adr/021-many-vaults-and-storage-modes.md` and are not
   implemented here.
 - Concurrent publication from two machines at once is refused rather than merged.

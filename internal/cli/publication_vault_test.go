@@ -682,7 +682,7 @@ func TestOpenPublicationPushSourcesAcceptsAnExtraBindingBeforeTheKeyring(t *test
 	_, err := openPublicationPushSources(
 		context.Background(),
 		&urfave.Command{},
-		pushSession{Session: &atproto.Session{DID: pushTestDID, Scopes: atproto.VaultScopes()}},
+		pushSession{Session: &atproto.Session{DID: pushTestDID, Scopes: atproto.RequestedLoginScopes()}},
 		service.VaultSelection{},
 		openKeyring,
 		os.Getenv,

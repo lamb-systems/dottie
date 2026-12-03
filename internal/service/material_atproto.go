@@ -266,6 +266,9 @@ func (transport *ATProtoMaterialTransport) PrepareWrites(
 	if err != nil {
 		return MaterialPreparedWrites{}, err
 	}
+	if err := transport.validateGenesis(ctx, batch); err != nil {
+		return MaterialPreparedWrites{}, err
+	}
 	secret, err := transport.prepared.retain(body)
 	if err != nil {
 		return MaterialPreparedWrites{}, atprotoMaterialRefusal(ErrATProtoMaterialPrepared, "secret", err)
@@ -727,6 +730,42 @@ func (transport *ATProtoMaterialTransport) view(
 	if headPresent && head.Vault != transport.binding.Vault {
 		return publicationstate.SuppliedRepositoryView{}, atprotoMaterialRefusal(ErrATProtoMaterialView, "vault", nil)
 	}
+	if transport.binding.KeyLayout == publication.KeyLayoutExtra {
+		_, selfPresent, err := atprotoMaterialHead(revision)
+		if err != nil {
+			return publicationstate.SuppliedRepositoryView{}, err
+		}
+		if !selfPresent {
+			return publicationstate.SuppliedRepositoryView{}, atprotoMaterialRefusal(
+				ErrATProtoMaterialView,
+				"head",
+				nil,
+			)
+		}
+	} else {
+		heads, _, err := atprotoMaterialHeads(revision)
+		if err != nil {
+			return publicationstate.SuppliedRepositoryView{}, err
+		}
+		if _, present := heads[publication.HeadRKeySelf]; !present {
+			if len(heads) != 0 {
+				return publicationstate.SuppliedRepositoryView{}, atprotoMaterialRefusal(
+					ErrATProtoMaterialView,
+					"head",
+					nil,
+				)
+			}
+			for key := range membership {
+				if key.Collection == publication.SnapshotNSID || key.Collection == publication.RegistryNSID {
+					return publicationstate.SuppliedRepositoryView{}, atprotoMaterialRefusal(
+						ErrATProtoMaterialView,
+						"head",
+						nil,
+					)
+				}
+			}
+		}
+	}
 	snapshotKeys := make([]string, 0, len(membership))
 	snapshotRecords := make(map[string]atproto.RecordKey, len(membership))
 	bareSnapshotForBoundVault := false
@@ -1001,6 +1040,49 @@ func (transport *ATProtoMaterialTransport) validateWriteBatch(batch MaterialWrit
 		return "", atprotoMaterialRefusal(ErrATProtoMaterialBatch, "predecessor", nil)
 	}
 	return swapCommit, nil
+}
+
+func (transport *ATProtoMaterialTransport) validateGenesis(
+	ctx context.Context,
+	batch MaterialWriteBatch,
+) error {
+	if !batch.HeadCreate {
+		return nil
+	}
+	revision, err := transport.reader.Read(ctx, transport.did)
+	if err != nil {
+		return atprotoMaterialRefusal(ErrATProtoMaterialBatch, "context", err)
+	}
+	digest, err := atprotoMaterialCommitDigest(batch.ExpectedContext)
+	if err != nil {
+		return atprotoMaterialRefusal(ErrATProtoMaterialBatch, "context", err)
+	}
+	if revision.Rev() != batch.ExpectedContext.RepositoryRevision || revision.CommitCID() != digest {
+		return atprotoMaterialRefusal(ErrATProtoMaterialBatch, "context", nil)
+	}
+	heads, _, err := atprotoMaterialHeads(revision)
+	if err != nil {
+		return err
+	}
+	if transport.binding.KeyLayout == publication.KeyLayoutOriginal {
+		if len(heads) != 0 {
+			return atprotoMaterialRefusal(ErrATProtoMaterialBatch, "genesis", nil)
+		}
+		for key := range revision.Membership() {
+			if key.Collection == publication.SnapshotNSID || key.Collection == publication.RegistryNSID {
+				return atprotoMaterialRefusal(ErrATProtoMaterialBatch, "genesis", nil)
+			}
+		}
+		return nil
+	}
+	if !transport.registryGranted {
+		return atprotoMaterialRefusal(ErrATProtoMaterialBatch, "grant", nil)
+	}
+	self, present := heads[publication.HeadRKeySelf]
+	if !present || self.Vault == transport.binding.Vault {
+		return atprotoMaterialRefusal(ErrATProtoMaterialBatch, "genesis", nil)
+	}
+	return nil
 }
 
 func atprotoMaterialCommitDigest(context publicationstate.SuppliedContext) (string, error) {

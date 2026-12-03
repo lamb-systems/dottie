@@ -22,6 +22,10 @@ import (
 	"github.com/lamb-systems/dottie/internal/state"
 )
 
+var errExtraRegistryGrantRequired = errors.New(
+	"publishing an additional vault requires the registry grant",
+)
+
 type pushSession struct {
 	Session *atproto.Session
 }
@@ -665,6 +669,11 @@ func openPublicationPushSources(
 				_ = store.Close()
 				return publicationPushSources{}, err
 			}
+		}
+		if resolved.KeyLayout != publication.KeyLayoutOriginal &&
+			!atproto.HasRegistryScope(session.Session.Scopes) {
+			_ = store.Close()
+			return publicationPushSources{}, errExtraRegistryGrantRequired
 		}
 		if resolved.Origin == pullVaultFromAlias {
 			if err := writeResolvedVault(command, resolved); err != nil {

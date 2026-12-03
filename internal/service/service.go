@@ -8,6 +8,7 @@ import (
 	"github.com/lamb-systems/dottie/internal/config"
 	"github.com/lamb-systems/dottie/internal/model"
 	"github.com/lamb-systems/dottie/internal/platform"
+	"github.com/lamb-systems/dottie/internal/publication"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
 	"github.com/lamb-systems/dottie/internal/source/files"
 	"github.com/lamb-systems/dottie/internal/state"
@@ -49,7 +50,7 @@ type SettingsPort interface {
 }
 
 type GenesisPreflightPort interface {
-	Preflight(context.Context) error
+	Preflight(context.Context, [32]byte) (publication.KeyLayout, error)
 }
 
 type VaultSelection struct {

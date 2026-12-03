@@ -255,15 +255,14 @@ or restore data.
 
 `account bootstrap --vault-name NAME --device-id ID [--alias ALIAS] [--did DID | --handle HANDLE]`
 requires a signed-in account; an omitted selector falls back to the configured default account DID.
-Before recording any local state it authenticates a repository revision and refuses, with exit 3, an
-account whose repository already holds a Dottie publication: a record in the v2
-`vaultSnapshotV2`/`vaultHeadV2`/`vaultRegistryV2` collections or in any retired v1 `vault*` collection. Records from
-other applications do not block bootstrap. Bootstrap writes no repository record: it mints a 32-byte
-local vault seed, derives the vault identity from the vault name and that seed, discards the seed,
-and records the local vault selection. It touches no keyring item, so it needs no unlocked Secret
-Service collection. The first `push` is the only publication of that vault, through the v2 plaintext
-profile; Dottie chooses packed or file-set automatically. This build has no command that creates an
-additional local vault, and `account bootstrap` still refuses an account that already holds one. The
+Before recording any local state it authenticates a repository revision and refuses, with exit 3, a
+retired v1 `vault*` collection, a v2 head for the minted fingerprint, or unclassifiable v2 state such as
+snapshot or registry records without a valid original head. Records from other applications do not block
+bootstrap. Bootstrap writes no repository record: it mints a 32-byte local vault seed before the
+preflight, derives the vault identity from the vault name and that seed, discards the seed, and records
+the local vault selection and the local publication binding with the chosen layout. It touches no
+keyring item, so it needs no unlocked Secret Service collection. The first `push` is the only publication
+of that vault, through the v2 plaintext profile; Dottie chooses packed or file-set automatically. The
 reader and writer accept an additional vault only when a local binding or verified registry entry
 selects it.
 

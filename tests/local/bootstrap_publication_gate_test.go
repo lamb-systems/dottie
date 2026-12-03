@@ -55,8 +55,11 @@ type bootstrapGatePreflight struct {
 	did       string
 }
 
-func (port bootstrapGatePreflight) Preflight(ctx context.Context) error {
-	return atproto.CheckNoDottiePublication(ctx, port.reader, port.transport, port.did)
+func (port bootstrapGatePreflight) Preflight(
+	ctx context.Context,
+	vault [32]byte,
+) (publication.KeyLayout, error) {
+	return atproto.PreflightPublicationLayout(ctx, port.reader, port.transport, port.did, vault)
 }
 
 type bootstrapGateReviews struct {
@@ -162,10 +165,16 @@ func TestBootstrappedAccountPublishesOnlyV2AndPullsIntoASecondHome(t *testing.T)
 	seeded, err := reader.Read(ctx, bootstrapGateDID)
 	require.NoError(t, err)
 	require.Contains(t, seeded.Membership(), atproto.RecordKey{Collection: "app.bsky.actor.profile", RKey: "self"})
-	require.NoError(t, coordinator.PreflightVault(ctx))
+	vault, err := service.MintVaultIdentity(bootstrapGateVault)
+	require.NoError(t, err)
+	layout, err := coordinator.PreflightVault(ctx, vault)
+	require.NoError(t, err)
 	result, err := coordinator.InitializeVault(
 		ctx,
-		service.BootstrapRequest{VaultName: bootstrapGateVault, DeviceID: bootstrapGateDeviceID},
+		service.BootstrapRequest{
+			VaultName: bootstrapGateVault, Vault: vault, KeyLayout: layout,
+			DeviceID: bootstrapGateDeviceID,
+		},
 	)
 	require.NoError(t, err)
 	require.Equal(t, service.BootstrapLocalIdentityRecorded, result.Outcome)

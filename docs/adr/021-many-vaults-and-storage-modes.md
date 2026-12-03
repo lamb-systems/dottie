@@ -115,7 +115,7 @@ allows `any`.
 An older build may refuse the whole account, including the original vault, because it rejects non-`self`
 heads, parses every snapshot rkey as a bare sequence, and rejects a registry entry whose head rkey is not
 `self`. That compatibility cost is accepted. The registry, the reader, the writer and the bootstrap gate
-must all learn the two layouts before an additional vault can be published.
+learn the two layouts before an additional vault can be published.
 
 ### Spaces is a storage mode, not a second product
 
@@ -156,11 +156,10 @@ security review is evidenced; this decision does not claim one.
 
 ### Bootstrap stops enforcing one vault, and names stop being identities
 
-*Not implemented in this rollout; `account bootstrap` still refuses an account that already holds a
-Dottie publication, registry record included.*
-
-`account bootstrap` derives the vault identity, refuses only if that fingerprint is already published, and
-records it.
+`account bootstrap` derives the vault identity before its published-repository preflight, refuses a
+retired v1 collection, an already-published fingerprint, or unclassifiable v2 state, requires the
+registry grant when the result is an additional vault, and records the local selection and binding with
+the chosen layout.
 
 The guarantee is therefore vault-identity uniqueness, not name uniqueness. Vault identities are not
 reproducible by design: the seed that derives one is discarded. Two bootstraps with the same

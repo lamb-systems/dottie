@@ -42,11 +42,14 @@ type joinGatePreflight struct {
 	transport atproto.Transport
 }
 
-func (port joinGatePreflight) Preflight(ctx context.Context) error {
-	return atproto.CheckNoDottiePublication(ctx, atproto.RevisionReader{
+func (port joinGatePreflight) Preflight(
+	ctx context.Context,
+	vault [32]byte,
+) (publication.KeyLayout, error) {
+	return atproto.PreflightPublicationLayout(ctx, atproto.RevisionReader{
 		Transport: port.transport, DIDDocumentID: port.identity.DIDDocumentID,
 		VerificationMethods: append([]atproto.VerificationMethod(nil), port.identity.VerificationMethods...),
-	}, port.transport, port.identity.DID)
+	}, port.transport, port.identity.DID, vault)
 }
 
 type joinGateMachine struct {

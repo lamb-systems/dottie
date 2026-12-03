@@ -316,6 +316,12 @@ func resolvePublicationSelection(
 	accountDID string,
 ) (resolvedVault, error) {
 	requested.AccountDID = accountDID
+	if requested.Vault == ([32]byte{}) && requested.Alias == "" && requested.DeviceID == "" {
+		layout, layoutErr := readPublicationStateLayout(paths)
+		if layoutErr == nil && len(layout.forAccountAll(accountDID)) > 1 {
+			return resolvedVault{}, errAmbiguousLocalVault
+		}
+	}
 	selected, err := selections.ResolveSelection(ctx, requested)
 	if err == nil {
 		directory, directoryErr := publicationStateDirectory(paths, selected.Vault, accountDID)

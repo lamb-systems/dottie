@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/lamb-systems/dottie/internal/publication"
 	"github.com/lamb-systems/dottie/internal/state"
 )
 
@@ -19,6 +20,8 @@ const (
 
 type BootstrapRequest struct {
 	VaultName     string
+	Vault         [32]byte
+	KeyLayout     publication.KeyLayout
 	DeviceID      string
 	Alias         string
 	AliasFromName bool
@@ -32,15 +35,18 @@ type BootstrapResult struct {
 	AliasDropped bool
 }
 
-func (coordinator *Coordinator) PreflightVault(ctx context.Context) error {
+func (coordinator *Coordinator) PreflightVault(
+	ctx context.Context,
+	vault [32]byte,
+) (publication.KeyLayout, error) {
 	if err := coordinator.lock(ctx); err != nil {
-		return err
+		return "", err
 	}
 	defer coordinator.mu.Unlock()
 	if coordinator.deps.GenesisPreflight == nil {
-		return errors.New("genesis preflight port is unavailable")
+		return "", errors.New("genesis preflight port is unavailable")
 	}
-	return coordinator.deps.GenesisPreflight.Preflight(ctx)
+	return coordinator.deps.GenesisPreflight.Preflight(ctx, vault)
 }
 
 func (coordinator *Coordinator) InitializeVault(
@@ -67,9 +73,16 @@ func (coordinator *Coordinator) initializeVaultLocked(
 	if request.DeviceID == "" {
 		return BootstrapResult{}, errors.New("bootstrap device id is required")
 	}
-	vaultID, err := newLocalVaultID(request.VaultName)
-	if err != nil {
-		return BootstrapResult{}, err
+	vaultID := request.Vault
+	if vaultID == ([32]byte{}) {
+		var err error
+		vaultID, err = newLocalVaultID(request.VaultName)
+		if err != nil {
+			return BootstrapResult{}, err
+		}
+	}
+	if !request.KeyLayout.Valid() {
+		return BootstrapResult{}, errors.New("bootstrap key layout is invalid")
 	}
 	result := BootstrapResult{Outcome: BootstrapNotRecorded, Vault: vaultID, Alias: request.Alias}
 	selection := state.VaultSelection{
@@ -92,6 +105,10 @@ func (coordinator *Coordinator) initializeVaultLocked(
 	}
 	result.Outcome = BootstrapLocalIdentityRecorded
 	return result, nil
+}
+
+func MintVaultIdentity(vaultName string) ([32]byte, error) {
+	return newLocalVaultID(vaultName)
 }
 
 func newLocalVaultID(vaultName string) ([32]byte, error) {

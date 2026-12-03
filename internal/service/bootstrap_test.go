@@ -12,23 +12,29 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/lamb-systems/dottie/internal/platform"
+	"github.com/lamb-systems/dottie/internal/publication"
 )
 
 type bootstrapTestPreflight struct {
-	err   error
-	calls int
+	layout publication.KeyLayout
+	err    error
+	calls  int
 }
 
-func (port *bootstrapTestPreflight) Preflight(context.Context) error {
+func (port *bootstrapTestPreflight) Preflight(context.Context, [32]byte) (publication.KeyLayout, error) {
 	port.calls++
-	return port.err
+	if port.layout == "" {
+		return publication.KeyLayoutOriginal, port.err
+	}
+	return port.layout, port.err
 }
 
 func TestCoordinatorPreflightVaultRequiresThePreflightPort(t *testing.T) {
 	store, _ := openCoordinatorStateWithPaths(t)
 	coordinator, err := NewCoordinator(Dependencies{State: store})
 	require.NoError(t, err)
-	require.Error(t, coordinator.PreflightVault(context.Background()))
+	_, preflightErr := coordinator.PreflightVault(context.Background(), [32]byte{0x01})
+	require.Error(t, preflightErr)
 }
 
 func TestCoordinatorInitializeVaultRecordsTheSelectionAndPublishesNothing(t *testing.T) {
@@ -39,7 +45,9 @@ func TestCoordinatorInitializeVaultRecordsTheSelectionAndPublishesNothing(t *tes
 		Dependencies{State: store, GenesisPreflight: preflight, Clock: clock},
 	)
 	require.NoError(t, err)
-	require.NoError(t, coordinator.PreflightVault(context.Background()))
+	layout, preflightErr := coordinator.PreflightVault(context.Background(), [32]byte{0x01})
+	require.NoError(t, preflightErr)
+	assert.Equal(t, publication.KeyLayoutOriginal, layout)
 	result, err := coordinator.InitializeVault(
 		context.Background(),
 		BootstrapRequest{VaultName: "bootstrap test", DeviceID: "bootstrap-test-root"},
