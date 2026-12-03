@@ -32,7 +32,8 @@ func validateBinding(binding Binding) error {
 		return errors.New("binding")
 	}
 	did, err := syntax.ParseDID(binding.AccountDID)
-	if err != nil || did.String() != binding.AccountDID || allZero(binding.Vault[:]) {
+	if err != nil || did.String() != binding.AccountDID || allZero(binding.Vault[:]) ||
+		!binding.KeyLayout.Valid() {
 		return errors.New("binding")
 	}
 	switch binding.Backend {
@@ -41,6 +42,9 @@ func validateBinding(binding Binding) error {
 			return errors.New("binding")
 		}
 	case BackendSpaces:
+		if binding.KeyLayout != publication.KeyLayoutOriginal {
+			return errors.New("binding")
+		}
 		if len(binding.Repository) > 8192 || !utf8.ValidString(binding.Repository) {
 			return errors.New("binding")
 		}
@@ -412,7 +416,7 @@ func validateObservationWithFileSet(
 }
 
 func sameBinding(a, b Binding) bool {
-	return a.AccountDID == b.AccountDID && a.Backend == b.Backend && a.Repository == b.Repository && a.Vault == b.Vault
+	return a == b
 }
 
 func cloneContext(context SuppliedContext) SuppliedContext {

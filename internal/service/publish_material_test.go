@@ -2139,3 +2139,34 @@ func TestPublishMaterialRepeatedEntryContentsAcrossSegmentsReadBack(t *testing.T
 	require.NoError(t, err)
 	assert.Len(t, accepted.Segments, 3)
 }
+
+func TestValidMaterialBindingSeparatesPersistedFromTransportLayouts(t *testing.T) {
+	binding := publicationstate.Binding{
+		AccountDID: "did:plc:abcdefghijklmnopqrstuvwx",
+		Backend:    publicationstate.BackendPublicRepo,
+		Repository: "at://did:plc:abcdefghijklmnopqrstuvwx",
+		Vault:      [32]byte{0x01},
+	}
+	assert.True(t, validMaterialBinding(binding))
+	assert.True(t, validMaterialTransportBinding(binding))
+
+	binding.KeyLayout = publication.KeyLayoutExtra
+	assert.True(t, validMaterialBinding(binding), "a persisted public-repo proposal may carry an extra binding")
+	assert.False(t, validMaterialTransportBinding(binding))
+
+	binding.KeyLayout = "future"
+	assert.False(t, validMaterialBinding(binding))
+	assert.False(t, validMaterialTransportBinding(binding))
+
+	spaces := publicationstate.Binding{
+		AccountDID: "did:plc:abcdefghijklmnopqrstuvwx",
+		Backend:    publicationstate.BackendSpaces,
+		Repository: "at://did:plc:abcdefghijklmnopqrstuvwx/systems.lamb.dottie.vaultSnapshotV2/self",
+		Vault:      [32]byte{0x02},
+	}
+	assert.True(t, validMaterialBinding(spaces))
+	assert.True(t, validMaterialTransportBinding(spaces))
+	spaces.KeyLayout = publication.KeyLayoutExtra
+	assert.False(t, validMaterialBinding(spaces))
+	assert.False(t, validMaterialTransportBinding(spaces))
+}

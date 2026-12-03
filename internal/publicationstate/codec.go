@@ -8,14 +8,17 @@ import (
 	"errors"
 	"io"
 	"unicode/utf8"
+
+	"github.com/lamb-systems/dottie/internal/publication"
 )
 
 type bindingWire struct {
-	AccountDID string `json:"accountDid"`
-	Backend    string `json:"backend"`
-	Repository string `json:"repository"`
-	Vault      []byte `json:"vault"`
-	Profile    string `json:"profile"`
+	AccountDID string                `json:"accountDid"`
+	Backend    string                `json:"backend"`
+	Repository string                `json:"repository"`
+	Vault      []byte                `json:"vault"`
+	Profile    string                `json:"profile"`
+	KeyLayout  publication.KeyLayout `json:"layout,omitempty"`
 }
 
 type policyWire struct {
@@ -189,18 +192,20 @@ func bindingToWire(binding Binding) bindingWire {
 		Repository: binding.Repository,
 		Vault:      bytes.Clone(binding.Vault[:]),
 		Profile:    storageProfile,
+		KeyLayout:  binding.KeyLayout,
 	}
 }
 
 func bindingFromWire(w bindingWire) (Binding, error) {
 	if len(w.Vault) != 32 || w.Profile != storageProfile || !validText(w.AccountDID) || !validText(w.Backend) ||
-		!validText(w.Repository) {
+		!validText(w.Repository) || !w.KeyLayout.Valid() {
 		return Binding{}, errors.New("invalid binding")
 	}
 	var binding Binding
 	binding.AccountDID = w.AccountDID
 	binding.Backend = Backend(w.Backend)
 	binding.Repository = w.Repository
+	binding.KeyLayout = w.KeyLayout
 	copy(binding.Vault[:], w.Vault)
 	return binding, nil
 }

@@ -9,10 +9,12 @@ rule that `account bootstrap` and publication selection enforced. ADR 020's amen
 ## Context
 
 One AT Protocol account can hold one published Dottie vault. Two mechanisms enforce it: `account
-bootstrap` refuses an account that already holds a Dottie publication, and a vault's published head is a
-single record at a fixed key in `systems.lamb.dottie.vaultHeadV2`, so a second head cannot be written
-without the reader refusing the repository. Locally, `<state>/dottie/publication-state` held one binding,
-one accepted floor and one apply journal.
+bootstrap` refuses an account that already holds a Dottie publication, and a vault's published head was
+originally a single record at a fixed key in `systems.lamb.dottie.vaultHeadV2`, so a second head could not
+be written without the reader refusing the repository. This record originally rejected reusing the
+existing collections. The owner has since chosen that reuse: older builds are explicitly unsupported on
+an account with more than one head, and the amendment below replaces the separate-collection decision.
+Locally, `<state>/dottie/publication-state` held one binding, one accepted floor and one apply journal.
 
 That is one vault for every machine and every purpose the account has. Targets are already per-machine,
 but a second machine is still offered the first machine's targets, all machines share one floor and one
@@ -35,24 +37,25 @@ Later it carries a default marker, and a storage mode for each vault when a seco
 
 The head location is written **inside the repository** — `collection/rkey`, the same form a record URI uses
 after its authority — rather than as an absolute at-uri. Two reasons, and neither is brevity. Published v2
-records do not republish the account identifier: the head sits at `self` in a collection the reader already
-knows is this account's, and a registry record that spelled out `at://did:…` would be the first published
-record to name the account that owns it. And a relative location cannot name another account at all, so
+records do not republish the account identifier: the head sits at a repository-internal rkey (`self` for
+the original vault, its fingerprint for an additional one) in a collection the reader already knows is
+this account's; a registry record that spelled out `at://did:…` would be the first published record to
+name the account that owns it. And a relative location cannot name another account at all, so
 cross-account redirection is not a case to refuse but a case that cannot be written down.
 
 The registry is created once, by the first committed publication that runs with the registry grant, and
 not rewritten afterwards by this build:
 
-- **no registry record → the mono-vault path**, unchanged, whether the account never wrote one or the
-  session lacks the grant;
+- **no registry record → the mono-vault path**, unchanged only for an account whose sole head is the
+  original one, whether the account never wrote a registry or the session lacks the grant;
 - **a registry record → it is the single discovery surface**, and it lists the existing public vault too,
   as a repository-internal head location, rather than implying it.
 
 Creating it eagerly rather than on the second vault is deliberate. A registry that appears only when a
 second vault does would be written for the first time by the machine that needs it most, under the least
 scrutiny, and the discovery path that consumes it would never have run in production before. Writing it
-on the first publication costs one record, exercises the reader immediately, and is reversible: deleting
-the record returns the account to the mono-vault path.
+on the first publication costs one record and exercises the reader immediately. Deleting the record later
+loses discovery; it removes no additional chain and does not restore old-client compatibility.
 
 The registry is an index, never a prerequisite. Reading a vault starts from its head record and walks that
 chain; the registry only says which heads exist. A deleted or corrupt registry therefore loses discovery,
@@ -63,6 +66,11 @@ A vault's **layout and storage mode are fixed at first publication** and never c
 a vault between storage modes means publishing a new vault and re-adopting the targets, because the
 alternative — re-creating a chain's records under new keys or in a new repository — is exactly the
 in-place rewrite this decision refuses.
+
+Layout immutability is enforced locally by the binding-byte comparison on store reopen. Remotely no
+record body carries the layout: the head rkey and the snapshot rkey convention are the only evidence, and
+a writer is trusted to keep them fixed. Adding a third layout is therefore a compatibility and hashing
+decision, not merely another constant.
 
 ### Aliases
 
@@ -89,17 +97,23 @@ The alias is a label, never authority: it changes no key, grants no access, and 
 account's own vaults, because a registry entry names a head inside this repository and its fingerprint must
 match that head.
 
-### Additional public vaults get their own collections
+### Additional public vaults share the existing collections
 
-A second chain cannot live in `systems.lamb.dottie.vaultSnapshotV2`: the reader enumerates that collection
-and requires every key in it to be a 16-digit sequence key, walks the collection as one chain, and refuses
-the view when a record's vault differs. So additional public vaults publish into their own head and
-snapshot collections, named within the same v2 family, with keys scoped by vault fingerprint. The record
-shapes, the payload format and `schemaVersion: 2` stay as they are; only the collection and the key
-convention differ.
+The owner chose to reuse `systems.lamb.dottie.vaultHeadV2` and `systems.lamb.dottie.vaultSnapshotV2`
+rather than add another collection pair. The head collection now holds one record per vault: the original
+vault remains at rkey `self`, and an additional vault uses the lowercase hex encoding of its 32-byte
+fingerprint as its rkey. The snapshot collection holds the original vault's 16-digit sequence keys and an
+additional vault's `<fingerprint>-<16-digit sequence>` keys.
 
-The original collections keep their meaning: one chain, one vault, keys as they are today. No existing
-record is renamed, re-keyed, re-signed or migrated, and no existing chain is moved.
+The record shapes, `$type`s, payload format and `schemaVersion: 2` stay as they are; only the rkey
+convention differs. No existing record is renamed, re-keyed, re-signed or migrated, and no existing chain
+is moved. The `vaultHeadV2` lexicon key changes from `literal:self` to `any`; the snapshot lexicon already
+allows `any`.
+
+An older build may refuse the whole account, including the original vault, because it rejects non-`self`
+heads, parses every snapshot rkey as a bare sequence, and rejects a registry entry whose head rkey is not
+`self`. That compatibility cost is accepted. The registry, the reader, the writer and the bootstrap gate
+must all learn the two layouts before an additional vault can be published.
 
 ### Spaces is a storage mode, not a second product
 
@@ -175,11 +189,13 @@ fingerprint remains global; the local record that names it is not.
   can be per machine, per purpose, or per storage mode.
 - Floors, journals and unresolved attempts become per-vault, so a blocked attempt in one vault no longer
   blocks a publication in another.
-- Everything written on the public path keeps its current layout and its current guarantees. Accounts that
-  never publish a second vault see no change at all beyond the bootstrap check.
-- Records in the additional public-collection pairs are new to older builds, which ignore collections they
-  do not know: an older binary keeps working against the original chain, and reports an account that
-  publishes only additional vaults as absent rather than silently doing something else.
+- Existing original chains keep their current layout and guarantees. Accounts that never publish a second
+  vault see no change at all beyond the bootstrap check; an additional vault uses the fingerprint-keyed
+  head and fingerprint-scoped snapshot keys in the same collections.
+- An older build is unsupported once an account holds more than one head. It can refuse the whole
+  account, including the original vault, because it rejects non-`self` heads, parses every snapshot rkey
+  as a bare sequence, and rejects a registry entry whose head rkey is not `self`. The owner explicitly
+  accepted that cost and will notify users to update.
 - A spaces vault inherits every limit of the spaces protocol, including the PDS's ability to read and to
   forge, and every limit of this tree's handling of it.
 - `docs/security.md` must grow a paragraph per storage mode, and its "one published vault" sentence goes.
@@ -187,20 +203,22 @@ fingerprint remains global; the local record that names it is not.
 
 ## Alternatives
 
-**Modify the current collections in place.** Change the head key and the snapshot key convention inside
-`vaultHeadV2`/`vaultSnapshotV2` and let new builds accept both shapes. Rejected: it removes the need for
-new collections but turns one collection into a permanent mixture of key conventions, gives up the
-collection-level separation that keeps one vault's malformed record from refusing another's view, and
-breaks older builds against the whole repository as soon as a second vault exists. It also changes the
-meaning of a published collection with nothing in the data recording which convention applies.
+**Create additional collections for every additional vault.** This was the original decision. It was
+rejected after amendment because it adds a second head/snapshot pair, new lexicons and new OAuth scopes
+for no gain once older builds are out of scope. The chosen in-place design accepts a mixture of key
+conventions and gives up collection-level separation between additional vaults; the reader must filter by
+layout and must not let one vault's malformed record refuse another's view.
 
 **Rewrite the existing chains into one new convention.** One layout, one collection pair, no branching.
 Rejected: every snapshot record is re-created under a new key and deleted, the head moves, every local
 floor that names an old key stops matching, and an interrupted rewrite leaves a chain nobody can read.
 The gain is not having a layout branch; the cost is surgery on published data.
 
-**A registry as the only change, with additional chains sharing the existing collections.** Rejected for
-the reasons above.
+**A registry as the only change, with additional chains sharing the existing collections.** This was
+originally rejected because the reader and writer were not layout-aware and old builds would break. Both
+costs are now accepted: the reader and writer must filter by layout, and old builds must update. The
+design is adopted only together with the `KeyLayout` binding field and the layout-aware transport work;
+a registry-only change would still leave the existing reader refusing non-`self` heads.
 
 **Spaces as the only way to get a second vault.** Rejected: it makes the public mode single-vault forever
 and couples an ordinary feature to a beta protocol.
@@ -214,8 +232,8 @@ vault, fixed when it is first published, not a default that can drift underneath
    bootstrapped under.
 2. Aliases as selectors: `--vault` accepts one, the local selection stores it, every command prints what it
    resolved to.
-3. Additional public vaults: the extra collection pair, a layout-aware reader and writer, and a bootstrap
-   that permits a second vault.
+3. Additional public vaults: fingerprint-keyed heads and fingerprint-scoped snapshot keys in the existing
+   collections, a layout-aware reader and writer, and a bootstrap that permits a second vault.
 4. Storage mode: the `spaces` backend as a per-vault mode on the local binding, with spaces support
    implemented behind it and no silent fallback.
 5. Registry defaults, display names and per-vault listing in `status` and `position status`.

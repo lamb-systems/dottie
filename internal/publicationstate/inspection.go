@@ -5,7 +5,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -258,7 +257,7 @@ func ReadBinding(directory string) (Binding, error) {
 		return Binding{}, classified(ErrSchema, StageInspect, ReasonSchema)
 	}
 	var wire bindingWire
-	if err := json.Unmarshal(raw, &wire); err != nil {
+	if err := strictJSON(raw, &wire); err != nil {
 		return Binding{}, classified(ErrSchema, StageInspect, ReasonSchema)
 	}
 	binding, err := bindingFromWire(wire)

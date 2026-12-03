@@ -152,6 +152,9 @@ func (transport *ATProtoMaterialTransport) join() error {
 	if transport.binding.Backend != publicationstate.BackendPublicRepo {
 		return atprotoMaterialRefusal(ErrATProtoMaterialIdentity, "identity", nil)
 	}
+	if transport.binding.KeyLayout != publication.KeyLayoutOriginal {
+		return atprotoMaterialRefusal(ErrATProtoMaterialIdentity, "layout", nil)
+	}
 	if transport.binding.Repository != "at://"+transport.did || transport.binding.Vault == ([32]byte{}) {
 		return atprotoMaterialRefusal(ErrATProtoMaterialIdentity, "identity", nil)
 	}

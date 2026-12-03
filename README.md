@@ -232,9 +232,9 @@ upside is that losing your machine's keys does not lose the data: your account c
   published cannot be bootstrapped again, so there is no command that adds an alias to a published vault.
   `position status` resolves local aliases and lists every local binding for the selected account.
 - `account bootstrap` still refuses an account that already holds any Dottie publication, the registry
-  record included. Several vaults per account, additional head and snapshot collections, and a per-vault
-  storage mode are designed in `docs/adr/021-many-vaults-and-storage-modes.md` and are not implemented
-  here.
+  record included. Several vaults per account, fingerprint-keyed heads and fingerprint-scoped snapshot
+  keys in the existing collections, and a per-vault storage mode are designed in
+  `docs/adr/021-many-vaults-and-storage-modes.md` and are not implemented here.
 - Concurrent publication from two machines at once is refused rather than merged.
 - No power-loss evidence. Process death, yes. Sudden power loss, untested.
 

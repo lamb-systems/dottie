@@ -1124,6 +1124,12 @@ func syncPublicationID(
 	hash.Write([]byte(binding.Repository))
 	hash.Write([]byte{0})
 	hash.Write(binding.Vault[:])
+	if binding.KeyLayout != publication.KeyLayoutOriginal {
+		var layoutLength [4]byte
+		binary.BigEndian.PutUint32(layoutLength[:], uint32(len(binding.KeyLayout)))
+		hash.Write(layoutLength[:])
+		hash.Write([]byte(binding.KeyLayout))
+	}
 	hash.Write(position.RecordCID)
 	hash.Write([]byte{0})
 	hash.Write([]byte(position.SnapshotKey))
@@ -1312,6 +1318,9 @@ func syncConfirmationToken(
 	writeField(string(binding.Backend))
 	writeField(binding.Repository)
 	_, _ = digest.Write(binding.Vault[:])
+	if binding.KeyLayout != publication.KeyLayoutOriginal {
+		writeField(string(binding.KeyLayout))
+	}
 	_, _ = digest.Write(plan[:])
 	_, _ = digest.Write(stateToken[:])
 	_, _ = digest.Write(observationDigest[:])
@@ -1350,6 +1359,9 @@ func syncViewDigest(view publicationstate.SuppliedRepositoryView) [32]byte {
 	writeField(string(view.Origin.Backend))
 	writeField(view.Origin.Repository)
 	_, _ = digest.Write(view.Origin.Vault[:])
+	if view.Origin.KeyLayout != publication.KeyLayoutOriginal {
+		writeField(string(view.Origin.KeyLayout))
+	}
 	writeField(string(view.Scope))
 	writeField(view.SuppliedContext.RepositoryRevision)
 	_, _ = digest.Write(view.SuppliedContext.RepositoryDigest)

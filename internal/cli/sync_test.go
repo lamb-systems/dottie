@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -1806,4 +1807,74 @@ func TestSyncRefusesAnAmbiguousVaultSelectionBeforeApplyingThePullHalf(t *testin
 	after, err := os.ReadFile(filepath.Join(fixture.paths.Home, "config", "a.txt"))
 	require.NoError(t, err)
 	assert.Equal(t, before, after, "the pull half was applied before the push half refused")
+}
+
+func TestSyncTokensBindTheKeyLayout(t *testing.T) {
+	binding := publicationstate.Binding{
+		AccountDID: pullTestDID,
+		Backend:    publicationstate.BackendPublicRepo,
+		Vault:      [32]byte{0x62},
+	}
+	binding.Repository = "at://" + pullTestDID
+	position := publicationstate.Floor{RecordCID: []byte{0x01}, SnapshotKey: "0000000000000000"}
+	review := publicationstate.LocalReviewContext{SelectionDigest: [32]byte{0x02}, ApprovalDigest: [32]byte{0x03}}
+	identity := syncPushIdentity{SnapshotCID: []byte{0x04}, Review: review}
+	originalID := syncPublicationID(binding, position, true, [32]byte{0x05}, review)
+	originalToken := syncConfirmationToken(
+		binding, position, true, [32]byte{0x06}, [32]byte{0x07}, [32]byte{0x08}, [32]byte{0x09}, identity,
+	)
+	extraBinding := binding
+	extraBinding.KeyLayout = publication.KeyLayoutExtra
+	assert.NotEqual(t, originalID, syncPublicationID(extraBinding, position, true, [32]byte{0x05}, review))
+	assert.NotEqual(t, originalToken, syncConfirmationToken(
+		extraBinding, position, true, [32]byte{0x06}, [32]byte{0x07}, [32]byte{0x08}, [32]byte{0x09}, identity,
+	))
+}
+
+func TestOriginalLayoutSyncTokensRemainByteIdentical(t *testing.T) {
+	binding := publicationstate.Binding{
+		AccountDID: pullTestDID,
+		Backend:    publicationstate.BackendPublicRepo,
+		Repository: "at://" + pullTestDID,
+		Vault:      [32]byte{0x62},
+	}
+	position := publicationstate.Floor{
+		RecordCID: []byte{1, 2, 3}, SnapshotKey: "0000000000000007", Revision: 3, Generation: 2,
+	}
+	review := publicationstate.LocalReviewContext{
+		SelectionDigest: [32]byte{0x02}, SelectionRevision: 1,
+		ApprovalDigest: [32]byte{0x03}, ApprovalRevision: 1,
+	}
+	identity := syncPushIdentity{SnapshotCID: []byte{0x04}, Review: review}
+	assert.Equal(t,
+		"a97b683ea2c603bcfb950e7676f87c2f",
+		fmt.Sprintf("%x", syncPublicationID(binding, position, true, [32]byte{0x05}, review)),
+	)
+	assert.Equal(t,
+		"3b540bbca2bbcd69d77441335f2c58c6e74a85c4e8b74d166c77f4516ae6fe16",
+		fmt.Sprintf("%x", syncConfirmationToken(
+			binding, position, true, [32]byte{0x06}, [32]byte{0x07}, [32]byte{0x08}, [32]byte{0x09}, identity,
+		)),
+	)
+}
+
+func TestSyncViewDigestBindsTheKeyLayout(t *testing.T) {
+	binding := publicationstate.Binding{
+		AccountDID: pullTestDID,
+		Backend:    publicationstate.BackendPublicRepo,
+		Repository: "at://" + pullTestDID,
+		Vault:      [32]byte{0x62},
+	}
+	view := publicationstate.SuppliedRepositoryView{
+		Origin: binding,
+		Scope:  publicationstate.ViewScopeWholeRepository,
+		SuppliedContext: publicationstate.SuppliedContext{
+			RepositoryRevision: "synthetic", RepositoryDigest: []byte{0x01},
+		},
+	}
+	assert.Equal(t, "4f42c548e153fd694f70c8f86f31ab695b2c19912b4e9c138f9b2458274728cd",
+		fmt.Sprintf("%x", syncViewDigest(view)))
+	extraView := view
+	extraView.Origin.KeyLayout = publication.KeyLayoutExtra
+	assert.NotEqual(t, syncViewDigest(view), syncViewDigest(extraView))
 }

@@ -72,7 +72,7 @@ const (
 	publishMaterialReasonReviewMismatch publishMaterialReason = "review_mismatch"
 )
 
-const materialHeadKey = "self"
+const materialHeadKey = publication.HeadRKeySelf
 
 const materialRegistryKey = "self"
 
@@ -1135,7 +1135,7 @@ func sameRecordSegments(left, right []publication.SnapshotSegment) bool {
 
 func validMaterialPublishRequest(request MaterialPublishRequest) bool {
 	if request.Store == nil || request.Transport == nil || request.Reviews == nil ||
-		!validMaterialBinding(request.Binding) {
+		!validMaterialTransportBinding(request.Binding) {
 		return false
 	}
 	if request.PublicationID == ([16]byte{}) || request.Snapshot.Validate() != nil {
@@ -1152,7 +1152,7 @@ func validMaterialPublishRequest(request MaterialPublishRequest) bool {
 
 func validMaterialPublishProposal(proposal MaterialPublishProposal) bool {
 	if proposal.Store == nil || proposal.Transport == nil || proposal.Reviews == nil ||
-		!validMaterialBinding(proposal.Binding) {
+		!validMaterialTransportBinding(proposal.Binding) {
 		return false
 	}
 	if allZeroMaterial(proposal.Proposal.StateToken[:]) || proposal.Proposal.AttemptID == ([16]byte{}) ||
@@ -1178,10 +1178,18 @@ func validMaterialPublishProposal(proposal MaterialPublishProposal) bool {
 }
 
 func validMaterialBinding(binding publicationstate.Binding) bool {
-	if binding.AccountDID == "" || binding.Repository == "" || binding.Vault == ([32]byte{}) {
+	if binding.AccountDID == "" || binding.Repository == "" || binding.Vault == ([32]byte{}) ||
+		!binding.KeyLayout.Valid() {
+		return false
+	}
+	if binding.Backend == publicationstate.BackendSpaces && binding.KeyLayout != publication.KeyLayoutOriginal {
 		return false
 	}
 	return binding.Backend == publicationstate.BackendPublicRepo || binding.Backend == publicationstate.BackendSpaces
+}
+
+func validMaterialTransportBinding(binding publicationstate.Binding) bool {
+	return validMaterialBinding(binding) && binding.KeyLayout == publication.KeyLayoutOriginal
 }
 
 func allZeroMaterial(data []byte) bool {
@@ -1701,7 +1709,7 @@ func newPublicationProposalRecord(proposal MaterialPublishProposal, drop []strin
 func validPublicationPushRequest(request PublicationPushRequest) bool {
 	if request.Store == nil || request.Transport == nil || request.Reader == nil || request.Records == nil ||
 		request.Reviews == nil ||
-		!validMaterialBinding(request.Binding) {
+		!validMaterialTransportBinding(request.Binding) {
 		return false
 	}
 	if request.PublicationID == ([16]byte{}) || request.Configuration.Validate() != nil {

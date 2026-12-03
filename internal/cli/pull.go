@@ -2134,6 +2134,9 @@ func pullApplyConfirmationToken(
 	writeField(string(binding.Backend))
 	writeField(binding.Repository)
 	_, _ = digest.Write(binding.Vault[:])
+	if binding.KeyLayout != publication.KeyLayoutOriginal {
+		writeField(string(binding.KeyLayout))
+	}
 	_, _ = digest.Write(plan[:])
 	_, _ = digest.Write(stateToken[:])
 	_, _ = digest.Write(observationDigest[:])
@@ -2165,6 +2168,9 @@ func pullAcceptPositionConfirmationToken(
 	writeField(string(binding.Backend))
 	writeField(binding.Repository)
 	_, _ = digest.Write(binding.Vault[:])
+	if binding.KeyLayout != publication.KeyLayoutOriginal {
+		writeField(string(binding.KeyLayout))
+	}
 	binary.BigEndian.PutUint64(scratch[:], floorRevision)
 	_, _ = digest.Write(scratch[:])
 	if present {
@@ -2205,6 +2211,9 @@ func pullAdoptionConfirmationToken(
 	writeField(string(binding.Backend))
 	writeField(binding.Repository)
 	_, _ = digest.Write(binding.Vault[:])
+	if binding.KeyLayout != publication.KeyLayoutOriginal {
+		writeField(string(binding.KeyLayout))
+	}
 	binary.BigEndian.PutUint64(scratch[:], floorRevision)
 	_, _ = digest.Write(scratch[:])
 	if present {

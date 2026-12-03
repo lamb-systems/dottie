@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"github.com/lamb-systems/dottie/internal/publication"
 )
 
 type Stage string
@@ -131,6 +133,7 @@ type Binding struct {
 	Backend    Backend
 	Repository string
 	Vault      [32]byte
+	KeyLayout  publication.KeyLayout `json:"layout,omitempty"`
 }
 
 type Policy struct {

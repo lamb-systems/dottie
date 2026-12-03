@@ -1133,6 +1133,25 @@ func TestMaterialATProtoRefusesIdentityMismatch(t *testing.T) {
 		assert.Equal(t, 0, repository.doCount())
 	})
 
+	t.Run("binding-key-layout-is-not-original", func(t *testing.T) {
+		repository := newATProtoMaterialRepository(t, atprotoMaterialDID)
+		for name, layout := range map[string]publication.KeyLayout{
+			"extra":  publication.KeyLayoutExtra,
+			"future": "future",
+		} {
+			t.Run(name, func(t *testing.T) {
+				unsupported := binding
+				unsupported.KeyLayout = layout
+				_, err := NewATProtoMaterialTransport(ATProtoMaterialConfig{
+					Binding: unsupported, DID: atprotoMaterialDID, Reader: repository.reader(),
+					Transport: repository, BlobUploadLimit: atprotoMaterialUploadCap, RegistryGranted: true,
+				})
+				requireATProtoMaterialRefusal(t, err, ErrATProtoMaterialIdentity, "layout")
+				assert.Equal(t, 0, repository.doCount())
+			})
+		}
+	})
+
 	t.Run("authenticated-revision-did-differs", func(t *testing.T) {
 		repository := newATProtoMaterialRepository(t, atprotoMaterialOtherDID)
 		repository.setRecords(t, atprotoMaterialGenesisRecords(t, atprotoMaterialBinding(atprotoMaterialOtherDID)))

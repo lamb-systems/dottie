@@ -4,8 +4,8 @@
   "defs": {
     "main": {
       "type": "record",
-      "description": "The v2 current publication pointer. snapshotCid is the CID of the canonical DAG-CBOR snapshot record, which names every payload object the position carries. The head carries no payload CID of its own.",
-      "key": "literal:self",
+      "description": "The v2 current publication pointer. snapshotCid is the CID of the canonical DAG-CBOR snapshot record, which names every payload object the position carries. The head carries no payload CID of its own. The original vault uses rkey self; an additional public vault uses the lowercase hex encoding of the vault fingerprint as its rkey.",
+      "key": "any",
       "record": {
         "type": "object",
         "required": [

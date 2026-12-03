@@ -35,6 +35,11 @@ The v2 schemas are `systems.lamb.dottie.vaultSnapshotV2`, `systems.lamb.dottie.v
 `systems.lamb.dottie.vaultRegistryV2`. If a published schema changes, existing records do not
 follow it: bump the schema version in the record and keep the old schema resolvable.
 
+The one current exception is the `vaultHeadV2` key change from `literal:self` to `any`. It changes no
+record body, `$type` or CID; it permits the original `self` head and a fingerprint-keyed additional head
+in the same collection. It ships without a schema version bump, and older clients are unsupported once an
+account uses a non-`self` head. The `vaultSnapshotV2` description changes for the same reason.
+
 The registry collection is requested at sign-in but not required: `client-metadata.json` and the
 sign-in request ask for it, and only the v2 publication profile is required. A grant without it is a
 valid session that does not read a registry and does not attempt to write one, so it never reports a
