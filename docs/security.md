@@ -228,6 +228,13 @@ preimage backups and captured payloads are readable by anyone who can read the s
 filesystem access is equivalent to reading that material. The OAuth session lives in Secret Service,
 which protects a key at rest, not a running process.
 
+Publication state is kept in one directory per vault. The first vault uses
+`<state>/dottie/publication-state`; a later vault uses
+`<state>/dottie/publication-state/<64-hex fingerprint>`. Existing root stores are not moved. A
+directory is selected only when it is a private `0700` directory owned by the current user, and a
+root that holds unresolved state without a readable binding is refused rather than reassigned to a
+different vault; keep it as evidence and move it aside yourself when it is no longer needed.
+
 ## Authorities
 
 **Account authority** is the only v2 publication authority. It is the OAuth session: discovery, PKCE,

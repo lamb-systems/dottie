@@ -56,8 +56,10 @@ type resolvedVault struct {
 }
 
 var (
-	errNoLocalVault        = errors.New("no local publication vault is recorded")
-	errAmbiguousLocalVault = errors.New("the local publication state holds several vaults; pass --vault")
+	errNoLocalVault            = errors.New("no local publication vault is recorded")
+	errAmbiguousLocalVault     = errors.New("the local publication state holds several vaults; pass --vault")
+	errContestedVault          = errors.New("the local publication state for this vault belongs to another account")
+	errPublicationStateResidue = errors.New("the local publication state directory holds unresolved state")
 )
 
 type publicationStateLayout struct {
@@ -88,6 +90,139 @@ func publicationStateDirectoryFor(paths platform.Paths, vault [32]byte) string {
 		return directory
 	}
 	return paths.PublicationStateDir()
+}
+
+func publicationStateDirectory(paths platform.Paths, vault [32]byte, accountDID string) (string, error) {
+	root := paths.PublicationStateDir()
+	if err := checkPublicationStoreDirectory(root); err != nil {
+		return "", err
+	}
+	own := paths.PublicationStateDirFor(vault)
+	info, err := os.Lstat(own)
+	switch {
+	case err == nil:
+		if err := verifyPublicationStoreDirectory(info); err != nil {
+			return "", err
+		}
+		binding, bindingErr := publicationstate.ReadBinding(own)
+		switch {
+		case bindingErr == nil:
+			return matchingVaultDirectory(own, binding, vault, accountDID)
+		case publicationPositionAbsent(bindingErr), publicationStateInitialDatabase(bindingErr, own):
+			return emptyPublicationStateDirectory(own)
+		default:
+			return "", bindingErr
+		}
+	case !errors.Is(err, os.ErrNotExist):
+		return "", errPublicationStoreUnsafe
+	}
+	binding, bindingErr := publicationstate.ReadBinding(root)
+	switch {
+	case bindingErr == nil:
+		if binding.Vault == vault {
+			return matchingVaultDirectory(root, binding, vault, accountDID)
+		}
+		return own, nil
+	case publicationPositionAbsent(bindingErr), publicationStateInitialDatabase(bindingErr, root):
+		return emptyPublicationStateDirectory(root)
+	default:
+		return "", bindingErr
+	}
+}
+
+func matchingVaultDirectory(
+	directory string,
+	binding publicationstate.Binding,
+	vault [32]byte,
+	accountDID string,
+) (string, error) {
+	if binding.Vault != vault {
+		return "", errPublicationStoreName
+	}
+	if binding.AccountDID != "" && accountDID != "" && binding.AccountDID != accountDID {
+		return "", errContestedVault
+	}
+	return directory, nil
+}
+
+func emptyPublicationStateDirectory(directory string) (string, error) {
+	residue, err := publicationStateResidue(directory)
+	if err != nil {
+		return "", err
+	}
+	if residue {
+		return "", fmt.Errorf("%w: %s", errPublicationStateResidue, directory)
+	}
+	return directory, nil
+}
+
+func publicationStateInitialDatabase(err error, directory string) bool {
+	var storeError *publicationstate.Error
+	if !errors.As(err, &storeError) || storeError.Reason() != publicationstate.ReasonSchema {
+		return false
+	}
+	info, statErr := os.Lstat(filepath.Join(directory, "publication.db"))
+	return statErr == nil && info.Mode().IsRegular() && info.Size() == 0
+}
+
+func publicationStateResidue(directory string) (bool, error) {
+	entries, err := os.ReadDir(directory)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, errPublicationStoreUnsafe
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		switch name {
+		case "publication.db.lock", "journal.db.lock", "journal.db.apply.lock":
+			continue
+		case "publication.db", "journal.db":
+			info, infoErr := entry.Info()
+			if infoErr != nil {
+				return false, errPublicationStoreUnsafe
+			}
+			if info.Mode().IsRegular() && info.Size() == 0 {
+				continue
+			}
+			return true, nil
+		case "payloads":
+			info, infoErr := entry.Info()
+			if infoErr != nil {
+				return false, errPublicationStoreUnsafe
+			}
+			if !info.IsDir() {
+				return true, nil
+			}
+			nested, nestedErr := os.ReadDir(filepath.Join(directory, name))
+			if nestedErr != nil {
+				return false, errPublicationStoreUnsafe
+			}
+			if len(nested) == 0 {
+				continue
+			}
+			return true, nil
+		default:
+			if isVaultDirectoryName(name) {
+				continue
+			}
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func isVaultDirectoryName(name string) bool {
+	if len(name) != 64 {
+		return false
+	}
+	for index := range len(name) {
+		if (name[index] < '0' || name[index] > '9') && (name[index] < 'a' || name[index] > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func (layout publicationStateLayout) single() (publicationstate.BindingDirectory, error) {
@@ -149,10 +284,11 @@ func resolvePublicationVault(
 	paths platform.Paths,
 ) (resolvedVault, error) {
 	if selector.Fingerprint != ([32]byte{}) {
-		return resolvedVault{
-			Vault:     selector.Fingerprint,
-			Directory: publicationStateDirectoryFor(paths, selector.Fingerprint),
-		}, nil
+		directory, err := publicationStateDirectory(paths, selector.Fingerprint, session.Session.DID)
+		if err != nil {
+			return resolvedVault{}, publicationStateDirectoryRefusal(command, label, err)
+		}
+		return resolvedVault{Vault: selector.Fingerprint, Directory: directory}, nil
 	}
 	if selector.Alias != "" {
 		return resolvePublishedAliasVault(ctx, command, label, vaults, session, selector, paths)
@@ -179,9 +315,11 @@ func resolvePublicationVault(
 			return resolvedVault{}, err
 		}
 	}
-	return resolvedVault{
-		Vault: published.Vault, Origin: pullVaultFromProvider, Directory: paths.PublicationStateDir(),
-	}, nil
+	directory, err := publicationStateDirectory(paths, published.Vault, session.Session.DID)
+	if err != nil {
+		return resolvedVault{}, publicationStateDirectoryRefusal(command, label, err)
+	}
+	return resolvedVault{Vault: published.Vault, Origin: pullVaultFromProvider, Directory: directory}, nil
 }
 
 func resolvePublishedAliasVault(
@@ -196,11 +334,15 @@ func resolvePublishedAliasVault(
 	vault, err := resolveLocalVaultAlias(ctx, selector.Alias, session.Session.DID, paths)
 	switch {
 	case err == nil:
+		directory, directoryErr := publicationStateDirectory(paths, vault, session.Session.DID)
+		if directoryErr != nil {
+			return resolvedVault{}, publicationStateDirectoryRefusal(command, label, directoryErr)
+		}
 		return resolvedVault{
 			Vault:     vault,
 			Origin:    pullVaultFromAlias,
 			Alias:     selector.Alias,
-			Directory: publicationStateDirectoryFor(paths, vault),
+			Directory: directory,
 		}, nil
 	case errors.Is(err, service.ErrAmbiguousVaultSelection):
 		return resolvedVault{}, urfave.Exit(
@@ -237,11 +379,15 @@ func resolvePublishedAliasVault(
 		if entry.Alias != selector.Alias {
 			continue
 		}
+		directory, directoryErr := publicationStateDirectory(paths, entry.Vault, session.Session.DID)
+		if directoryErr != nil {
+			return resolvedVault{}, publicationStateDirectoryRefusal(command, label, directoryErr)
+		}
 		return resolvedVault{
 			Vault:     entry.Vault,
 			Origin:    pullVaultFromPublishedAlias,
 			Alias:     selector.Alias,
-			Directory: paths.PublicationStateDir(),
+			Directory: directory,
 		}, nil
 	}
 	return resolvedVault{}, urfave.Exit(
@@ -275,6 +421,35 @@ func resolveLocalVaultAlias(
 		return [32]byte{}, err
 	}
 	return selected.Vault, nil
+}
+
+func publicationStateDirectoryRefusal(command *urfave.Command, label string, err error) error {
+	if errors.Is(err, errPublicationStoreUnsafe) && label == "pull" {
+		return pullProvisionRefusal(command, err)
+	}
+	return publicationStateDirectoryFailure(label, err)
+}
+
+func publicationStateDirectoryFailure(label string, err error) error {
+	switch {
+	case errors.Is(err, errPublicationStoreUnsafe):
+		return urfave.Exit(
+			label+" refused: the local publication state directory is not a private 0700 directory owned by the current user; nothing was changed",
+			3,
+		)
+	case errors.Is(err, errContestedVault), errors.Is(err, errPublicationStoreName):
+		return urfave.Exit(label+" refused: "+err.Error()+"; nothing was changed", 3)
+	case errors.Is(err, errPublicationStateResidue):
+		return urfave.Exit(
+			label+" refused: "+err.Error()+"; keep it as evidence and move it aside yourself; nothing was changed",
+			3,
+		)
+	default:
+		return urfave.Exit(
+			label+" refused: the local publication state directory cannot be inspected; nothing was changed",
+			3,
+		)
+	}
 }
 
 func publicationPositionAbsent(err error) bool {

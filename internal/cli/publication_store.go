@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"syscall"
 
 	urfave "github.com/urfave/cli/v3"
@@ -16,6 +17,7 @@ var (
 		"the publication position store is not a private 0700 directory owned by the current user",
 	)
 	errPublicationStoreCreation = errors.New("the publication position store directory cannot be created")
+	errPublicationStoreName     = errors.New("the publication position store directory does not match its vault binding")
 )
 
 func checkPublicationStoreDirectory(directory string) error {
@@ -61,6 +63,10 @@ func verifyPublicationStoreDirectory(info os.FileInfo) error {
 }
 
 func openPublicationPositionStore(directory string, binding publicationstate.Binding) (*publicationstate.Store, error) {
+	if name := filepath.Base(directory); isVaultDirectoryName(name) &&
+		name != fmt.Sprintf("%x", binding.Vault) {
+		return nil, errPublicationStoreName
+	}
 	if err := provisionPublicationStoreDirectory(directory); err != nil {
 		return nil, err
 	}

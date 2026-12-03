@@ -595,7 +595,8 @@ func runSyncCommand(
 		return urfave.Exit("sync refused: the provider position holds no records to reconcile; nothing was changed", 3)
 	}
 	planRequest := pullApplyPlanRequest{
-		Command: command, Binding: binding, Vault: vault.Vault, Floor: inspection.Floor, Present: inspection.Present,
+		Command: command, Binding: binding, Vault: vault.Vault, Directory: vault.Directory,
+		Floor: inspection.Floor, Present: inspection.Present,
 		View: view, Remote: remote, Confirmation: confirmation, Confirmed: command.IsSet("confirm"),
 		RemoteOnly: true, Label: "sync",
 	}
@@ -757,7 +758,7 @@ func runSyncPushHalf(
 			4,
 		)
 	}
-	position, err := publicationstate.Open(sources.Paths.PublicationStateDir(), binding)
+	position, err := publicationstate.Open(sources.stateDir(), binding)
 	if err != nil {
 		return syncPushRefusal(command, output, "the local publication position store is unusable", "post_pull_store")
 	}
@@ -777,7 +778,7 @@ func runSyncPushHalf(
 	}
 	if err := pullCheckApplyJournalAdmission(
 		ctx,
-		sources.Paths.PublicationStateDir(),
+		sources.stateDir(),
 		journalGuard,
 		"sync",
 		floor.Revision,

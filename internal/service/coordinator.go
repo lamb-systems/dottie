@@ -75,11 +75,11 @@ func (coordinator *Coordinator) adoptedPublicationVault() [32]byte {
 	if coordinator.deps.Paths.StateHome == "" {
 		return [32]byte{}
 	}
-	binding, err := publicationstate.ReadBinding(coordinator.deps.Paths.PublicationStateDir())
-	if err != nil {
+	directories, err := publicationstate.ReadBindingDirectories(coordinator.deps.Paths.PublicationStateDir())
+	if err != nil || len(directories) != 1 {
 		return [32]byte{}
 	}
-	return binding.Vault
+	return directories[0].Binding.Vault
 }
 
 func (coordinator *Coordinator) selectVault(ctx context.Context, requested VaultSelection) (VaultSelection, error) {
