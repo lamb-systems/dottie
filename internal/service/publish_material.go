@@ -74,11 +74,39 @@ const (
 
 const materialHeadKey = "self"
 
+const materialRegistryKey = "self"
+
 type MaterialTransport interface {
 	UploadPayload(ctx context.Context, payload []byte) (publication.BlobReference, error)
 	PrepareWrites(ctx context.Context, batch MaterialWriteBatch) (MaterialPreparedWrites, error)
 	SendWrites(ctx context.Context, prepared MaterialPreparedWrites) (MaterialWriteOutcome, error)
 	ReadView(ctx context.Context) (publicationstate.SuppliedRepositoryView, error)
+	CreateRegistry(
+		ctx context.Context,
+		expected publicationstate.SuppliedContext,
+		request MaterialRegistryRequest,
+	) (MaterialRegistryOutcome, error)
+}
+
+type MaterialRegistryRequest struct {
+	Vault [32]byte
+	Alias string
+}
+
+type MaterialRegistryStatus string
+
+const (
+	MaterialRegistryCreated    MaterialRegistryStatus = "created"
+	MaterialRegistryPresent    MaterialRegistryStatus = "present"
+	MaterialRegistryMoved      MaterialRegistryStatus = "moved"
+	MaterialRegistryNotGranted MaterialRegistryStatus = "not_granted"
+	MaterialRegistryUnverified MaterialRegistryStatus = "unverified"
+	MaterialRegistryRefused    MaterialRegistryStatus = "refused"
+	MaterialRegistryUnknown    MaterialRegistryStatus = "unknown"
+)
+
+type MaterialRegistryOutcome struct {
+	Status MaterialRegistryStatus
 }
 
 type MaterialWriteBatch struct {
@@ -179,9 +207,10 @@ type MaterialPublishProposal struct {
 }
 
 type MaterialPublishResult struct {
-	Floor   publicationstate.Floor
-	Attempt publicationstate.Attempt
-	Outcome publicationstate.AttemptOutcome
+	Floor    publicationstate.Floor
+	Attempt  publicationstate.Attempt
+	Outcome  publicationstate.AttemptOutcome
+	Registry MaterialRegistryOutcome
 }
 
 func (coordinator *Coordinator) PreparePublishMaterial(
@@ -678,10 +707,53 @@ func (coordinator *Coordinator) PublishMaterial(
 		return MaterialPublishResult{Attempt: resolution.Attempt, Outcome: resolution.Outcome}, err
 	}
 	return MaterialPublishResult{
-		Floor:   finalization.Floor,
-		Attempt: finalization.Attempt,
-		Outcome: resolution.Outcome,
+		Floor:    finalization.Floor,
+		Attempt:  finalization.Attempt,
+		Outcome:  resolution.Outcome,
+		Registry: coordinator.createPublishedRegistry(ctx, proposal, resolved),
 	}, nil
+}
+
+func (coordinator *Coordinator) localVaultAlias(
+	ctx context.Context,
+	binding publicationstate.Binding,
+) (string, error) {
+	if coordinator.deps.State == nil {
+		return "", nil
+	}
+	selections, err := coordinator.deps.State.VaultSelections(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, selection := range selections {
+		if selection.Vault == binding.Vault && selection.AccountDID == binding.AccountDID {
+			return selection.Alias, nil
+		}
+	}
+	return "", nil
+}
+
+func (coordinator *Coordinator) createPublishedRegistry(
+	ctx context.Context,
+	proposal MaterialPublishProposal,
+	confirmed publicationstate.SuppliedRepositoryView,
+) MaterialRegistryOutcome {
+	alias, err := coordinator.localVaultAlias(ctx, confirmed.Origin)
+	if err != nil {
+		return MaterialRegistryOutcome{Status: MaterialRegistryUnknown}
+	}
+	outcome, err := proposal.Transport.CreateRegistry(
+		ctx,
+		confirmed.SuppliedContext,
+		MaterialRegistryRequest{Vault: confirmed.Origin.Vault, Alias: alias},
+	)
+	if err != nil {
+		if outcome.Status == "" {
+			return MaterialRegistryOutcome{Status: MaterialRegistryUnknown}
+		}
+		return outcome
+	}
+	return outcome
 }
 
 func (coordinator *Coordinator) retireRejectedMaterialSubmission(

@@ -55,7 +55,7 @@ func newPositionCommand(
 			&urfave.StringFlag{Name: "handle", Usage: "signed-in account handle", OnlyOnce: true},
 			&urfave.StringFlag{
 				Name:     "vault",
-				Usage:    "vault fingerprint (64 hexadecimal characters); defaults to the recorded binding",
+				Usage:    "vault fingerprint (64 hexadecimal characters, not an alias); defaults to the recorded binding",
 				OnlyOnce: true,
 			},
 		},
@@ -111,11 +111,16 @@ func runPositionStatus(
 	}
 	vault := [32]byte{}
 	if command.IsSet("vault") {
-		parsed, parseErr := parseVaultFingerprint(command.String("vault"))
-		if parseErr != nil || parsed == [32]byte{} {
-			return usageExit("--vault must be a 32-byte hexadecimal identifier")
+		parsed, parseErr := parseVaultSelector(command.String("vault"))
+		if parseErr != nil {
+			return usageExit("--vault must be a 32-byte hexadecimal identifier or a lowercase alias")
 		}
-		vault = parsed
+		if parsed.Alias != "" {
+			return usageExit(
+				"position status resolves --vault aliases nowhere: it does not open the local state store, so pass a 32-byte fingerprint; dottie pull, sync and push accept an alias",
+			)
+		}
+		vault = parsed.Fingerprint
 	}
 	paths, err := platform.Resolve(env)
 	if err != nil {

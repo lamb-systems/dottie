@@ -237,6 +237,35 @@ func (repository *atprotoMaterialRepository) appliedBodies() []atprotoMaterialAp
 	return append([]atprotoMaterialApplyWrites(nil), repository.applied...)
 }
 
+func publicationBodies(
+	t *testing.T,
+	repository *atprotoMaterialRepository,
+) []atprotoMaterialApplyWrites {
+	t.Helper()
+	bodies := repository.appliedBodies()
+	kept := make([]atprotoMaterialApplyWrites, 0, len(bodies))
+	for _, body := range bodies {
+		if len(body.Writes) == 2 {
+			kept = append(kept, body)
+		}
+	}
+	return kept
+}
+
+func publicationSwaps(t *testing.T, repository *atprotoMaterialRepository) []string {
+	t.Helper()
+	bodies := repository.appliedBodies()
+	swaps := repository.swapsSeen()
+	require.Len(t, swaps, len(bodies))
+	kept := make([]string, 0, len(bodies))
+	for index, body := range bodies {
+		if len(body.Writes) == 2 {
+			kept = append(kept, swaps[index])
+		}
+	}
+	return kept
+}
+
 func (repository *atprotoMaterialRepository) rejectNextApply(status int, code string) {
 	repository.mu.Lock()
 	defer repository.mu.Unlock()
@@ -350,7 +379,8 @@ func (repository *atprotoMaterialRepository) applyWrites(body []byte) (int, []by
 	var input atprotoMaterialApplyWrites
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&input); err != nil || input.Repo != repository.did || len(input.Writes) != 2 {
+	if err := decoder.Decode(&input); err != nil || input.Repo != repository.did ||
+		len(input.Writes) != 2 && len(input.Writes) != 1 {
 		return atprotoMaterialErrorResponse(400, "InvalidRequest")
 	}
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
@@ -361,7 +391,7 @@ func (repository *atprotoMaterialRepository) applyWrites(body []byte) (int, []by
 	if input.SwapCommit != repository.revision.CommitCID.String() {
 		return atprotoMaterialErrorResponse(400, "InvalidSwap")
 	}
-	snapshotWrites, headWrites := 0, 0
+	snapshotWrites, headWrites, registryWrites := 0, 0, 0
 	next := make(map[atproto.RecordKey][]byte, len(repository.records)+2)
 	maps.Copy(next, repository.records)
 	seen := make(map[atproto.RecordKey]bool, len(input.Writes))
@@ -395,6 +425,11 @@ func (repository *atprotoMaterialRepository) applyWrites(body []byte) (int, []by
 			if write.RKey != materialHeadKey {
 				return atprotoMaterialErrorResponse(400, "InvalidRecord")
 			}
+		case publication.RegistryNSID:
+			registryWrites++
+			if write.RKey != materialRegistryKey || write.Type != atprotoMaterialCreateAction {
+				return atprotoMaterialErrorResponse(400, "InvalidRecord")
+			}
 		default:
 			return atprotoMaterialErrorResponse(400, "InvalidRecord")
 		}
@@ -413,7 +448,9 @@ func (repository *atprotoMaterialRepository) applyWrites(body []byte) (int, []by
 		}
 		next[key] = encoded
 	}
-	if snapshotWrites != 1 || headWrites != 1 {
+	publicationBatch := snapshotWrites == 1 && headWrites == 1 && registryWrites == 0
+	registryBatch := registryWrites == 1 && snapshotWrites == 0 && headWrites == 0
+	if !publicationBatch && !registryBatch {
 		return atprotoMaterialErrorResponse(400, "InvalidRecord")
 	}
 	revision, err := buildATProtoMaterialRevision(repository.did, repository.key, next)
@@ -495,7 +532,7 @@ func newATProtoMaterialTransport(
 	t.Helper()
 	transport, err := NewATProtoMaterialTransport(ATProtoMaterialConfig{
 		Binding: binding, DID: did, Reader: repository.readerFor(did),
-		Transport: repository, BlobUploadLimit: atprotoMaterialUploadCap,
+		Transport: repository, BlobUploadLimit: atprotoMaterialUploadCap, RegistryGranted: true,
 	})
 	require.NoError(t, err)
 	return transport
@@ -630,16 +667,38 @@ func TestMaterialATProtoGenesisPublishesThroughCoordinator(t *testing.T) {
 	assert.Equal(t, proposal.Batch.HeadRecord, result.Floor.Head)
 
 	assert.Equal(t, 1, fixture.repository.uploadCount())
-	assert.Equal(t, 1, fixture.repository.applyCount())
-	assert.Equal(t, []string{string(proposal.Batch.ExpectedContext.RepositoryDigest)}, fixture.repository.swapsSeen())
+	assert.Equal(t, 2, fixture.repository.applyCount())
+	swaps := fixture.repository.swapsSeen()
+	require.Len(t, swaps, 2)
+	assert.Equal(t, string(proposal.Batch.ExpectedContext.RepositoryDigest), swaps[0])
+	assert.NotEqual(
+		t,
+		swaps[0],
+		swaps[1],
+		"the registry write used the confirmed revision, not the reviewed one",
+	)
 	bodies := fixture.repository.appliedBodies()
-	require.Len(t, bodies, 1)
+	require.Len(t, bodies, 2)
 	assert.Equal(t, fixture.binding.AccountDID, bodies[0].Repo)
 	require.Len(t, bodies[0].Writes, 2)
 	assert.Equal(t, atprotoMaterialCreateAction, bodies[0].Writes[0].Type)
 	assert.Equal(t, proposal.Batch.SnapshotKey, bodies[0].Writes[0].RKey)
 	assert.Equal(t, atprotoMaterialCreateAction, bodies[0].Writes[1].Type)
 	assert.Equal(t, materialHeadKey, bodies[0].Writes[1].RKey)
+	assert.Equal(t, MaterialRegistryCreated, result.Registry.Status)
+	assert.Equal(t, fixture.binding.AccountDID, bodies[1].Repo)
+	require.Len(t, bodies[1].Writes, 1)
+	assert.Equal(t, atprotoMaterialCreateAction, bodies[1].Writes[0].Type)
+	assert.Equal(t, publication.RegistryNSID, bodies[1].Writes[0].Collection)
+	assert.Equal(t, materialRegistryKey, bodies[1].Writes[0].RKey)
+	registry, err := publication.DecodeRegistry(fixture.repository.record(atproto.RecordKey{
+		Collection: publication.RegistryNSID, RKey: materialRegistryKey,
+	}))
+	require.NoError(t, err)
+	require.Len(t, registry.Vaults, 1)
+	assert.Equal(t, fixture.binding.Vault, registry.Vaults[0].Vault)
+	assert.Equal(t, publication.HeadNSID+"/"+materialHeadKey, registry.Vaults[0].Head)
+	assert.Empty(t, registry.Vaults[0].Alias)
 
 	assert.Equal(
 		t,
@@ -670,6 +729,29 @@ func TestMaterialATProtoGenesisPublishesThroughCoordinator(t *testing.T) {
 	assert.Equal(t, result.Floor, floor)
 }
 
+func TestMaterialATProtoSkipsTheRegistryWithoutTheGrant(t *testing.T) {
+	ctx := context.Background()
+	binding := atprotoMaterialBinding(atprotoMaterialDID)
+	repository := newATProtoMaterialRepository(t, atprotoMaterialDID)
+	transport := newATProtoMaterialTransport(t, binding, atprotoMaterialDID, repository)
+	transport.registryGranted = false
+	doBefore := repository.doCount()
+
+	outcome, err := transport.CreateRegistry(
+		ctx,
+		publicationstate.SuppliedContext{RepositoryRevision: "rev", RepositoryDigest: []byte("digest")},
+		MaterialRegistryRequest{
+			Vault: binding.Vault,
+		})
+	require.NoError(t, err)
+	assert.Equal(t, MaterialRegistryNotGranted, outcome.Status)
+	assert.Equal(t, doBefore, repository.doCount(), "an ungranted session contacted the provider")
+	assert.Empty(
+		t,
+		repository.record(atproto.RecordKey{Collection: publication.RegistryNSID, RKey: materialRegistryKey}),
+	)
+}
+
 func TestMaterialATProtoSuccessorFencesPreviousCommit(t *testing.T) {
 	ctx := context.Background()
 	fixture := newATProtoMaterialFixture(t)
@@ -685,6 +767,14 @@ func TestMaterialATProtoSuccessorFencesPreviousCommit(t *testing.T) {
 		Key: genesisProposal.Batch.SnapshotKey, CID: genesis.Floor.RecordCID, Sequence: 0,
 	}, *proposal.Batch.ExpectedPredecessor)
 
+	beforeSuccessor := fixture.repository.commitCID()
+	assert.Equal(
+		t,
+		afterGenesis,
+		beforeSuccessor,
+		"nothing else commits between the genesis publication and the successor",
+	)
+
 	result, err := fixture.coordinator.PublishMaterial(ctx, proposal, proposal.Confirmation)
 	require.NoError(t, err)
 	assert.Equal(t, uint64(2), result.Floor.Revision)
@@ -695,10 +785,10 @@ func TestMaterialATProtoSuccessorFencesPreviousCommit(t *testing.T) {
 
 	assert.Equal(
 		t,
-		[]string{string(genesisProposal.Batch.ExpectedContext.RepositoryDigest), afterGenesis},
-		fixture.repository.swapsSeen(),
+		[]string{string(genesisProposal.Batch.ExpectedContext.RepositoryDigest), beforeSuccessor},
+		publicationSwaps(t, fixture.repository),
 	)
-	bodies := fixture.repository.appliedBodies()
+	bodies := publicationBodies(t, fixture.repository)
 	require.Len(t, bodies, 2)
 	assert.Equal(t, atprotoMaterialCreateAction, bodies[1].Writes[0].Type)
 	assert.Equal(t, atprotoMaterialUpdateAction, bodies[1].Writes[1].Type)
@@ -766,7 +856,7 @@ func TestMaterialATProtoRefusesFenceChangedAtRepository(t *testing.T) {
 		t,
 		fixture.repository.record(atproto.RecordKey{Collection: publication.SnapshotNSID, RKey: batch.SnapshotKey}),
 	)
-	swaps := fixture.repository.swapsSeen()
+	swaps := publicationSwaps(t, fixture.repository)
 	require.Len(t, swaps, 2)
 	assert.Equal(t, string(batch.ExpectedContext.RepositoryDigest), swaps[1])
 }
@@ -1000,7 +1090,7 @@ func TestMaterialATProtoRefusesIdentityMismatch(t *testing.T) {
 		repository := newATProtoMaterialRepository(t, atprotoMaterialOtherDID)
 		_, err := NewATProtoMaterialTransport(ATProtoMaterialConfig{
 			Binding: binding, DID: atprotoMaterialOtherDID, Reader: repository.reader(),
-			Transport: repository, BlobUploadLimit: atprotoMaterialUploadCap,
+			Transport: repository, BlobUploadLimit: atprotoMaterialUploadCap, RegistryGranted: true,
 		})
 		require.ErrorIs(t, err, ErrATProtoMaterialIdentity)
 		assert.Equal(t, 0, repository.doCount())
@@ -1013,7 +1103,7 @@ func TestMaterialATProtoRefusesIdentityMismatch(t *testing.T) {
 		substituted.AccountDID = atprotoMaterialDID
 		_, err := NewATProtoMaterialTransport(ATProtoMaterialConfig{
 			Binding: substituted, DID: atprotoMaterialOtherDID, Reader: repository.reader(),
-			Transport: repository, BlobUploadLimit: atprotoMaterialUploadCap,
+			Transport: repository, BlobUploadLimit: atprotoMaterialUploadCap, RegistryGranted: true,
 		})
 		requireATProtoMaterialRefusal(t, err, ErrATProtoMaterialIdentity, "identity")
 		assert.Equal(t, 0, repository.doCount())
@@ -1025,7 +1115,7 @@ func TestMaterialATProtoRefusesIdentityMismatch(t *testing.T) {
 		mismatched.Repository = "at://" + atprotoMaterialOtherDID
 		_, err := NewATProtoMaterialTransport(ATProtoMaterialConfig{
 			Binding: mismatched, DID: atprotoMaterialDID, Reader: repository.reader(),
-			Transport: repository, BlobUploadLimit: atprotoMaterialUploadCap,
+			Transport: repository, BlobUploadLimit: atprotoMaterialUploadCap, RegistryGranted: true,
 		})
 		require.ErrorIs(t, err, ErrATProtoMaterialIdentity)
 		assert.Equal(t, 0, repository.doCount())
@@ -1037,7 +1127,7 @@ func TestMaterialATProtoRefusesIdentityMismatch(t *testing.T) {
 		zeroVault.Vault = [32]byte{}
 		_, err := NewATProtoMaterialTransport(ATProtoMaterialConfig{
 			Binding: zeroVault, DID: atprotoMaterialDID, Reader: repository.reader(),
-			Transport: repository, BlobUploadLimit: atprotoMaterialUploadCap,
+			Transport: repository, BlobUploadLimit: atprotoMaterialUploadCap, RegistryGranted: true,
 		})
 		require.ErrorIs(t, err, ErrATProtoMaterialIdentity)
 		assert.Equal(t, 0, repository.doCount())
@@ -1048,7 +1138,7 @@ func TestMaterialATProtoRefusesIdentityMismatch(t *testing.T) {
 		repository.setRecords(t, atprotoMaterialGenesisRecords(t, atprotoMaterialBinding(atprotoMaterialOtherDID)))
 		transport, err := NewATProtoMaterialTransport(ATProtoMaterialConfig{
 			Binding: binding, DID: atprotoMaterialDID, Reader: repository.readerFor(atprotoMaterialDID),
-			Transport: repository, BlobUploadLimit: atprotoMaterialUploadCap,
+			Transport: repository, BlobUploadLimit: atprotoMaterialUploadCap, RegistryGranted: true,
 		})
 		require.NoError(t, err)
 		view, viewErr := transport.ReadView(ctx)

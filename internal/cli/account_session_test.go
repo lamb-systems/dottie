@@ -327,12 +327,12 @@ func TestAccountLoginPersistsFullScopesAndPrintsSafeFollowups(t *testing.T) {
 	assert.Contains(t, stdout.String(), "authorization URL:")
 	assert.Contains(t, stdout.String(), "status: dottie account status --did "+accountTestDID)
 	assert.Contains(t, stdout.String(), "logout: dottie account logout --did "+accountTestDID)
-	assert.Contains(t, stdout.String(), strings.Join(atproto.VaultScopes(), " "))
+	assert.Contains(t, stdout.String(), strings.Join(atproto.RequestedLoginScopes(), " "))
 	for _, secret := range []string{"authorization-code-secret", "access-token-secret", "rotated-refresh-secret", "dpop_private_key"} {
 		assert.NotContains(t, stdout.String(), secret)
 		assert.NotContains(t, stderr.String(), secret)
 	}
-	require.Equal(t, strings.Join(atproto.VaultScopes(), " "), fake.parForm.Get("scope"))
+	require.Equal(t, strings.Join(atproto.RequestedLoginScopes(), " "), fake.parForm.Get("scope"))
 	require.Equal(t, 1, fake.tokenRequests)
 	require.Len(t, keyring.items, 1)
 }

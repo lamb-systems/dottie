@@ -85,6 +85,38 @@ func TestStatusReturnsSortedTargetsWithoutRemoteAccess(t *testing.T) {
 	assert.Equal(t, "z-target", status.Targets[1].ID)
 }
 
+func TestVaultSelectionResolvesALocalAliasWithinItsAccount(t *testing.T) {
+	store := openCoordinatorState(t)
+	coordinator, err := NewCoordinator(Dependencies{Config: &memoryConfig{value: config.Default()}, State: store})
+	require.NoError(t, err)
+	ctx := context.Background()
+	require.NoError(t, store.PutVaultSelection(ctx, state.VaultSelection{
+		Vault: [32]byte{1}, DeviceID: "device-a", RecordedAt: 1, Alias: "work", AccountDID: "did:plc:one",
+	}))
+	require.NoError(t, store.PutVaultSelection(ctx, state.VaultSelection{
+		Vault: [32]byte{2}, DeviceID: "device-a", RecordedAt: 2, Alias: "home", AccountDID: "did:plc:one",
+	}))
+
+	selected, err := coordinator.selectVault(ctx, VaultSelection{Alias: "work", AccountDID: "did:plc:one"})
+	require.NoError(t, err)
+	assert.Equal(t, [32]byte{1}, selected.Vault)
+	assert.Equal(t, "work", selected.Alias)
+
+	_, err = coordinator.selectVault(ctx, VaultSelection{Alias: "work", AccountDID: "did:plc:two"})
+	require.ErrorIs(t, err, ErrNoVaultSelection, "an alias does not cross accounts")
+
+	_, err = coordinator.selectVault(ctx, VaultSelection{Alias: "work"})
+	require.ErrorIs(t, err, ErrNoVaultSelection, "an unscoped alias selects nothing")
+
+	_, err = coordinator.selectVault(ctx, VaultSelection{Alias: "missing", AccountDID: "did:plc:one"})
+	require.ErrorIs(t, err, ErrNoVaultSelection)
+
+	_, err = coordinator.selectVault(ctx, VaultSelection{
+		Alias: "work", AccountDID: "did:plc:one", DeviceID: "device-b",
+	})
+	require.ErrorIs(t, err, ErrNoVaultSelection, "the device filter applies to an alias")
+}
+
 func TestVaultSelectionRequiresExplicitChoiceWhenAmbiguous(t *testing.T) {
 	store := openCoordinatorState(t)
 	coordinator, err := NewCoordinator(Dependencies{Config: &memoryConfig{value: config.Default()}, State: store})

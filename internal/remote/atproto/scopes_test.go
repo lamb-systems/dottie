@@ -26,6 +26,44 @@ func TestVaultScopesContainEveryRecordCollectionAndBlob(t *testing.T) {
 	assert.NoError(t, ValidatePublicationScopes(VaultScopes()))
 }
 
+func TestRequestedLoginScopesAddTheRegistryWithoutRequiringIt(t *testing.T) {
+	requested := RequestedLoginScopes()
+	assert.Contains(t, requested, "repo:"+publication.RegistryNSID)
+	for _, scope := range VaultScopes() {
+		assert.Contains(t, requested, scope)
+	}
+	assert.NotContains(t, PublicationScopes(), "repo:"+publication.RegistryNSID)
+	assert.NotContains(t, VaultScopes(), "repo:"+publication.RegistryNSID)
+	sorted := append([]string(nil), requested...)
+	sort.Strings(sorted)
+	assert.Equal(t, sorted, requested)
+	assert.Len(t, requested, len(VaultScopes())+1)
+	assert.NoError(t, ValidateScopes(requested, VaultScopes(), VaultScopes()))
+	require.NoError(t, ValidatePublicationScopes(VaultScopes()))
+}
+
+func TestHasRegistryScopeSeparatesAGrantFromThePublicationProfile(t *testing.T) {
+	cases := []struct {
+		name    string
+		granted []string
+		want    bool
+	}{
+		{name: "publication profile only", granted: VaultScopes()},
+		{name: "identity only", granted: []string{"atproto"}},
+		{name: "sibling collection", granted: []string{"repo:" + publication.HeadNSID}},
+		{name: "absent", granted: nil, want: false},
+		{name: "explicit registry", granted: append(VaultScopes(), RegistryScopes()...), want: true},
+		{name: "requested login set", granted: RequestedLoginScopes(), want: true},
+		{name: "transition grant", granted: []string{"atproto", "transition:generic"}, want: true},
+		{name: "transition grant for another service", granted: []string{"atproto", "transition:chat.bsky"}},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			assert.Equal(t, testCase.want, HasRegistryScope(testCase.granted))
+		})
+	}
+}
+
 func TestValidatePublicationScopesRequiresTheV2Collections(t *testing.T) {
 	legacy := make([]string, 0, len(VaultScopes()))
 	for _, scope := range VaultScopes() {

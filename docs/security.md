@@ -44,7 +44,13 @@ chain, each payload CID and size, and the payload format. Those checks establish
 integrity, not global freshness.
 
 `dottie push` resolves the vault it acts on from local evidence: an explicit `--vault`, the recorded local vault
-selection, or the stored publication binding recorded for the same account. It prepares a candidate under the same
+selection, or the stored publication binding recorded for the same account. `--vault` accepts a 32-byte
+fingerprint or a lowercase alias. A local alias resolves inside the account that recorded it, so an alias
+belonging to another account selects nothing. A published alias is a label chosen by whoever wrote the
+registry, and it can only ever name a vault whose head is in that same repository; because the run prints
+the fingerprint it resolved to, choosing by alias is inspectable rather than assumed. An unattended run —
+`pull --non-interactive` or `sync` — refuses a vault that only a published alias selected, because nobody
+reviewed that choice. It prepares a candidate under the same
 account authority. Publishing takes no second credential. The review, repair and
 accepted-floor checks around a publication remain mandatory, but they are local policy checks; the
 publication authority is the authenticated account session. `push --non-interactive` removes only the
@@ -121,7 +127,15 @@ A file-set entry list is strictly more evidence than a packed blob reference, no
 ## Public metadata visibility
 
 V2 typed repository records are public plaintext metadata. The published head and snapshot records
-disclose the vault and publication identifiers, sequence, parent and CIDs. Each segment also
+disclose the vault and publication identifiers, sequence, parent and CIDs. The registry record
+discloses the vault fingerprint, the repository-internal location of its head as `collection/rkey`,
+and the label the owner chose for it. It carries no account identifier of its own: the record lives in
+the account's repository, and a location relative to that repository cannot name another account at
+all, so cross-account redirection is not a case the reader refuses but a case the record cannot
+express. An alias is published with the registry that carries it, is chosen by the owner, and is
+arbitrary text the owner supplies, like a target id or a path; it is not a place for a secret. The
+registry also makes the set of a vault's aliases enumerable, which is new even though each head was
+already public. Each segment also
 discloses its target id, its portable root of base, relative path and kind when it has one, and its
 form. A file-set segment discloses every file path, mode, size and blob CID, although not the file
 content in the record itself; the blobs are plaintext. A packed segment discloses one blob CID and
@@ -136,6 +150,17 @@ contents, setting values, private keys, session material, relative entry locator
 home/config/cache/data/temp roots. The account DID appears only in the resolved-account line that a
 run without `--did` or `--handle` prints. Provider error text is reduced to a closed refusal-code
 allowlist and a fixed unknown label before it can reach output.
+
+Discovery reads the registry record when the session holds the `repo:` grant for
+`systems.lamb.dottie.vaultRegistryV2`, and falls back to the single head at `self` when it does not.
+That grant is requested at sign-in and deliberately not required, so a session without it keeps
+publishing, pulling and syncing exactly as before. The decision is the client's alone: it consults its
+own grant before reading anything, and a session without the grant reports the registry as unavailable
+rather than absent, without asking the provider and without then treating whatever it received as
+evidence of absence. The same predicate gates the write, so a session without the grant never sends a
+registry write and says so instead. A registry record that is present but malformed, or whose entry
+points at a head this build cannot verify, is refused rather than ignored, so corrupting one record
+cannot silently downgrade discovery.
 
 A client cannot observe hosted provider logs or server-side storage. An owner-authorized read-only
 observation on a disposable identity found that `com.atproto.sync.listBlobs` required an
@@ -220,11 +245,11 @@ or restore data.
 
 ## Bootstrap custody and local identity
 
-`account bootstrap --vault-name NAME --device-id ID [--did DID | --handle HANDLE]` requires a
-signed-in account; an omitted selector falls back to the configured default account DID. Before
-recording any local state it authenticates a repository revision and refuses, with exit 3, an account
-whose repository already holds a Dottie publication: a record in the v2
-`vaultSnapshotV2`/`vaultHeadV2` collections or in any retired v1 `vault*` collection. Records from
+`account bootstrap --vault-name NAME --device-id ID [--alias ALIAS] [--did DID | --handle HANDLE]`
+requires a signed-in account; an omitted selector falls back to the configured default account DID.
+Before recording any local state it authenticates a repository revision and refuses, with exit 3, an
+account whose repository already holds a Dottie publication: a record in the v2
+`vaultSnapshotV2`/`vaultHeadV2`/`vaultRegistryV2` collections or in any retired v1 `vault*` collection. Records from
 other applications do not block bootstrap. Bootstrap writes no repository record: it mints a 32-byte
 local vault seed, derives the vault identity from the vault name and that seed, discards the seed,
 and records the local vault selection. It touches no keyring item, so it needs no unlocked Secret
@@ -232,6 +257,12 @@ Service collection. The first `push` is the only publication of that vault, thro
 profile; Dottie chooses packed or file-set automatically. An account can hold only one published
 Dottie vault because bootstrap refuses an account that already holds one. Multi-vault selection means
 only locally recorded vaults, not multiple published vaults on one account.
+
+`--alias` records a label for `--vault`, stored with the account that recorded it so it cannot select a
+vault recorded under another. It defaults to the vault name when that name is already a legal alias. An
+alias is published in the registry when the publication that creates the registry writes it, so it is
+public from then on and must not carry a secret. Its uniqueness is per account, which is why the local
+selection refuses an alias without one.
 
 Bootstrap mints no secret for offline use, prints none and flushes none, and it stores nothing it
 could later re-derive the identity from. A local selection failure exits 3 with
@@ -246,7 +277,7 @@ The encrypted snapshot envelope, epoch content keys, device certificates and rol
 authority, signed genesis, kit-signed checkpoints, offline anchors, retention floors, export archives
 and the v1 record-key inventory are not in this tree. Their Go packages, record types and
 live-provider harnesses were deleted; migrations `0016` and `0017` drop their tables, and
-`LatestSchemaVersion` is 17. The numbered SQL history itself is kept, because an older store is
+`LatestSchemaVersion` is 18. The numbered SQL history itself is kept, because an older store is
 upgraded by replaying it. A repository holding those records is refused as `legacy_profile`.
 
 Local Secret Service items those builds wrote for device keys are left behind untouched: nothing reads

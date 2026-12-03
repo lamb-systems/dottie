@@ -753,7 +753,7 @@ func TestPublicationErrorsAreFixedAndDoNotEchoInput(t *testing.T) {
 func TestV2SchemasMatchTheCodecContract(t *testing.T) {
 	paths, err := filepath.Glob(filepath.Join("..", "..", "lexicons", "v2", "*.json"))
 	require.NoError(t, err)
-	require.Len(t, paths, 2)
+	require.Len(t, paths, 3)
 	type lexiconFile struct {
 		Lexicon int    `json:"lexicon"`
 		ID      string `json:"id"`
@@ -776,12 +776,26 @@ func TestV2SchemasMatchTheCodecContract(t *testing.T) {
 	}
 	snapshot := got[SnapshotNSID]
 	head := got[HeadNSID]
+	registry := got[RegistryNSID]
 	assert.Equal(t, 1, snapshot.Lexicon)
 	assert.Equal(t, 1, head.Lexicon)
+	assert.Equal(t, 1, registry.Lexicon)
 	assert.Equal(t, "record", snapshot.Defs["main"].Type)
 	assert.Equal(t, "any", snapshot.Defs["main"].Key)
 	assert.Equal(t, "record", head.Defs["main"].Type)
 	assert.Equal(t, "literal:self", head.Defs["main"].Key)
+	assert.Equal(t, "record", registry.Defs["main"].Type)
+	assert.Equal(t, "literal:self", registry.Defs["main"].Key)
+	assert.Equal(
+		t,
+		[]string{"schemaVersion", "vaults"},
+		sortedStrings(registry.Defs["main"].Record.Required),
+	)
+	assert.Equal(
+		t,
+		[]string{"schemaVersion", "vaults"},
+		sortedPropertyKeys(registry.Defs["main"].Record.Properties),
+	)
 	assert.Equal(
 		t,
 		[]string{"parent", "publicationId", "publicationSeq", "schemaVersion", "segments", "vault"},
@@ -880,6 +894,32 @@ func TestV2SchemasMatchTheCodecContract(t *testing.T) {
 		t,
 		map[string]any{"type": "bytes", "minLength": float64(1), "maxLength": float64(MaxCIDBytes)},
 		head.Defs["main"].Record.Properties["snapshotCid"],
+	)
+	registryVaults, ok := registry.Defs["main"].Record.Properties["vaults"]
+	require.True(t, ok)
+	assert.Equal(t, "array", registryVaults["type"])
+	assert.InDelta(t, float64(1), registryVaults["minLength"], 0)
+	assert.InDelta(t, float64(MaxRegistryVaults), registryVaults["maxLength"], 0)
+	registryItems, ok := registryVaults["items"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "object", registryItems["type"])
+	assert.Equal(t, []any{"vault", "head"}, registryItems["required"])
+	registryProperties, ok := registryItems["properties"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(
+		t,
+		map[string]any{"type": "bytes", "minLength": float64(32), "maxLength": float64(32)},
+		registryProperties["vault"],
+	)
+	assert.Equal(
+		t,
+		map[string]any{"type": "string", "maxLength": float64(MaxHeadPathBytes)},
+		registryProperties["head"],
+	)
+	assert.Equal(
+		t,
+		map[string]any{"type": "string", "minLength": float64(1), "maxLength": float64(MaxAliasBytes)},
+		registryProperties["alias"],
 	)
 	assert.NotContains(t, strings.ToLower(string(mustReadFile(t, paths))), "example.")
 }

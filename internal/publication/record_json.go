@@ -106,6 +106,27 @@ func recordJSONValue(canonicalRecord []byte) (map[string]any, error) {
 			"snapshotCid":    atdata.Bytes(cloneRecordBytes(record.SnapshotCID)),
 		}
 		return value, nil
+	case RegistryNSID:
+		record, err := DecodeRegistry(canonicalRecord)
+		if err != nil {
+			return nil, err
+		}
+		vaults := make([]any, 0, len(record.Vaults))
+		for _, entry := range record.Vaults {
+			item := map[string]any{
+				"vault": atdata.Bytes(cloneRecordBytes(entry.Vault[:])),
+				"head":  entry.Head,
+			}
+			if entry.Alias != "" {
+				item["alias"] = entry.Alias
+			}
+			vaults = append(vaults, item)
+		}
+		return map[string]any{
+			"$type":         RegistryNSID,
+			"schemaVersion": record.SchemaVersion,
+			"vaults":        vaults,
+		}, nil
 	default:
 		return nil, ErrInvalidRecord
 	}

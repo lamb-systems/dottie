@@ -18,13 +18,18 @@ const (
 )
 
 type BootstrapRequest struct {
-	VaultName string
-	DeviceID  string
+	VaultName     string
+	DeviceID      string
+	Alias         string
+	AliasFromName bool
+	AccountDID    string
 }
 
 type BootstrapResult struct {
-	Outcome BootstrapOutcome
-	Vault   [32]byte
+	Outcome      BootstrapOutcome
+	Vault        [32]byte
+	Alias        string
+	AliasDropped bool
 }
 
 func (coordinator *Coordinator) PreflightVault(ctx context.Context) error {
@@ -66,11 +71,24 @@ func (coordinator *Coordinator) initializeVaultLocked(
 	if err != nil {
 		return BootstrapResult{}, err
 	}
-	result := BootstrapResult{Outcome: BootstrapNotRecorded, Vault: vaultID}
-	if err := coordinator.deps.State.PutVaultSelection(ctx, state.VaultSelection{
-		Vault: vaultID, DeviceID: request.DeviceID, RecordedAt: coordinator.deps.Clock().Unix(),
-	}); err != nil {
-		return result, fmt.Errorf("record the local vault selection: %w", err)
+	result := BootstrapResult{Outcome: BootstrapNotRecorded, Vault: vaultID, Alias: request.Alias}
+	selection := state.VaultSelection{
+		Vault:      vaultID,
+		DeviceID:   request.DeviceID,
+		RecordedAt: coordinator.deps.Clock().Unix(),
+		Alias:      request.Alias,
+		AccountDID: request.AccountDID,
+	}
+	if err := coordinator.deps.State.PutVaultSelection(ctx, selection); err != nil {
+		if !request.AliasFromName || !errors.Is(err, state.ErrVaultSelectionAliasExists) {
+			return result, fmt.Errorf("record the local vault selection: %w", err)
+		}
+		selection.Alias = ""
+		if retryErr := coordinator.deps.State.PutVaultSelection(ctx, selection); retryErr != nil {
+			return result, fmt.Errorf("record the local vault selection: %w", retryErr)
+		}
+		result.Alias = ""
+		result.AliasDropped = true
 	}
 	result.Outcome = BootstrapLocalIdentityRecorded
 	return result, nil

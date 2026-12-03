@@ -1,6 +1,7 @@
 package state
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"fmt"
@@ -83,4 +84,46 @@ func migrationsThrough(t *testing.T, last int) fstest.MapFS {
 		files["migrations/"+name.Name()] = &fstest.MapFile{Data: body}
 	}
 	return files
+}
+
+func TestVaultSelectionAliasMigrationAppliesToAnOlderStore(t *testing.T) {
+	paths := testPaths(t)
+	legacy, err := openWithMigrations(paths, migrationsThrough(t, 17))
+	require.NoError(t, err)
+	version, err := legacy.SchemaVersion()
+	require.NoError(t, err)
+	require.Equal(t, 17, version)
+	require.NoError(t, legacy.withTx(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(
+			context.Background(),
+			"INSERT INTO vault_selections(vault, device_id, recorded_at) VALUES (?, ?, ?)",
+			bytes.Repeat([]byte{3}, 32),
+			"legacy-device",
+			11,
+		)
+		return err
+	}))
+	require.NoError(t, legacy.Close())
+
+	upgraded, err := Open(paths)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, upgraded.Close()) })
+	version, err = upgraded.SchemaVersion()
+	require.NoError(t, err)
+	assert.Equal(t, LatestSchemaVersion, version)
+
+	selections, err := upgraded.VaultSelections(context.Background())
+	require.NoError(t, err)
+	require.Len(t, selections, 1)
+	assert.Equal(t, "legacy-device", selections[0].DeviceID)
+	assert.Equal(t, int64(11), selections[0].RecordedAt)
+	assert.Empty(t, selections[0].Alias)
+	assert.Empty(t, selections[0].AccountDID)
+
+	require.NoError(t, upgraded.PutVaultSelection(context.Background(), VaultSelection{
+		Vault: [32]byte{9}, DeviceID: "device-a", RecordedAt: 12, Alias: "work", AccountDID: "did:plc:one",
+	}))
+	selections, err = upgraded.VaultSelections(context.Background())
+	require.NoError(t, err)
+	assert.Len(t, selections, 2)
 }

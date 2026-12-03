@@ -274,6 +274,10 @@ func TestPositionStatusRefusesUsageFaults(t *testing.T) {
 		{name: "malformed did", args: []string{"position", "status", "--did", "not-a-did", "--vault", vaultHex}},
 		{name: "malformed vault", args: []string{"position", "status", "--did", binding.AccountDID, "--vault", "abc"}},
 		{
+			name: "alias is not a position selector",
+			args: []string{"position", "status", "--did", binding.AccountDID, "--vault", "work"},
+		},
+		{
 			name: "short vault",
 			args: []string{"position", "status", "--did", binding.AccountDID, "--vault", vaultHex[:62]},
 		},

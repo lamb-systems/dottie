@@ -166,6 +166,27 @@ func PublicationScopes() []string {
 	return values
 }
 
+func RegistryScopes() []string {
+	return []string{"repo:" + publication.RegistryNSID}
+}
+
+func RequestedLoginScopes() []string {
+	values := append([]string(nil), VaultScopes()...)
+	values = append(values, RegistryScopes()...)
+	sort.Strings(values)
+	return values
+}
+
+func HasRegistryScope(granted []string) bool {
+	registry := "repo:" + publication.RegistryNSID
+	for _, scope := range granted {
+		if scope == registry || scope == "transition:generic" {
+			return true
+		}
+	}
+	return false
+}
+
 func ValidatePublicationScopes(granted []string) error {
 	set, err := scopeSet(granted)
 	if err != nil {

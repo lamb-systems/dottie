@@ -191,7 +191,12 @@ func TestBootstrappedAccountPublishesOnlyV2AndPullsIntoASecondHome(t *testing.T)
 		Repository: "at://" + bootstrapGateDID, Vault: selected.Vault,
 	}
 	adapter, err := service.NewATProtoMaterialTransport(service.ATProtoMaterialConfig{
-		Binding: binding, DID: bootstrapGateDID, Reader: reader, Transport: pds, BlobUploadLimit: 1 << 20,
+		Binding:         binding,
+		DID:             bootstrapGateDID,
+		Reader:          reader,
+		Transport:       pds,
+		BlobUploadLimit: 1 << 20,
+		RegistryGranted: true,
 	})
 	require.NoError(t, err)
 	blobs := atproto.BlobReader{Transport: pds, Budgets: atproto.DefaultBudgets()}
@@ -230,7 +235,10 @@ func TestBootstrappedAccountPublishesOnlyV2AndPullsIntoASecondHome(t *testing.T)
 	require.NoError(t, err)
 	assert.Equal(
 		t,
-		[]string{"app.bsky.actor.profile", publication.HeadNSID, publication.SnapshotNSID},
+		[]string{
+			"app.bsky.actor.profile", publication.HeadNSID, publication.RegistryNSID,
+			publication.SnapshotNSID,
+		},
 		bootstrapGateCollections(t, publishedRevision),
 	)
 	view, err := adapter.ReadView(ctx)

@@ -20,6 +20,7 @@ import (
 	"github.com/lamb-systems/dottie/internal/platform"
 	"github.com/lamb-systems/dottie/internal/publication"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
+	"github.com/lamb-systems/dottie/internal/state"
 )
 
 var (
@@ -73,6 +74,9 @@ type materialTestTransport struct {
 	writeOnUpload    bool
 	failBeforeCommit bool
 	commitThenFail   bool
+	registry         []MaterialRegistryRequest
+	registryOutcome  MaterialRegistryOutcome
+	registryErr      error
 }
 
 func newMaterialTestTransport(binding publicationstate.Binding) *materialTestTransport {
@@ -206,6 +210,27 @@ func (transport *materialTestTransport) SendWrites(
 		return MaterialWriteOutcome{}, errMaterialTestCommitUnknown
 	}
 	return MaterialWriteOutcome{Committed: true}, nil
+}
+
+func (transport *materialTestTransport) CreateRegistry(
+	ctx context.Context,
+	_ publicationstate.SuppliedContext,
+	request MaterialRegistryRequest,
+) (MaterialRegistryOutcome, error) {
+	if err := ctx.Err(); err != nil {
+		return MaterialRegistryOutcome{}, err
+	}
+	transport.mu.Lock()
+	defer transport.mu.Unlock()
+	transport.calls = append(transport.calls, "create-registry")
+	transport.registry = append(transport.registry, request)
+	if transport.registryErr != nil {
+		return MaterialRegistryOutcome{}, transport.registryErr
+	}
+	if transport.registryOutcome.Status == "" {
+		return MaterialRegistryOutcome{Status: MaterialRegistryCreated}, nil
+	}
+	return transport.registryOutcome, nil
 }
 
 func (transport *materialTestTransport) ReadView(ctx context.Context) (publicationstate.SuppliedRepositoryView, error) {
@@ -855,7 +880,10 @@ func TestPublishMaterialGenesisCommitsFloorAndRetiresAttempt(t *testing.T) {
 	witness.assertPreparedPreSubmission(t)
 	assert.Equal(
 		t,
-		[]string{"read-view", "read-view", "upload-payload", "prepare-writes", "send-writes", "read-view"},
+		[]string{
+			"read-view", "read-view", "upload-payload", "prepare-writes", "send-writes", "read-view",
+			"create-registry",
+		},
 		fixture.transport.callOrder(),
 	)
 	assert.Equal(t, 1, fixture.transport.prepareCount())
@@ -1504,6 +1532,96 @@ func (transport materialCancelingTransport) SendWrites(
 ) (MaterialWriteOutcome, error) {
 	transport.cancel()
 	return MaterialWriteOutcome{}, errMaterialTestBeforeCommit
+}
+
+func TestPublishMaterialCreatesTheRegistryOnlyAfterACommittedPublication(t *testing.T) {
+	ctx := context.Background()
+
+	committed := newMaterialPublishFixture(t)
+	proposal := committed.prepare(t)
+	result, err := committed.coordinator.PublishMaterial(ctx, proposal, proposal.Confirmation)
+	require.NoError(t, err)
+	assert.Equal(t, MaterialRegistryCreated, result.Registry.Status)
+	require.Len(t, committed.transport.registry, 1)
+	assert.Equal(t, committed.binding.Vault, committed.transport.registry[0].Vault)
+	assert.Empty(t, committed.transport.registry[0].Alias)
+	calls := committed.transport.calls
+	require.NotEmpty(t, calls)
+	assert.Equal(t, "create-registry", calls[len(calls)-1])
+	assert.Equal(t, "read-view", calls[len(calls)-2])
+
+	rejected := newMaterialPublishFixture(t)
+	rejected.transport.commitThenFail = true
+	rejectedProposal := rejected.prepare(t)
+	result, err = rejected.coordinator.PublishMaterial(ctx, rejectedProposal, rejectedProposal.Confirmation)
+	require.ErrorIs(t, err, ErrPublishMaterial)
+	assert.Empty(t, rejected.transport.registry, "an unresolved publication wrote a registry")
+	assert.Empty(t, result.Registry.Status)
+}
+
+func TestPublishMaterialPublishesTheLocalVaultAlias(t *testing.T) {
+	ctx := context.Background()
+	fixture := newMaterialPublishFixture(t)
+	require.NoError(t, fixture.coordinator.deps.State.PutVaultSelection(ctx, state.VaultSelection{
+		Vault:      fixture.binding.Vault,
+		DeviceID:   "alias-device",
+		RecordedAt: 1,
+		Alias:      "work",
+		AccountDID: fixture.binding.AccountDID,
+	}))
+	proposal := fixture.prepare(t)
+	_, err := fixture.coordinator.PublishMaterial(ctx, proposal, proposal.Confirmation)
+	require.NoError(t, err)
+	require.Len(t, fixture.transport.registry, 1)
+	assert.Equal(t, "work", fixture.transport.registry[0].Alias)
+}
+
+func TestPublishMaterialPublishesNoAliasRecordedForAnotherAccount(t *testing.T) {
+	ctx := context.Background()
+	fixture := newMaterialPublishFixture(t)
+	require.NoError(t, fixture.coordinator.deps.State.PutVaultSelection(ctx, state.VaultSelection{
+		Vault:      fixture.binding.Vault,
+		DeviceID:   "alias-device",
+		RecordedAt: 1,
+		Alias:      "work",
+		AccountDID: "did:plc:other",
+	}))
+	proposal := fixture.prepare(t)
+	_, err := fixture.coordinator.PublishMaterial(ctx, proposal, proposal.Confirmation)
+	require.NoError(t, err)
+	require.Len(t, fixture.transport.registry, 1)
+	assert.Empty(t, fixture.transport.registry[0].Alias)
+}
+
+func TestPublishMaterialReportsTheRegistryOutcomeWithoutFailingThePublication(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name    string
+		outcome MaterialRegistryOutcome
+		err     error
+		want    MaterialRegistryStatus
+	}{
+		{name: "moved", outcome: MaterialRegistryOutcome{Status: MaterialRegistryMoved},
+			want: MaterialRegistryMoved},
+		{name: "present", outcome: MaterialRegistryOutcome{Status: MaterialRegistryPresent},
+			want: MaterialRegistryPresent},
+		{name: "refused", outcome: MaterialRegistryOutcome{Status: MaterialRegistryRefused},
+			want: MaterialRegistryRefused},
+		{name: "unknown", err: errors.New("synthetic registry transport failure"), want: MaterialRegistryUnknown},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			fixture := newMaterialPublishFixture(t)
+			fixture.transport.registryOutcome = testCase.outcome
+			fixture.transport.registryErr = testCase.err
+			proposal := fixture.prepare(t)
+			result, err := fixture.coordinator.PublishMaterial(ctx, proposal, proposal.Confirmation)
+			require.NoError(t, err)
+			assert.Equal(t, publicationstate.OutcomeCurrent, result.Outcome)
+			assert.Equal(t, testCase.want, result.Registry.Status)
+			assert.Equal(t, uint64(1), result.Floor.Revision)
+		})
+	}
 }
 
 func TestPublishMaterialKeepsSubmissionAmbiguityAfterCancellation(t *testing.T) {

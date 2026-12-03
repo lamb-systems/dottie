@@ -47,6 +47,8 @@ type pushTestTransport struct {
 	uploadErr      error
 	sendErr        error
 	commitThenFail bool
+	registries     []service.MaterialRegistryRequest
+	registryStatus service.MaterialRegistryStatus
 }
 
 func newPushTestTransport(binding publicationstate.Binding) *pushTestTransport {
@@ -143,6 +145,23 @@ func (transport *pushTestTransport) SendWrites(
 func samePushTestContext(left, right publicationstate.SuppliedContext) bool {
 	return left.RepositoryRevision == right.RepositoryRevision &&
 		bytes.Equal(left.RepositoryDigest, right.RepositoryDigest)
+}
+
+func (transport *pushTestTransport) CreateRegistry(
+	ctx context.Context,
+	_ publicationstate.SuppliedContext,
+	request service.MaterialRegistryRequest,
+) (service.MaterialRegistryOutcome, error) {
+	if err := ctx.Err(); err != nil {
+		return service.MaterialRegistryOutcome{}, err
+	}
+	transport.mu.Lock()
+	defer transport.mu.Unlock()
+	transport.registries = append(transport.registries, request)
+	if transport.registryStatus == "" {
+		return service.MaterialRegistryOutcome{Status: service.MaterialRegistryCreated}, nil
+	}
+	return service.MaterialRegistryOutcome{Status: transport.registryStatus}, nil
 }
 
 func (transport *pushTestTransport) ReadView(ctx context.Context) (publicationstate.SuppliedRepositoryView, error) {
@@ -487,6 +506,123 @@ func TestPushConfirmPublishesOnceAndPrintsTheAcceptedFloor(t *testing.T) {
 	require.Equal(t, 3, code)
 	_, sends = fixture.transport.counts()
 	assert.Equal(t, 1, sends, "a second confirmation dispatched writes")
+}
+
+func TestPushRendersEveryRegistryOutcomeOnACommittedPublication(t *testing.T) {
+	cases := []struct {
+		status service.MaterialRegistryStatus
+		want   string
+	}{
+		{status: service.MaterialRegistryCreated, want: "registry: created"},
+		{status: service.MaterialRegistryPresent, want: "registry: present; it was not rewritten"},
+		{status: service.MaterialRegistryMoved, want: "registry: not created"},
+		{status: service.MaterialRegistryRefused, want: "registry: refused by the provider; the publication stands"},
+		{status: service.MaterialRegistryUnknown, want: "registry: unknown"},
+	}
+	for _, testCase := range cases {
+		t.Run(string(testCase.status), func(t *testing.T) {
+			fixture := newPublicationPushTestFixture(t)
+			fixture.transport.registryStatus = testCase.status
+			var stdout, stderr bytes.Buffer
+			code := 0
+			sessions := func(context.Context, *urfave.Command) (pushSession, error) { return pushTestSession(t), nil }
+			sources := func(context.Context, *urfave.Command, pushSession) (publicationPushSources, error) {
+				return fixture.sources(), nil
+			}
+			prepared := newPushCommand(&stdout, &stderr, &code, sessions, sources, pushTestDIDs(pushTestDID))
+			code = runPushForTest(prepared, &code, "push", "--did", fixture.binding.AccountDID)
+			require.Equal(t, 3, code)
+			confirmation := confirmationFromOutput(t, stdout.String())
+
+			stdout.Reset()
+			stderr.Reset()
+			code = 0
+			confirmed := newPushCommand(&stdout, &stderr, &code, sessions, sources, pushTestDIDs(pushTestDID))
+			code = runPushForTest(
+				confirmed,
+				&code,
+				"push",
+				"--did",
+				fixture.binding.AccountDID,
+				"--confirm",
+				confirmation,
+			)
+			require.Equal(t, 0, code)
+			assert.Contains(t, stdout.String(), "push: committed")
+			assert.Contains(t, stdout.String(), testCase.want)
+		})
+	}
+}
+
+type noVaultSelectionSource struct{}
+
+func (noVaultSelectionSource) ResolveSelection(
+	context.Context,
+	service.VaultSelection,
+) (service.VaultSelection, error) {
+	return service.VaultSelection{}, service.ErrNoVaultSelection
+}
+
+type vaultSelectionStub struct {
+	selection service.VaultSelection
+	requested service.VaultSelection
+}
+
+func (stub *vaultSelectionStub) ResolveSelection(
+	_ context.Context,
+	requested service.VaultSelection,
+) (service.VaultSelection, error) {
+	stub.requested = requested
+	return stub.selection, nil
+}
+
+func TestPushTreatsAnExplicitSelectorAsRequiredAndAnOmittedOneAsFallback(t *testing.T) {
+	fixture := newPullTestFixture(t)
+	fixture.accept(t)
+	directory := fixture.paths.PublicationStateDir()
+	ctx := context.Background()
+
+	omitted, err := resolvePublicationSelection(
+		ctx,
+		noVaultSelectionSource{},
+		service.VaultSelection{},
+		directory,
+		fixture.binding.AccountDID,
+	)
+	require.NoError(t, err)
+	assert.Equal(t, fixture.binding.Vault, omitted.Vault)
+	assert.Equal(t, pullVaultFromBinding, omitted.Origin)
+
+	explicit, err := resolvePublicationSelection(
+		ctx,
+		noVaultSelectionSource{},
+		service.VaultSelection{Alias: "missing"},
+		directory,
+		fixture.binding.AccountDID,
+	)
+	require.ErrorIs(t, err, service.ErrNoVaultSelection)
+	assert.Equal(t, resolvedVault{}, explicit)
+
+	stub := &vaultSelectionStub{selection: service.VaultSelection{
+		Vault: [32]byte{0x62}, DeviceID: "device-a", Alias: "work",
+	}}
+	resolved, err := resolvePublicationSelection(
+		ctx,
+		stub,
+		service.VaultSelection{Alias: "work"},
+		directory,
+		fixture.binding.AccountDID,
+	)
+	require.NoError(t, err)
+	assert.Equal(t, [32]byte{0x62}, resolved.Vault)
+	assert.Equal(t, "work", resolved.Alias)
+	assert.Equal(t, pullVaultFromAlias, resolved.Origin)
+	assert.Equal(
+		t,
+		fixture.binding.AccountDID,
+		stub.requested.AccountDID,
+		"the alias was not scoped to the account",
+	)
 }
 
 func TestPushConfirmsARePreparedProposalAfterStateChanged(t *testing.T) {

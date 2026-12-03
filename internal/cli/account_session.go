@@ -64,7 +64,7 @@ func accountSessionCommands(openKeyring accountKeyringFactory, options accountSe
 			flow, err := client.Begin(
 				flowContext,
 				command.String("handle"),
-				atproto.VaultScopes(),
+				atproto.RequestedLoginScopes(),
 				atproto.VaultScopes(),
 			)
 			if err != nil {

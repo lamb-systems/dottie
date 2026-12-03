@@ -27,6 +27,7 @@ var dottiePublicationCollections = map[string]struct{}{
 	VaultAttestationNSID:     {},
 	publication.HeadNSID:     {},
 	publication.SnapshotNSID: {},
+	publication.RegistryNSID: {},
 }
 
 func CheckNoDottiePublication(ctx context.Context, reader RevisionReader, transport Transport, did string) error {

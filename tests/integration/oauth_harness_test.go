@@ -32,13 +32,13 @@ func TestLiveOAuthHarness(t *testing.T) {
 	if err != nil {
 		require.NoError(t, err)
 	}
-	scopes := atproto.VaultScopes()
+	scopes := atproto.RequestedLoginScopes()
 	fmt.Printf("requesting scopes: %s\n", strings.Join(scopes, " "))
 	identity, err := client.Discover(context.Background(), handle)
 	if err != nil {
 		require.NoError(t, err)
 	}
-	flow, err := client.Begin(context.Background(), handle, scopes, scopes)
+	flow, err := client.Begin(context.Background(), handle, scopes, atproto.VaultScopes())
 	if err != nil {
 		require.NoError(t, err)
 	}

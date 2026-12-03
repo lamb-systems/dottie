@@ -5,21 +5,44 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	urfave "github.com/urfave/cli/v3"
 
 	"github.com/lamb-systems/dottie/internal/platform"
+	"github.com/lamb-systems/dottie/internal/publication"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
 	"github.com/lamb-systems/dottie/internal/remote/atproto"
 	"github.com/lamb-systems/dottie/internal/service"
+	"github.com/lamb-systems/dottie/internal/state"
 )
 
 const (
-	pullVaultFromBinding  = "binding"
-	pullVaultFromProvider = "provider"
+	pullVaultFromBinding        = "binding"
+	pullVaultFromProvider       = "provider"
+	pullVaultFromAlias          = "alias"
+	pullVaultFromPublishedAlias = "published-alias"
 )
 
-type pullVaultFactory func(context.Context, *urfave.Command, pushSession) ([32]byte, error)
+type vaultSelector struct {
+	Fingerprint [32]byte
+	Alias       string
+}
+
+func parseVaultSelector(value string) (vaultSelector, error) {
+	fingerprint, err := parseVaultFingerprint(value)
+	if err == nil && fingerprint != ([32]byte{}) {
+		return vaultSelector{Fingerprint: fingerprint}, nil
+	}
+	if err := publication.ValidateAlias(value); err != nil {
+		return vaultSelector{}, errors.New(
+			"--vault must be a 32-byte hexadecimal identifier or a lowercase alias",
+		)
+	}
+	return vaultSelector{Alias: value}, nil
+}
+
+type pullVaultFactory func(context.Context, *urfave.Command, pushSession) (service.PublishedVault, error)
 
 type vaultSelectionSource interface {
 	ResolveSelection(context.Context, service.VaultSelection) (service.VaultSelection, error)
@@ -29,6 +52,7 @@ type resolvedVault struct {
 	Vault     [32]byte
 	Origin    string
 	Directory string
+	Alias     string
 }
 
 var (
@@ -79,13 +103,15 @@ func (layout publicationStateLayout) single() (publicationstate.BindingDirectory
 
 func requestedVaultSelection(command *urfave.Command) (service.VaultSelection, error) {
 	selection := service.VaultSelection{DeviceID: command.String("device-id")}
-	if command.IsSet("vault") {
-		vaultID, err := parseVaultFingerprint(command.String("vault"))
-		if err != nil {
-			return service.VaultSelection{}, err
-		}
-		selection.Vault = vaultID
+	if !command.IsSet("vault") {
+		return selection, nil
 	}
+	selector, err := parseVaultSelector(command.String("vault"))
+	if err != nil {
+		return service.VaultSelection{}, err
+	}
+	selection.Vault = selector.Fingerprint
+	selection.Alias = selector.Alias
 	return selection, nil
 }
 
@@ -95,11 +121,15 @@ func resolvePublicationSelection(
 	requested service.VaultSelection,
 	directory, accountDID string,
 ) (resolvedVault, error) {
+	requested.AccountDID = accountDID
 	selected, err := selections.ResolveSelection(ctx, requested)
 	if err == nil {
-		return resolvedVault{Vault: selected.Vault}, nil
+		return resolvedVault{Vault: selected.Vault, Alias: selected.Alias, Origin: pullVaultOrigin(requested)}, nil
 	}
 	if !errors.Is(err, service.ErrNoVaultSelection) && !errors.Is(err, service.ErrAmbiguousVaultSelection) {
+		return resolvedVault{}, err
+	}
+	if requested.Vault != ([32]byte{}) || requested.Alias != "" {
 		return resolvedVault{}, err
 	}
 	stored, bindingErr := publicationstate.ReadBinding(directory)
@@ -115,11 +145,17 @@ func resolvePublicationVault(
 	label string,
 	vaults pullVaultFactory,
 	session pushSession,
-	override [32]byte,
+	selector vaultSelector,
 	paths platform.Paths,
 ) (resolvedVault, error) {
-	if override != ([32]byte{}) {
-		return resolvedVault{Vault: override, Directory: publicationStateDirectoryFor(paths, override)}, nil
+	if selector.Fingerprint != ([32]byte{}) {
+		return resolvedVault{
+			Vault:     selector.Fingerprint,
+			Directory: publicationStateDirectoryFor(paths, selector.Fingerprint),
+		}, nil
+	}
+	if selector.Alias != "" {
+		return resolvePublishedAliasVault(ctx, command, label, vaults, session, selector, paths)
 	}
 	layout, err := readPublicationStateLayout(paths)
 	if err != nil {
@@ -138,14 +174,119 @@ func resolvePublicationVault(
 	if err != nil {
 		return resolvedVault{}, publishedVaultFailure(command, label, err)
 	}
+	if published.Registry.Status == service.RegistryUnavailable {
+		if err := writeRegistryUnavailable(command, label); err != nil {
+			return resolvedVault{}, err
+		}
+	}
 	return resolvedVault{
-		Vault: published, Origin: pullVaultFromProvider, Directory: paths.PublicationStateDir(),
+		Vault: published.Vault, Origin: pullVaultFromProvider, Directory: paths.PublicationStateDir(),
 	}, nil
+}
+
+func resolvePublishedAliasVault(
+	ctx context.Context,
+	command *urfave.Command,
+	label string,
+	vaults pullVaultFactory,
+	session pushSession,
+	selector vaultSelector,
+	paths platform.Paths,
+) (resolvedVault, error) {
+	vault, err := resolveLocalVaultAlias(ctx, selector.Alias, session.Session.DID, paths)
+	switch {
+	case err == nil:
+		return resolvedVault{
+			Vault:     vault,
+			Origin:    pullVaultFromAlias,
+			Alias:     selector.Alias,
+			Directory: publicationStateDirectoryFor(paths, vault),
+		}, nil
+	case errors.Is(err, service.ErrAmbiguousVaultSelection):
+		return resolvedVault{}, urfave.Exit(
+			label+" refused: the alias "+escapeField(selector.Alias)+
+				" names more than one local vault; pass the 32-byte fingerprint instead; nothing was changed",
+			3,
+		)
+	case errors.Is(err, state.ErrStateLocked):
+		return resolvedVault{}, urfave.Exit(
+			label+" refused: the local state store is in use by another dottie run, so the alias "+
+				escapeField(selector.Alias)+" cannot be resolved; pass the 32-byte fingerprint or retry when "+
+				"that run finishes; nothing was changed",
+			3,
+		)
+	case !errors.Is(err, service.ErrNoVaultSelection):
+		return resolvedVault{}, urfave.Exit(
+			label+" refused: the local vault alias could not be resolved; nothing was changed",
+			3,
+		)
+	}
+	published, err := vaults(ctx, command, session)
+	if err != nil {
+		return resolvedVault{}, publishedVaultFailure(command, label, err)
+	}
+	if published.Registry.Status != service.RegistryVerified {
+		return resolvedVault{}, urfave.Exit(
+			label+" refused: no local vault records the alias "+escapeField(selector.Alias)+
+				", and the published registry is unavailable; sign in again to grant "+publication.RegistryNSID+
+				", or pass the 32-byte fingerprint; nothing was changed",
+			3,
+		)
+	}
+	for _, entry := range published.Registry.Vaults {
+		if entry.Alias != selector.Alias {
+			continue
+		}
+		return resolvedVault{
+			Vault:     entry.Vault,
+			Origin:    pullVaultFromPublishedAlias,
+			Alias:     selector.Alias,
+			Directory: paths.PublicationStateDir(),
+		}, nil
+	}
+	return resolvedVault{}, urfave.Exit(
+		label+" refused: no local vault and no published registry entry carries the alias "+
+			escapeField(selector.Alias)+"; pass the 32-byte fingerprint; nothing was changed",
+		3,
+	)
+}
+
+func resolveLocalVaultAlias(
+	ctx context.Context,
+	alias, accountDID string,
+	paths platform.Paths,
+) ([32]byte, error) {
+	if _, err := os.Lstat(filepath.Join(paths.AppStateDir(), "state.db")); err != nil {
+		return [32]byte{}, service.ErrNoVaultSelection
+	}
+	store, err := state.Open(paths)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	defer func() { _ = store.Close() }()
+	coordinator, err := service.NewCoordinator(service.Dependencies{State: store, Paths: paths})
+	if err != nil {
+		return [32]byte{}, err
+	}
+	selected, err := coordinator.ResolveSelection(ctx, service.VaultSelection{
+		Alias: alias, AccountDID: accountDID,
+	})
+	if err != nil {
+		return [32]byte{}, err
+	}
+	return selected.Vault, nil
 }
 
 func publicationPositionAbsent(err error) bool {
 	var storeError *publicationstate.Error
 	return errors.As(err, &storeError) && storeError.Reason() == publicationstate.ReasonPositionAbsent
+}
+
+func pullVaultOrigin(requested service.VaultSelection) string {
+	if requested.Alias != "" {
+		return pullVaultFromAlias
+	}
+	return ""
 }
 
 func renderResolvedVault(vault resolvedVault) string {
@@ -154,6 +295,18 @@ func renderResolvedVault(vault resolvedVault) string {
 		return fmt.Sprintf("vault: %x (resolved from the recorded binding)\n", vault.Vault)
 	case pullVaultFromProvider:
 		return fmt.Sprintf("vault: %x (adopted from the published position at self)\n", vault.Vault)
+	case pullVaultFromAlias:
+		return fmt.Sprintf(
+			"vault: %x (resolved from the local alias %s)\n",
+			vault.Vault,
+			escapeField(vault.Alias),
+		)
+	case pullVaultFromPublishedAlias:
+		return fmt.Sprintf(
+			"vault: %x (resolved from the published alias %s)\n",
+			vault.Vault,
+			escapeField(vault.Alias),
+		)
 	}
 	return ""
 }
@@ -210,18 +363,28 @@ func publishedVaultFailure(command *urfave.Command, label string, err error) err
 }
 
 func productionPullVaultFactory(openKeyring accountKeyringFactory, env func(string) string) pullVaultFactory {
-	return func(ctx context.Context, _ *urfave.Command, session pushSession) ([32]byte, error) {
+	return func(
+		ctx context.Context,
+		_ *urfave.Command,
+		session pushSession,
+	) (service.PublishedVault, error) {
 		identity, _, reader, closeResources, err := openAuthorizedPublicationReader(ctx, openKeyring, env, session)
 		if err != nil {
-			return [32]byte{}, err
+			return service.PublishedVault{}, err
 		}
 		defer closeResources()
-		head, err := service.ReadPublishedHead(ctx, service.PublicationHeadConfig{
+		return service.ResolvePublishedVault(ctx, service.PublicationRegistryConfig{
 			DID: identity.DID, Session: session.Session, Reader: reader,
 		})
-		if err != nil {
-			return [32]byte{}, err
-		}
-		return head.Vault, nil
 	}
+}
+
+func writeRegistryUnavailable(command *urfave.Command, label string) error {
+	_, err := fmt.Fprintf(
+		command.ErrWriter,
+		"%s: the published vault registry is unavailable: this session holds no grant for %s, so only the vault at self is discovered; sign in again to add it\n",
+		label,
+		publication.RegistryNSID,
+	)
+	return err
 }

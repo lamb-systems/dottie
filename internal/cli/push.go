@@ -15,6 +15,7 @@ import (
 
 	"github.com/lamb-systems/dottie/internal/config"
 	"github.com/lamb-systems/dottie/internal/platform"
+	"github.com/lamb-systems/dottie/internal/publication"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
 	"github.com/lamb-systems/dottie/internal/remote/atproto"
 	"github.com/lamb-systems/dottie/internal/service"
@@ -76,7 +77,7 @@ func newPushCommand(
 	push := configure(&urfave.Command{
 		Name: "push",
 		Flags: []urfave.Flag{
-			&urfave.StringFlag{Name: "vault", Usage: "local vault fingerprint", OnlyOnce: true},
+			&urfave.StringFlag{Name: "vault", Usage: "vault fingerprint or local alias", OnlyOnce: true},
 			&urfave.StringFlag{Name: "device-id", Usage: "local device identifier", OnlyOnce: true},
 			&urfave.StringFlag{Name: "did", Usage: "signed-in account DID", OnlyOnce: true},
 			&urfave.StringFlag{Name: "handle", Usage: "signed-in account handle", OnlyOnce: true},
@@ -270,6 +271,7 @@ func runPushCommand(
 		}
 	} else {
 		output += renderPush(status)
+		output += renderRegistryOutcome(result.Registry)
 	}
 	if err := writeCommandOutput(command, output); err != nil {
 		if status == service.StatusCommitted {
@@ -545,7 +547,7 @@ func productionPushSourcesFactory(openKeyring accountKeyringFactory, env func(st
 
 func openPublicationPushSources(
 	ctx context.Context,
-	_ *urfave.Command,
+	command *urfave.Command,
 	session pushSession,
 	selection service.VaultSelection,
 	openKeyring accountKeyringFactory,
@@ -576,6 +578,12 @@ func openPublicationPushSources(
 		if err != nil {
 			_ = store.Close()
 			return publicationPushSources{}, err
+		}
+		if resolved.Origin == pullVaultFromAlias {
+			if err := writeResolvedVault(command, resolved); err != nil {
+				_ = store.Close()
+				return publicationPushSources{}, err
+			}
 		}
 		loaded, err := configuration.Load(ctx)
 		if err != nil {
@@ -628,6 +636,7 @@ func openPublicationPushSources(
 			},
 			Transport:       transport,
 			BlobUploadLimit: limit,
+			RegistryGranted: atproto.HasRegistryScope(session.Session.Scopes),
 		})
 		if err != nil {
 			closeResources()
@@ -712,6 +721,27 @@ func writeUnresolvedAttemptHint(command *urfave.Command, directory string) {
 
 func renderPush(status service.StatusState) string {
 	return "push: " + escapeField(string(status)) + "\n"
+}
+
+func renderRegistryOutcome(outcome service.MaterialRegistryOutcome) string {
+	switch outcome.Status {
+	case service.MaterialRegistryCreated:
+		return "registry: created\n"
+	case service.MaterialRegistryPresent:
+		return "registry: present; it was not rewritten\n"
+	case service.MaterialRegistryMoved:
+		return "registry: not created (the repository moved since the publication; the next committed publication retries)\n"
+	case service.MaterialRegistryNotGranted:
+		return "registry: not written (this session holds no grant for " + publication.RegistryNSID +
+			"; sign in again to add it); the publication stands\n"
+	case service.MaterialRegistryUnverified:
+		return "registry: not written (the existing registry does not verify, so it was left alone); the publication stands\n"
+	case service.MaterialRegistryRefused:
+		return "registry: refused by the provider; the publication stands\n"
+	case service.MaterialRegistryUnknown:
+		return "registry: unknown (the write outcome was not resolved); the publication stands\n"
+	}
+	return ""
 }
 
 func renderPushFailure(status service.StatusState, err error) string {
