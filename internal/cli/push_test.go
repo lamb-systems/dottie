@@ -518,6 +518,14 @@ func TestPushRendersEveryRegistryOutcomeOnACommittedPublication(t *testing.T) {
 		{status: service.MaterialRegistryMoved, want: "registry: not created"},
 		{status: service.MaterialRegistryRefused, want: "registry: refused by the provider; the publication stands"},
 		{status: service.MaterialRegistryUnknown, want: "registry: unknown"},
+		{
+			status: service.MaterialRegistryUnverified,
+			want:   "registry: not written (the existing registry does not verify",
+		},
+		{
+			status: service.MaterialRegistryNotSoleOriginal,
+			want:   "registry: not written (the repository does not present a sole original head)",
+		},
 	}
 	for _, testCase := range cases {
 		t.Run(string(testCase.status), func(t *testing.T) {

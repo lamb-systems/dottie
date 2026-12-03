@@ -562,9 +562,17 @@ func runSyncCommand(
 			3,
 		)
 	}
+	if vault.KeyLayout != publication.KeyLayoutOriginal {
+		return urfave.Exit(
+			"sync refused: publishing an additional vault is not supported by this build; "+
+				"run dottie pull for the read-only half; nothing was changed",
+			3,
+		)
+	}
 	binding := publicationstate.Binding{
 		AccountDID: did.String(), Backend: publicationstate.BackendPublicRepo,
 		Repository: "at://" + did.String(), Vault: vault.Vault,
+		KeyLayout: vault.KeyLayout,
 	}
 	inspection, err := publicationstate.Inspect(ctx, vault.Directory, binding)
 	if err != nil {

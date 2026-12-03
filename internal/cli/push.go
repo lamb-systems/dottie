@@ -22,6 +22,10 @@ import (
 	"github.com/lamb-systems/dottie/internal/state"
 )
 
+var errAdditionalVaultWriteUnsupported = errors.New(
+	"publishing an additional vault is not supported by this build",
+)
+
 type pushSession struct {
 	Session *atproto.Session
 }
@@ -168,7 +172,11 @@ func runPushCommand(
 	}
 	ports, err := sources(ctx, command, session)
 	if err != nil {
-		return urfave.Exit(escapeErrorMessage(pushSourceFailure(err)), 3)
+		code := 3
+		if errors.Is(err, atproto.ErrRevisionMoving) || errors.Is(err, atproto.ErrAmbiguousTransport) {
+			code = 4
+		}
+		return urfave.Exit(escapeErrorMessage(pushSourceFailure(err)), code)
 	}
 	defer ports.Close()
 	if ports.Binding.AccountDID != session.Session.DID {
@@ -358,6 +366,17 @@ func pushScopeRefusal(err error, did string) string {
 }
 
 func pushSourceFailure(err error) string {
+	if errors.Is(err, errAdditionalVaultWriteUnsupported) {
+		return "push refused: publishing an additional vault is not supported by this build; nothing was changed"
+	}
+	var reasoned interface{ Reason() string }
+	if errors.As(err, &reasoned) &&
+		(reasoned.Reason() == "head_key" || reasoned.Reason() == "snapshot_key") {
+		return "push refused: publishing an additional vault is not supported by this build; nothing was changed"
+	}
+	if errors.Is(err, atproto.ErrRevisionMoving) || errors.Is(err, atproto.ErrAmbiguousTransport) {
+		return "push is indeterminate: the published position read did not resolve; re-run dottie push"
+	}
 	if errors.Is(err, errPublicationStoreUnsafe) {
 		return "push refused: " + errPublicationStoreUnsafe.Error() + "; it was left unchanged"
 	}
@@ -580,6 +599,38 @@ func openPublicationPushSources(
 		if err := checkPublicationStoreDirectory(directory); err != nil {
 			return publicationPushSources{}, err
 		}
+		preResolved := false
+		var preLayout publication.KeyLayout
+		if selection.Vault != ([32]byte{}) {
+			selectedDirectory, resolveErr := publicationStateDirectory(paths, selection.Vault, session.Session.DID)
+			if resolveErr != nil {
+				return publicationPushSources{}, resolveErr
+			}
+			preLayout, preResolved, resolveErr = publicationStateKeyLayout(
+				selectedDirectory,
+				selection.Vault,
+				session.Session.DID,
+			)
+			if resolveErr != nil {
+				return publicationPushSources{}, resolveErr
+			}
+			if !preResolved {
+				preLayout, resolveErr = publishedKeyLayoutForVault(
+					ctx,
+					command,
+					"push",
+					productionPullVaultFactory(openKeyring, env),
+					session,
+					selection.Vault,
+				)
+				if resolveErr != nil {
+					return publicationPushSources{}, resolveErr
+				}
+			}
+			if preLayout != publication.KeyLayoutOriginal {
+				return publicationPushSources{}, errAdditionalVaultWriteUnsupported
+			}
+		}
 		store, err := state.Open(paths)
 		if err != nil {
 			return publicationPushSources{}, err
@@ -601,6 +652,27 @@ func openPublicationPushSources(
 		if err != nil {
 			_ = store.Close()
 			return publicationPushSources{}, err
+		}
+		if preResolved {
+			resolved.KeyLayout = preLayout
+			resolved.Bound = true
+		} else if !resolved.Bound {
+			resolved.KeyLayout, err = publishedKeyLayoutForVault(
+				ctx,
+				command,
+				"push",
+				productionPullVaultFactory(openKeyring, env),
+				session,
+				resolved.Vault,
+			)
+			if err != nil {
+				_ = store.Close()
+				return publicationPushSources{}, err
+			}
+		}
+		if resolved.KeyLayout != publication.KeyLayoutOriginal {
+			_ = store.Close()
+			return publicationPushSources{}, errAdditionalVaultWriteUnsupported
 		}
 		if resolved.Origin == pullVaultFromAlias {
 			if err := writeResolvedVault(command, resolved); err != nil {
@@ -626,6 +698,7 @@ func openPublicationPushSources(
 		binding := publicationstate.Binding{
 			AccountDID: session.Session.DID, Backend: publicationstate.BackendPublicRepo,
 			Repository: "at://" + session.Session.DID, Vault: resolved.Vault,
+			KeyLayout: resolved.KeyLayout,
 		}
 		client, err := newAuthorizedAccountClient(keyring, env)
 		if err != nil {
@@ -664,6 +737,12 @@ func openPublicationPushSources(
 		if err != nil {
 			closeResources()
 			return publicationPushSources{}, err
+		}
+		if !resolved.Bound {
+			if _, err := adapter.ReadView(ctx); err != nil {
+				closeResources()
+				return publicationPushSources{}, err
+			}
 		}
 		reader, err := service.NewPublicationReader(service.PublicationReaderConfig{
 			Binding: binding,
@@ -759,6 +838,8 @@ func renderRegistryOutcome(outcome service.MaterialRegistryOutcome) string {
 			"; sign in again to add it); the publication stands\n"
 	case service.MaterialRegistryUnverified:
 		return "registry: not written (the existing registry does not verify, so it was left alone); the publication stands\n"
+	case service.MaterialRegistryNotSoleOriginal:
+		return "registry: not written (the repository does not present a sole original head); the publication stands\n"
 	case service.MaterialRegistryRefused:
 		return "registry: refused by the provider; the publication stands\n"
 	case service.MaterialRegistryUnknown:

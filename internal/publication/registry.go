@@ -209,6 +209,24 @@ func validateRegistry(record RegistryRecord) error {
 	return nil
 }
 
+func RegistryEntryLayout(entry RegistryEntry) (KeyLayout, error) {
+	collection, rkey, err := DecodeHeadPath(entry.Head)
+	if err != nil {
+		return "", err
+	}
+	if collection != HeadNSID {
+		return "", violation(ErrInvalidRecord, "head", "collection")
+	}
+	layout, keyVault, err := SplitHeadRKey(rkey)
+	if err != nil {
+		return "", violation(ErrInvalidRecord, "head", "rkey")
+	}
+	if layout == KeyLayoutExtra && keyVault != entry.Vault {
+		return "", violation(ErrInvalidRecord, "head", "vault")
+	}
+	return layout, nil
+}
+
 func validateHeadPath(head string) error {
 	_, _, err := DecodeHeadPath(head)
 	return err

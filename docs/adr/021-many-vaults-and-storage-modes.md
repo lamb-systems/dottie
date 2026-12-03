@@ -207,7 +207,9 @@ fingerprint remains global; the local record that names it is not.
 rejected after amendment because it adds a second head/snapshot pair, new lexicons and new OAuth scopes
 for no gain once older builds are out of scope. The chosen in-place design accepts a mixture of key
 conventions and gives up collection-level separation between additional vaults; the reader must filter by
-layout and must not let one vault's malformed record refuse another's view.
+layout and must not let one vault's malformed snapshot body refuse another's view. Head records, head rkeys
+and snapshot rkeys are account-global and are validated strictly, so a malformed, duplicate or cross-layout
+key cannot hide a fork.
 
 **Rewrite the existing chains into one new convention.** One layout, one collection pair, no branching.
 Rejected: every snapshot record is re-created under a new key and deleted, the head moves, every local

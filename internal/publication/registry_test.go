@@ -562,3 +562,23 @@ func fixtureRegistryVault(seed byte) [32]byte {
 	}
 	return value
 }
+
+func TestRegistryEntryLayoutMatchesTheHeadVault(t *testing.T) {
+	vault := fixtureVault()
+	head, err := KeyLayoutExtra.HeadRKey(vault)
+	require.NoError(t, err)
+
+	layout, err := RegistryEntryLayout(RegistryEntry{Vault: vault, Head: HeadNSID + "/" + head})
+	require.NoError(t, err)
+	assert.Equal(t, KeyLayoutExtra, layout)
+
+	layout, err = RegistryEntryLayout(RegistryEntry{Vault: vault, Head: HeadNSID + "/" + HeadRKeySelf})
+	require.NoError(t, err)
+	assert.Equal(t, KeyLayoutOriginal, layout)
+
+	_, err = RegistryEntryLayout(RegistryEntry{Vault: vault, Head: HeadNSID + "/current"})
+	requireViolation(t, err, ErrInvalidRecord, "head", "rkey")
+
+	_, err = RegistryEntryLayout(RegistryEntry{Vault: vault, Head: SnapshotNSID + "/" + HeadRKeySelf})
+	requireViolation(t, err, ErrInvalidRecord, "head", "collection")
+}

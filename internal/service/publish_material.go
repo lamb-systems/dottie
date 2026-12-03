@@ -96,13 +96,14 @@ type MaterialRegistryRequest struct {
 type MaterialRegistryStatus string
 
 const (
-	MaterialRegistryCreated    MaterialRegistryStatus = "created"
-	MaterialRegistryPresent    MaterialRegistryStatus = "present"
-	MaterialRegistryMoved      MaterialRegistryStatus = "moved"
-	MaterialRegistryNotGranted MaterialRegistryStatus = "not_granted"
-	MaterialRegistryUnverified MaterialRegistryStatus = "unverified"
-	MaterialRegistryRefused    MaterialRegistryStatus = "refused"
-	MaterialRegistryUnknown    MaterialRegistryStatus = "unknown"
+	MaterialRegistryCreated         MaterialRegistryStatus = "created"
+	MaterialRegistryPresent         MaterialRegistryStatus = "present"
+	MaterialRegistryMoved           MaterialRegistryStatus = "moved"
+	MaterialRegistryNotGranted      MaterialRegistryStatus = "not_granted"
+	MaterialRegistryUnverified      MaterialRegistryStatus = "unverified"
+	MaterialRegistryNotSoleOriginal MaterialRegistryStatus = "not_sole_original"
+	MaterialRegistryRefused         MaterialRegistryStatus = "refused"
+	MaterialRegistryUnknown         MaterialRegistryStatus = "unknown"
 )
 
 type MaterialRegistryOutcome struct {

@@ -20,6 +20,7 @@ import (
 	"github.com/lamb-systems/dottie/internal/platform"
 	"github.com/lamb-systems/dottie/internal/publication"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
+	"github.com/lamb-systems/dottie/internal/remote/atproto"
 	"github.com/lamb-systems/dottie/internal/state"
 )
 
@@ -2169,4 +2170,22 @@ func TestValidMaterialBindingSeparatesPersistedFromTransportLayouts(t *testing.T
 	spaces.KeyLayout = publication.KeyLayoutExtra
 	assert.False(t, validMaterialBinding(spaces))
 	assert.False(t, validMaterialTransportBinding(spaces))
+}
+
+func TestPreparePublishMaterialRefusesAHeadlessExtraChainForTheBoundVault(t *testing.T) {
+	fixture := newATProtoMaterialFixture(t)
+	extra := fixture.binding
+	extra.KeyLayout = publication.KeyLayoutExtra
+	records := atprotoMaterialGenesisRecords(t, fixture.binding)
+	extraSnapshot, err := extra.KeyLayout.SnapshotRKey(extra.Vault, "0000000000000000")
+	require.NoError(t, err)
+	extraRecords := atprotoMaterialGenesisRecords(t, extra)
+	records[atproto.RecordKey{Collection: publication.SnapshotNSID, RKey: extraSnapshot}] =
+		extraRecords[atproto.RecordKey{Collection: publication.SnapshotNSID, RKey: "0000000000000000"}]
+	fixture.repository.setRecords(t, records)
+
+	_, err = fixture.coordinator.PreparePublishMaterial(context.Background(), fixture.request())
+	requireMaterialRefusal(t, err, "view", "view_invalid")
+	assert.Equal(t, 0, fixture.repository.uploadCount())
+	assert.Equal(t, 0, fixture.repository.applyCount())
 }
