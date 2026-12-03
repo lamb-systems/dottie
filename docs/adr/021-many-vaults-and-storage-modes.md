@@ -163,6 +163,11 @@ Resolution order, unchanged in shape and extended at one point:
 A recorded local binding is never overridden by a remote default. A remote record can say which vault a
 stranger should look at first; it cannot change what this machine has already chosen.
 
+Local selection is scoped to the account the command acts on. That applies to an explicit fingerprint,
+an alias and the no-selector branch. A selection recorded before the account column existed matches only
+when no account-scoped selection exists, and a selection for another account is not a fallback. A vault
+fingerprint remains global; the local record that names it is not.
+
 ## Consequences
 
 - A machine is no longer offered every published target. The unit of selection is a vault, and a vault

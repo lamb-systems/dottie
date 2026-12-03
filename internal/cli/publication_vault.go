@@ -236,6 +236,41 @@ func (layout publicationStateLayout) single() (publicationstate.BindingDirectory
 	}
 }
 
+func (layout publicationStateLayout) forAccount(
+	accountDID string,
+) (publicationstate.BindingDirectory, error) {
+	if accountDID == "" {
+		return layout.single()
+	}
+	scoped := make([]publicationstate.BindingDirectory, 0, 1)
+	legacy := make([]publicationstate.BindingDirectory, 0, 1)
+	for _, entry := range layout.directories {
+		switch entry.Binding.AccountDID {
+		case accountDID:
+			scoped = append(scoped, entry)
+		case "":
+			legacy = append(legacy, entry)
+		}
+	}
+	if len(scoped) != 0 {
+		return selectSingleDirectory(scoped)
+	}
+	return selectSingleDirectory(legacy)
+}
+
+func selectSingleDirectory(
+	directories []publicationstate.BindingDirectory,
+) (publicationstate.BindingDirectory, error) {
+	switch len(directories) {
+	case 0:
+		return publicationstate.BindingDirectory{}, errNoLocalVault
+	case 1:
+		return directories[0], nil
+	default:
+		return publicationstate.BindingDirectory{}, errAmbiguousLocalVault
+	}
+}
+
 func requestedVaultSelection(command *urfave.Command) (service.VaultSelection, error) {
 	selection := service.VaultSelection{DeviceID: command.String("device-id")}
 	if !command.IsSet("vault") {
@@ -254,24 +289,37 @@ func resolvePublicationSelection(
 	ctx context.Context,
 	selections vaultSelectionSource,
 	requested service.VaultSelection,
-	directory, accountDID string,
+	paths platform.Paths,
+	accountDID string,
 ) (resolvedVault, error) {
 	requested.AccountDID = accountDID
 	selected, err := selections.ResolveSelection(ctx, requested)
 	if err == nil {
 		return resolvedVault{Vault: selected.Vault, Alias: selected.Alias, Origin: pullVaultOrigin(requested)}, nil
 	}
-	if !errors.Is(err, service.ErrNoVaultSelection) && !errors.Is(err, service.ErrAmbiguousVaultSelection) {
+	if !errors.Is(err, service.ErrNoVaultSelection) {
 		return resolvedVault{}, err
 	}
 	if requested.Vault != ([32]byte{}) || requested.Alias != "" {
 		return resolvedVault{}, err
 	}
-	stored, bindingErr := publicationstate.ReadBinding(directory)
-	if bindingErr != nil || stored.Vault == ([32]byte{}) || stored.AccountDID != accountDID {
-		return resolvedVault{}, err
+	layout, layoutErr := readPublicationStateLayout(paths)
+	if layoutErr != nil {
+		return resolvedVault{}, layoutErr
 	}
-	return resolvedVault{Vault: stored.Vault, Origin: pullVaultFromBinding}, nil
+	stored, selectionErr := layout.forAccount(accountDID)
+	switch {
+	case selectionErr == nil:
+		return resolvedVault{
+			Vault: stored.Binding.Vault, Origin: pullVaultFromBinding, Directory: stored.Directory,
+		}, nil
+	case errors.Is(selectionErr, errNoLocalVault):
+		return resolvedVault{}, err
+	case errors.Is(selectionErr, errAmbiguousLocalVault):
+		return resolvedVault{}, errAmbiguousLocalVault
+	default:
+		return resolvedVault{}, selectionErr
+	}
 }
 
 func resolvePublicationVault(
@@ -297,7 +345,7 @@ func resolvePublicationVault(
 	if err != nil {
 		return resolvedVault{}, unreadablePositionExit(command, label, pullStoreReason(err))
 	}
-	stored, err := layout.single()
+	stored, err := layout.forAccount(session.Session.DID)
 	switch {
 	case err == nil:
 		return resolvedVault{

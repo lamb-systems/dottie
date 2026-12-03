@@ -371,6 +371,7 @@ func previewEntryName(key model.EntryKey) string {
 
 type syncPushIdentity struct {
 	SnapshotCID []byte
+	Directory   string
 	Targets     int
 	Entries     int
 	Carried     []string
@@ -379,6 +380,7 @@ type syncPushIdentity struct {
 }
 
 type syncPushPreviewSources struct {
+	Paths         platform.Paths
 	Binding       publicationstate.Binding
 	Coordinator   *service.Coordinator
 	Reviews       service.ReviewSource
@@ -758,7 +760,19 @@ func runSyncPushHalf(
 			4,
 		)
 	}
-	position, err := publicationstate.Open(sources.stateDir(), binding)
+	directory := sources.stateDir()
+	if identity.Directory != "" {
+		if directory != identity.Directory {
+			return syncPushRefusal(
+				command,
+				output,
+				"the push half resolved a different local state directory",
+				"post_pull_directory",
+			)
+		}
+		directory = identity.Directory
+	}
+	position, err := publicationstate.Open(directory, binding)
 	if err != nil {
 		return syncPushRefusal(command, output, "the local publication position store is unusable", "post_pull_store")
 	}
@@ -778,7 +792,7 @@ func runSyncPushHalf(
 	}
 	if err := pullCheckApplyJournalAdmission(
 		ctx,
-		sources.stateDir(),
+		directory,
 		journalGuard,
 		"sync",
 		floor.Revision,
@@ -1164,6 +1178,26 @@ func prepareSyncPushIdentity(
 		)
 	}
 	defer preview.Close()
+	directory := ""
+	if preview.Paths.StateHome != "" {
+		resolved, resolveErr := resolvePublicationSelection(
+			ctx,
+			preview.Coordinator,
+			service.VaultSelection{},
+			preview.Paths,
+			binding.AccountDID,
+		)
+		if resolveErr != nil {
+			return syncPushIdentity{}, syncPushVaultRefusal(resolveErr)
+		}
+		if resolved.Vault != binding.Vault {
+			return syncPushIdentity{}, urfave.Exit(
+				"sync refused: the push half resolves a different local vault; nothing was changed",
+				3,
+			)
+		}
+		directory = resolved.Directory
+	}
 	review, _, guard, err := preview.Reviews.Acquire(ctx)
 	if err != nil {
 		return syncPushIdentity{}, urfave.Exit(
@@ -1216,11 +1250,12 @@ func prepareSyncPushIdentity(
 		)
 	}
 	identity := syncPushIdentity{
-		Targets: len(snapshot.Targets) + len(carry.Segments),
-		Entries: len(snapshot.Entries),
-		Carried: carry.TargetIDs(),
-		Dropped: append([]string(nil), drop...),
-		Review:  review,
+		Directory: directory,
+		Targets:   len(snapshot.Targets) + len(carry.Segments),
+		Entries:   len(snapshot.Entries),
+		Carried:   carry.TargetIDs(),
+		Dropped:   append([]string(nil), drop...),
+		Review:    review,
 	}
 	identity.SnapshotCID, err = syncCandidateRecordCID(material.SnapshotRecord, publicationID)
 	if err != nil {
@@ -1230,6 +1265,20 @@ func prepareSyncPushIdentity(
 		)
 	}
 	return identity, nil
+}
+
+func syncPushVaultRefusal(err error) error {
+	switch {
+	case errors.Is(err, errAmbiguousLocalVault), errors.Is(err, service.ErrAmbiguousVaultSelection):
+		return urfave.Exit(
+			"sync refused: the local publication state holds several vaults; pass --vault; nothing was changed",
+			3,
+		)
+	case errors.Is(err, service.ErrNoVaultSelection):
+		return urfave.Exit("sync refused: no local publication vault is recorded; nothing was changed", 3)
+	default:
+		return publicationStateDirectoryFailure("sync", err)
+	}
 }
 
 func syncConfirmationToken(
@@ -1335,17 +1384,6 @@ func productionSyncPushPreviewFactory(env func(string) string) syncPushPreviewFa
 			closeResources()
 			return syncPushPreviewSources{}, err
 		}
-		selected, err := coordinator.ResolveSelection(ctx, service.VaultSelection{Vault: binding.Vault})
-		if err != nil {
-			closeResources()
-			return syncPushPreviewSources{}, err
-		}
-		if selected.Vault != binding.Vault {
-			closeResources()
-			return syncPushPreviewSources{}, errors.New(
-				"the local vault selection differs from the publication binding",
-			)
-		}
 		loaded, err := configuration.Load(ctx)
 		if err != nil {
 			closeResources()
@@ -1356,6 +1394,7 @@ func productionSyncPushPreviewFactory(env func(string) string) syncPushPreviewFa
 			return syncPushPreviewSources{}, err
 		}
 		return syncPushPreviewSources{
+			Paths:         paths,
 			Binding:       binding,
 			Coordinator:   coordinator,
 			Reviews:       configuration,

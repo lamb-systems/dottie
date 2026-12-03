@@ -95,13 +95,7 @@ func (coordinator *Coordinator) selectVault(ctx context.Context, requested Vault
 				matches = append(matches, selection)
 			}
 		}
-		if len(matches) == 1 {
-			return resolvedSelection(matches[0]), nil
-		}
-		if len(matches) > 1 {
-			return VaultSelection{}, ErrAmbiguousVaultSelection
-		}
-		return VaultSelection{}, ErrNoVaultSelection
+		return selectScopedVault(matches, requested.AccountDID)
 	}
 	if requested.Alias != "" {
 		if requested.AccountDID == "" {
@@ -114,21 +108,50 @@ func (coordinator *Coordinator) selectVault(ctx context.Context, requested Vault
 				matches = append(matches, selection)
 			}
 		}
-		if len(matches) == 1 {
-			return resolvedSelection(matches[0]), nil
-		}
-		if len(matches) > 1 {
-			return VaultSelection{}, ErrAmbiguousVaultSelection
-		}
-		return VaultSelection{}, ErrNoVaultSelection
+		return selectScopedVault(matches, "")
 	}
-	if len(selections) == 0 {
-		return VaultSelection{}, ErrNoVaultSelection
+	matches := make([]state.VaultSelection, 0, len(selections))
+	for _, selection := range selections {
+		if requested.DeviceID != "" && selection.DeviceID != requested.DeviceID {
+			continue
+		}
+		if requested.AccountDID != "" && selection.AccountDID != "" &&
+			selection.AccountDID != requested.AccountDID {
+			continue
+		}
+		matches = append(matches, selection)
 	}
-	if len(selections) != 1 {
+	return selectScopedVault(matches, requested.AccountDID)
+}
+
+func selectScopedVault(matches []state.VaultSelection, accountDID string) (VaultSelection, error) {
+	if accountDID != "" {
+		scoped := make([]state.VaultSelection, 0, 1)
+		legacy := make([]state.VaultSelection, 0, 1)
+		for _, selection := range matches {
+			if selection.AccountDID == accountDID {
+				scoped = append(scoped, selection)
+			} else if selection.AccountDID == "" {
+				legacy = append(legacy, selection)
+			}
+		}
+		if len(scoped) != 0 {
+			return selectSingleVault(scoped)
+		}
+		return selectSingleVault(legacy)
+	}
+	return selectSingleVault(matches)
+}
+
+func selectSingleVault(matches []state.VaultSelection) (VaultSelection, error) {
+	switch len(matches) {
+	case 0:
+		return VaultSelection{}, ErrNoVaultSelection
+	case 1:
+		return resolvedSelection(matches[0]), nil
+	default:
 		return VaultSelection{}, ErrAmbiguousVaultSelection
 	}
-	return resolvedSelection(selections[0]), nil
 }
 
 func resolvedSelection(selection state.VaultSelection) VaultSelection {

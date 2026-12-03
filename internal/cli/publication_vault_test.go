@@ -79,7 +79,7 @@ func TestResolvePublicationSelectionAdoptsTheBindingWithoutARecordedSelection(t 
 		context.Background(),
 		coordinator,
 		service.VaultSelection{},
-		paths.PublicationStateDir(),
+		paths,
 		pushTestDID,
 	)
 	require.NoError(t, err)
@@ -112,7 +112,7 @@ func TestResolvePublicationSelectionPrefersTheRecordedSelection(t *testing.T) {
 		context.Background(),
 		coordinator,
 		service.VaultSelection{},
-		paths.PublicationStateDir(),
+		paths,
 		pushTestDID,
 	)
 	require.NoError(t, err)
@@ -139,7 +139,7 @@ func TestResolvePublicationSelectionPrefersAnExplicitVaultOverTheBinding(t *test
 		context.Background(),
 		coordinator,
 		service.VaultSelection{Vault: recorded, DeviceID: "synthetic-device"},
-		paths.PublicationStateDir(),
+		paths,
 		pushTestDID,
 	)
 	require.NoError(t, err)
@@ -161,7 +161,7 @@ func TestResolvePublicationSelectionIgnoresAnotherAccountsBinding(t *testing.T) 
 		context.Background(),
 		coordinator,
 		service.VaultSelection{},
-		paths.PublicationStateDir(),
+		paths,
 		pushTestDID,
 	)
 	assert.Equal(t, resolvedVault{}, resolved, "resolved vault")
@@ -175,7 +175,7 @@ func TestResolvePublicationSelectionRefusesWithoutAnyLocalVault(t *testing.T) {
 		context.Background(),
 		coordinator,
 		service.VaultSelection{},
-		paths.PublicationStateDir(),
+		paths,
 		pushTestDID,
 	)
 	assert.Equal(t, resolvedVault{}, resolved, "resolved vault")
@@ -257,7 +257,7 @@ func pushResolvingSourcesFactory(
 			ctx,
 			fixture.coordinator,
 			requested,
-			fixture.paths.PublicationStateDir(),
+			fixture.paths,
 			session.Session.DID,
 		)
 		if err != nil {
@@ -362,4 +362,96 @@ func TestPushStillRefusesWithoutAnyLocalVaultAndNamesEverySource(t *testing.T) {
 	uploads, sends := fixture.transport.counts()
 	assert.Zero(t, uploads, "uploads")
 	assert.Zero(t, sends, "sends")
+}
+
+func writeVaultResolutionSubdirectory(t *testing.T, paths platform.Paths, binding publicationstate.Binding) {
+	t.Helper()
+	directory := paths.PublicationStateDirFor(binding.Vault)
+	require.NoError(t, os.MkdirAll(directory, 0o700))
+	require.NoError(t, os.Chmod(directory, 0o700))
+	store, err := publicationstate.Open(directory, binding)
+	require.NoError(t, err)
+	require.NoError(t, store.Close())
+}
+
+func TestResolvePublicationSelectionScopesTheBindingFallbackByAccount(t *testing.T) {
+	paths := newVaultResolutionTestPaths(t)
+	first := publicationstate.Binding{
+		AccountDID: pushTestDID,
+		Backend:    publicationstate.BackendPublicRepo,
+		Repository: "at://" + pushTestDID,
+		Vault:      [32]byte{0x81},
+	}
+	writeVaultResolutionBinding(t, paths, first)
+	second := publicationstate.Binding{
+		AccountDID: "did:plc:zyxwvutsrqponmlkjihgfedc",
+		Backend:    publicationstate.BackendPublicRepo,
+		Repository: "at://did:plc:zyxwvutsrqponmlkjihgfedc",
+		Vault:      [32]byte{0x82},
+	}
+	writeVaultResolutionSubdirectory(t, paths, second)
+	coordinator := newVaultResolutionCoordinator(t, paths)
+
+	resolved, err := resolvePublicationSelection(
+		context.Background(), coordinator, service.VaultSelection{}, paths, first.AccountDID,
+	)
+	require.NoError(t, err)
+	assert.Equal(t, first.Vault, resolved.Vault)
+	assert.Equal(t, paths.PublicationStateDir(), resolved.Directory)
+
+	resolved, err = resolvePublicationSelection(
+		context.Background(), coordinator, service.VaultSelection{}, paths, second.AccountDID,
+	)
+	require.NoError(t, err)
+	assert.Equal(t, second.Vault, resolved.Vault)
+	assert.Equal(t, paths.PublicationStateDirFor(second.Vault), resolved.Directory)
+}
+
+func TestResolvePublicationSelectionRefusesTwoBindingsForOneAccount(t *testing.T) {
+	paths := newVaultResolutionTestPaths(t)
+	first := publicationstate.Binding{
+		AccountDID: pushTestDID,
+		Backend:    publicationstate.BackendPublicRepo,
+		Repository: "at://" + pushTestDID,
+		Vault:      [32]byte{0x83},
+	}
+	writeVaultResolutionBinding(t, paths, first)
+	second := first
+	second.Vault = [32]byte{0x84}
+	writeVaultResolutionSubdirectory(t, paths, second)
+	coordinator := newVaultResolutionCoordinator(t, paths)
+
+	_, err := resolvePublicationSelection(
+		context.Background(), coordinator, service.VaultSelection{}, paths, first.AccountDID,
+	)
+	require.ErrorIs(t, err, errAmbiguousLocalVault)
+}
+
+func TestResolvePublicationSelectionKeepsTheNoVaultErrorIdentity(t *testing.T) {
+	paths := newVaultResolutionTestPaths(t)
+	coordinator := newVaultResolutionCoordinator(t, paths)
+	resolved, err := resolvePublicationSelection(
+		context.Background(), coordinator, service.VaultSelection{}, paths, pushTestDID,
+	)
+	assert.Equal(t, resolvedVault{}, resolved)
+	require.ErrorIs(t, err, service.ErrNoVaultSelection)
+	_, statErr := os.Lstat(paths.PublicationStateDir())
+	assert.ErrorIs(t, statErr, os.ErrNotExist, "the fallback created the publication state directory")
+}
+
+func TestResolvePublicationSelectionRefusesAmbiguousRecordedSelections(t *testing.T) {
+	paths := newVaultResolutionTestPaths(t)
+	store := newVaultResolutionStore(t, paths)
+	require.NoError(t, store.PutVaultSelection(context.Background(), state.VaultSelection{
+		Vault: [32]byte{0x85}, DeviceID: "device-a", RecordedAt: 1, AccountDID: pushTestDID,
+	}))
+	require.NoError(t, store.PutVaultSelection(context.Background(), state.VaultSelection{
+		Vault: [32]byte{0x86}, DeviceID: "device-b", RecordedAt: 2, AccountDID: pushTestDID,
+	}))
+	coordinator, err := service.NewCoordinator(service.Dependencies{State: store, Paths: paths})
+	require.NoError(t, err)
+	_, err = resolvePublicationSelection(
+		context.Background(), coordinator, service.VaultSelection{}, paths, pushTestDID,
+	)
+	require.ErrorIs(t, err, service.ErrAmbiguousVaultSelection)
 }

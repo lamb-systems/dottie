@@ -368,6 +368,9 @@ func pushSourceFailure(err error) string {
 		return "push refused: " + err.Error() +
 			"; keep it as evidence and move it aside yourself; nothing was changed"
 	}
+	if errors.Is(err, errAmbiguousLocalVault) {
+		return "push refused: the local publication state holds several vaults; pass --vault; nothing was changed"
+	}
 	if errors.Is(err, service.ErrNoVaultSelection) || errors.Is(err, service.ErrAmbiguousVaultSelection) {
 		return "push refused: local vault selection is unavailable; checked an explicit --vault, the recorded local vault selection and the local publication binding, and none resolves one vault for this account; pass --vault and --device-id, or run dottie pull --confirm to adopt the published position"
 	}
@@ -589,7 +592,7 @@ func openPublicationPushSources(
 			_ = store.Close()
 			return publicationPushSources{}, err
 		}
-		resolved, err := resolvePublicationSelection(ctx, coordinator, selection, directory, session.Session.DID)
+		resolved, err := resolvePublicationSelection(ctx, coordinator, selection, paths, session.Session.DID)
 		if err != nil {
 			_ = store.Close()
 			return publicationPushSources{}, err

@@ -154,6 +154,7 @@ const (
 
 type syncTestFixture struct {
 	paths         platform.Paths
+	stateStore    *state.Store
 	binding       publicationstate.Binding
 	transport     *pushTestTransport
 	coordinator   *service.Coordinator
@@ -211,7 +212,7 @@ func newSyncTestFixture(t *testing.T, mode config.Mode) *syncTestFixture {
 		ApprovalRevision:  1,
 	}
 	return &syncTestFixture{
-		paths: paths, binding: binding, transport: newPushTestTransport(binding),
+		paths: paths, stateStore: stateStore, binding: binding, transport: newPushTestTransport(binding),
 		coordinator: coordinator, reviews: pushTestReviews{review: review, calls: new(int)}, configuration: loaded,
 	}
 }
@@ -511,7 +512,7 @@ func runSyncForTestWithDIDs(
 			hooks.preview(fixture)
 		}
 		return syncPushPreviewSources{
-			Binding: fixture.binding, Coordinator: fixture.coordinator, Reviews: fixture.reviews,
+			Paths: fixture.paths, Binding: fixture.binding, Coordinator: fixture.coordinator, Reviews: fixture.reviews,
 			Configuration: fixture.configuration, Close: func() {},
 		}, nil
 	}
@@ -1767,4 +1768,42 @@ func TestSyncRetriesAfterAnAbandonedPushHalf(t *testing.T) {
 	require.Equal(t, 0, code, stderr)
 	assert.Contains(t, confirmed, "push: committed")
 	assert.Equal(t, syncTestLocalB, readSyncFile(t, fixture, "b.txt"))
+}
+
+func TestSyncRefusesAnAmbiguousVaultSelectionBeforeApplyingThePullHalf(t *testing.T) {
+	fixture := newSyncTestFixture(t, "")
+	fixture.confirmedScenario(t)
+	code, stdout, stderr := runSyncForTest(
+		t,
+		fixture,
+		syncTestHooks{},
+		"--did",
+		fixture.binding.AccountDID,
+	)
+	require.Equal(t, 0, code, stderr)
+	token := syncTestToken(t, stdout)
+
+	require.NoError(t, fixture.stateStore.PutVaultSelection(context.Background(), state.VaultSelection{
+		Vault: [32]byte{0x91}, DeviceID: "device-a", RecordedAt: 1, AccountDID: fixture.binding.AccountDID,
+	}))
+	require.NoError(t, fixture.stateStore.PutVaultSelection(context.Background(), state.VaultSelection{
+		Vault: [32]byte{0x92}, DeviceID: "device-b", RecordedAt: 2, AccountDID: fixture.binding.AccountDID,
+	}))
+	before, err := os.ReadFile(filepath.Join(fixture.paths.Home, "config", "a.txt"))
+	require.NoError(t, err)
+
+	code, _, stderr = runSyncForTest(
+		t,
+		fixture,
+		syncTestHooks{},
+		"--did",
+		fixture.binding.AccountDID,
+		"--confirm",
+		token,
+	)
+	require.Equal(t, 3, code, stderr)
+	assert.Contains(t, stderr, "several vaults", "the ambiguity refusal")
+	after, err := os.ReadFile(filepath.Join(fixture.paths.Home, "config", "a.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, before, after, "the pull half was applied before the push half refused")
 }
