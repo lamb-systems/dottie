@@ -207,6 +207,23 @@ func DecodeSnapshot(encoded []byte) (SnapshotRecord, error) {
 	return record, nil
 }
 
+func DecodeSnapshotVault(encoded []byte) ([32]byte, error) {
+	object, err := decodeSnapshotObject(encoded)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	if object["$type"] != SnapshotNSID {
+		return [32]byte{}, violation(ErrInvalidRecord, "$type", "unsupported")
+	}
+	vaultBytes, ok := byteString(object["vault"])
+	if !ok || len(vaultBytes) != 32 {
+		return [32]byte{}, violation(ErrInvalidRecord, "vault", "length")
+	}
+	var vault [32]byte
+	copy(vault[:], vaultBytes)
+	return vault, nil
+}
+
 func EncodeHead(record HeadRecord) ([]byte, error) {
 	if err := validateHead(record); err != nil {
 		return nil, err

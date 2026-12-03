@@ -328,7 +328,7 @@ func resolvePublicationSelection(
 		}
 		return resolvedVault{
 			Vault: selected.Vault, KeyLayout: layout, Bound: bound,
-			Alias: selected.Alias, Origin: pullVaultOrigin(requested),
+			Alias: selected.Alias, Origin: pullVaultOrigin(requested), Directory: directory,
 		}, nil
 	}
 	if !errors.Is(err, service.ErrNoVaultSelection) {
@@ -376,7 +376,7 @@ func resolvePublicationVault(
 			return resolvedVault{}, publicationStateDirectoryRefusal(command, label, err)
 		}
 		if !bound {
-			layout, err = publishedKeyLayoutForVault(
+			layout, _, err = publishedKeyLayoutForVault(
 				ctx, command, label, vaults, session, selector.Fingerprint,
 			)
 			if err != nil {
@@ -437,16 +437,16 @@ func publishedKeyLayoutForVault(
 	vaults pullVaultFactory,
 	session pushSession,
 	vault [32]byte,
-) (publication.KeyLayout, error) {
+) (publication.KeyLayout, bool, error) {
 	published, err := vaults(ctx, command, session)
 	switch {
 	case errors.Is(err, service.ErrPublicationHeadAbsent):
-		return publication.KeyLayoutOriginal, nil
+		return publication.KeyLayoutOriginal, false, nil
 	case err != nil:
-		return "", publishedVaultFailure(command, label, err)
+		return "", false, publishedVaultFailure(command, label, err)
 	}
 	if published.Registry.Status != service.RegistryVerified {
-		return publication.KeyLayoutOriginal, nil
+		return publication.KeyLayoutOriginal, false, nil
 	}
 	for _, entry := range published.Registry.Vaults {
 		if entry.Vault != vault {
@@ -454,14 +454,14 @@ func publishedKeyLayoutForVault(
 		}
 		layout, layoutErr := publication.RegistryEntryLayout(entry)
 		if layoutErr != nil {
-			return "", urfave.Exit(
+			return "", false, urfave.Exit(
 				label+" refused: the published registry entry for this vault cannot be verified; nothing was changed",
 				3,
 			)
 		}
-		return layout, nil
+		return layout, true, nil
 	}
-	return publication.KeyLayoutOriginal, nil
+	return publication.KeyLayoutOriginal, false, nil
 }
 
 func resolvePublishedAliasVault(

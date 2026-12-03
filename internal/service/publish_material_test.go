@@ -2141,7 +2141,7 @@ func TestPublishMaterialRepeatedEntryContentsAcrossSegmentsReadBack(t *testing.T
 	assert.Len(t, accepted.Segments, 3)
 }
 
-func TestValidMaterialBindingSeparatesPersistedFromTransportLayouts(t *testing.T) {
+func TestValidMaterialBindingAcceptsPublicExtraButNotSpacesExtra(t *testing.T) {
 	binding := publicationstate.Binding{
 		AccountDID: "did:plc:abcdefghijklmnopqrstuvwx",
 		Backend:    publicationstate.BackendPublicRepo,
@@ -2149,15 +2149,12 @@ func TestValidMaterialBindingSeparatesPersistedFromTransportLayouts(t *testing.T
 		Vault:      [32]byte{0x01},
 	}
 	assert.True(t, validMaterialBinding(binding))
-	assert.True(t, validMaterialTransportBinding(binding))
 
 	binding.KeyLayout = publication.KeyLayoutExtra
-	assert.True(t, validMaterialBinding(binding), "a persisted public-repo proposal may carry an extra binding")
-	assert.False(t, validMaterialTransportBinding(binding))
+	assert.True(t, validMaterialBinding(binding), "a public-repo proposal may carry an extra binding")
 
 	binding.KeyLayout = "future"
 	assert.False(t, validMaterialBinding(binding))
-	assert.False(t, validMaterialTransportBinding(binding))
 
 	spaces := publicationstate.Binding{
 		AccountDID: "did:plc:abcdefghijklmnopqrstuvwx",
@@ -2166,10 +2163,8 @@ func TestValidMaterialBindingSeparatesPersistedFromTransportLayouts(t *testing.T
 		Vault:      [32]byte{0x02},
 	}
 	assert.True(t, validMaterialBinding(spaces))
-	assert.True(t, validMaterialTransportBinding(spaces))
 	spaces.KeyLayout = publication.KeyLayoutExtra
 	assert.False(t, validMaterialBinding(spaces))
-	assert.False(t, validMaterialTransportBinding(spaces))
 }
 
 func TestPreparePublishMaterialRefusesAHeadlessExtraChainForTheBoundVault(t *testing.T) {
@@ -2185,6 +2180,22 @@ func TestPreparePublishMaterialRefusesAHeadlessExtraChainForTheBoundVault(t *tes
 	fixture.repository.setRecords(t, records)
 
 	_, err = fixture.coordinator.PreparePublishMaterial(context.Background(), fixture.request())
+	requireMaterialRefusal(t, err, "view", "view_invalid")
+	assert.Equal(t, 0, fixture.repository.uploadCount())
+	assert.Equal(t, 0, fixture.repository.applyCount())
+}
+
+func TestPreparePublishMaterialRefusesAnExtraGenesisOverAHeadlessOriginalSnapshot(t *testing.T) {
+	binding := atprotoMaterialBinding(atprotoMaterialDID)
+	binding.KeyLayout = publication.KeyLayoutExtra
+	fixture := newATProtoMaterialFixtureWithBinding(
+		t, binding, newATProtoMaterialRepository(t, atprotoMaterialDID),
+	)
+	records := atprotoMaterialGenesisRecords(t, atprotoMaterialBinding(atprotoMaterialDID))
+	delete(records, atproto.RecordKey{Collection: publication.HeadNSID, RKey: materialHeadKey})
+	fixture.repository.setRecords(t, records)
+
+	_, err := fixture.coordinator.PreparePublishMaterial(context.Background(), fixture.request())
 	requireMaterialRefusal(t, err, "view", "view_invalid")
 	assert.Equal(t, 0, fixture.repository.uploadCount())
 	assert.Equal(t, 0, fixture.repository.applyCount())

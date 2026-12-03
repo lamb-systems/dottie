@@ -164,21 +164,11 @@ func (transport *ATProtoMaterialTransport) join() error {
 	return nil
 }
 
-func (transport *ATProtoMaterialTransport) joinWriter() error {
-	if err := transport.join(); err != nil {
-		return err
-	}
-	if transport.binding.KeyLayout != publication.KeyLayoutOriginal {
-		return atprotoMaterialRefusal(ErrATProtoMaterialIdentity, "layout", nil)
-	}
-	return nil
-}
-
 func (transport *ATProtoMaterialTransport) UploadPayload(
 	ctx context.Context,
 	payload []byte,
 ) (publication.BlobReference, error) {
-	if err := transport.joinWriter(); err != nil {
+	if err := transport.join(); err != nil {
 		return publication.BlobReference{}, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -266,7 +256,7 @@ func (transport *ATProtoMaterialTransport) PrepareWrites(
 	ctx context.Context,
 	batch MaterialWriteBatch,
 ) (MaterialPreparedWrites, error) {
-	if err := transport.joinWriter(); err != nil {
+	if err := transport.join(); err != nil {
 		return MaterialPreparedWrites{}, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -287,7 +277,7 @@ func (transport *ATProtoMaterialTransport) SendWrites(
 	ctx context.Context,
 	prepared MaterialPreparedWrites,
 ) (MaterialWriteOutcome, error) {
-	if err := transport.joinWriter(); err != nil {
+	if err := transport.join(); err != nil {
 		return MaterialWriteOutcome{}, err
 	}
 	if prepared.Secret == "" || prepared.Dispatch != 1 {
@@ -341,7 +331,7 @@ func (transport *ATProtoMaterialTransport) CreateRegistry(
 	expected publicationstate.SuppliedContext,
 	request MaterialRegistryRequest,
 ) (MaterialRegistryOutcome, error) {
-	if err := transport.joinWriter(); err != nil {
+	if err := transport.join(); err != nil {
 		return MaterialRegistryOutcome{}, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -364,28 +354,64 @@ func (transport *ATProtoMaterialTransport) CreateRegistry(
 	if revision.Rev() != expected.RepositoryRevision || revision.CommitCID() != digest {
 		return MaterialRegistryOutcome{Status: MaterialRegistryMoved}, nil
 	}
-	_, present, err := atprotoMaterialRegistry(revision)
+	record, present, err := atprotoMaterialRegistry(revision)
 	if err != nil {
 		return MaterialRegistryOutcome{Status: MaterialRegistryUnverified}, err
 	}
-	if present {
-		return MaterialRegistryOutcome{Status: MaterialRegistryPresent}, nil
-	}
-	head, soleOriginal, ambiguous, err := atprotoMaterialPublishedFallback(revision)
+	heads, _, err := atprotoMaterialHeads(revision)
 	if err != nil {
 		return MaterialRegistryOutcome{Status: MaterialRegistryUnverified}, err
 	}
-	if ambiguous || !soleOriginal || head.Vault != request.Vault {
-		return MaterialRegistryOutcome{Status: MaterialRegistryNotSoleOriginal}, nil
+	headRKey, err := transport.binding.KeyLayout.HeadRKey(request.Vault)
+	if err != nil {
+		return MaterialRegistryOutcome{}, atprotoMaterialRefusal(ErrATProtoMaterialRegistry, "head_key", err)
+	}
+	head, found := heads[headRKey]
+	if !found || head.Vault != request.Vault {
+		return MaterialRegistryOutcome{Status: MaterialRegistryUnverified}, errors.New(
+			"the published head does not match the registry request",
+		)
 	}
 	entry := publication.RegistryEntry{
 		Vault: request.Vault,
-		Head:  publication.HeadNSID + "/" + materialHeadKey,
+		Head:  publication.HeadNSID + "/" + headRKey,
 		Alias: request.Alias,
+	}
+	action := atprotoMaterialCreateAction
+	var entries []publication.RegistryEntry
+	if present {
+		action = atprotoMaterialUpdateAction
+		entries = append([]publication.RegistryEntry(nil), record.Vaults...)
+		if entry.Alias != "" {
+			for _, existing := range entries {
+				if existing.Alias == entry.Alias && existing.Vault != request.Vault {
+					return MaterialRegistryOutcome{Status: MaterialRegistryConflict}, nil
+				}
+			}
+		}
+		for _, existing := range entries {
+			if existing.Vault != request.Vault {
+				continue
+			}
+			if existing.Head == entry.Head &&
+				(entry.Alias == "" || existing.Alias == "" || existing.Alias == entry.Alias) {
+				return MaterialRegistryOutcome{Status: MaterialRegistryPresent}, nil
+			}
+			return MaterialRegistryOutcome{Status: MaterialRegistryConflict}, nil
+		}
+		entries = append(entries, entry)
+	} else {
+		entries, err = atprotoMaterialRegistryEntriesFromHeads(heads, entry)
+		if err != nil {
+			return MaterialRegistryOutcome{Status: MaterialRegistryUnverified}, err
+		}
+	}
+	if len(entries) > publication.MaxRegistryVaults {
+		return MaterialRegistryOutcome{Status: MaterialRegistryCapacity}, nil
 	}
 	encoded, err := publication.EncodeRegistry(publication.RegistryRecord{
 		SchemaVersion: publication.SchemaVersion,
-		Vaults:        []publication.RegistryEntry{entry},
+		Vaults:        entries,
 	})
 	if err != nil {
 		return MaterialRegistryOutcome{}, atprotoMaterialRefusal(ErrATProtoMaterialRegistry, "record", err)
@@ -398,7 +424,7 @@ func (transport *ATProtoMaterialTransport) CreateRegistry(
 		Repo:       transport.did,
 		SwapCommit: digest,
 		Writes: []atprotoMaterialWrite{{
-			Type:       atprotoMaterialCreateAction,
+			Type:       action,
 			Collection: publication.RegistryNSID,
 			RKey:       materialRegistryKey,
 			Value:      value,
@@ -418,15 +444,53 @@ func (transport *ATProtoMaterialTransport) CreateRegistry(
 	if err != nil {
 		return MaterialRegistryOutcome{Status: MaterialRegistryUnknown}, err
 	}
+	if status == 408 || status == 429 || status >= 500 {
+		return MaterialRegistryOutcome{Status: MaterialRegistryUnknown}, errors.New(
+			"the provider registry write outcome was not resolved",
+		)
+	}
 	if status < 200 || status >= 300 {
 		return MaterialRegistryOutcome{Status: MaterialRegistryRefused}, errors.New(
 			"the provider refused the vault registry write",
 		)
 	}
+	if status == 202 || len(response) == 0 {
+		return MaterialRegistryOutcome{Status: MaterialRegistryUnknown}, errors.New(
+			"the provider did not return a registry commit reference",
+		)
+	}
 	if err := atprotoMaterialCommitReference(response); err != nil {
 		return MaterialRegistryOutcome{Status: MaterialRegistryUnknown}, err
 	}
+	if present {
+		return MaterialRegistryOutcome{Status: MaterialRegistryUpdated}, nil
+	}
 	return MaterialRegistryOutcome{Status: MaterialRegistryCreated}, nil
+}
+
+func atprotoMaterialRegistryEntriesFromHeads(
+	heads map[string]publication.HeadRecord,
+	current publication.RegistryEntry,
+) ([]publication.RegistryEntry, error) {
+	entries := make([]publication.RegistryEntry, 0, len(heads))
+	for rkey, head := range heads {
+		layout, keyVault, err := publication.SplitHeadRKey(rkey)
+		if err != nil {
+			return nil, err
+		}
+		if layout == publication.KeyLayoutExtra && keyVault != head.Vault {
+			return nil, errors.New("an extra head key does not match its record")
+		}
+		entry := publication.RegistryEntry{Vault: head.Vault, Head: publication.HeadNSID + "/" + rkey}
+		if head.Vault == current.Vault {
+			entry.Alias = current.Alias
+		}
+		entries = append(entries, entry)
+	}
+	sort.Slice(entries, func(left, right int) bool {
+		return bytes.Compare(entries[left].Vault[:], entries[right].Vault[:]) < 0
+	})
+	return entries, nil
 }
 
 func (transport *ATProtoMaterialTransport) ReadView(
@@ -665,6 +729,7 @@ func (transport *ATProtoMaterialTransport) view(
 	}
 	snapshotKeys := make([]string, 0, len(membership))
 	snapshotRecords := make(map[string]atproto.RecordKey, len(membership))
+	bareSnapshotForBoundVault := false
 	for key := range membership {
 		if key.Collection != publication.SnapshotNSID {
 			continue
@@ -685,6 +750,28 @@ func (transport *ATProtoMaterialTransport) view(
 					nil,
 				)
 			}
+			if layout == publication.KeyLayoutOriginal &&
+				transport.binding.KeyLayout == publication.KeyLayoutExtra {
+				proven, found := records[key]
+				if !found {
+					return publicationstate.SuppliedRepositoryView{}, atprotoMaterialRefusal(
+						ErrATProtoMaterialView,
+						"snapshot",
+						nil,
+					)
+				}
+				vault, err := publication.DecodeSnapshotVault(proven.Data)
+				if err != nil {
+					return publicationstate.SuppliedRepositoryView{}, atprotoMaterialRefusal(
+						ErrATProtoMaterialView,
+						"snapshot",
+						err,
+					)
+				}
+				if vault == transport.binding.Vault {
+					bareSnapshotForBoundVault = true
+				}
+			}
 			continue
 		}
 		if layout == publication.KeyLayoutExtra && vault != transport.binding.Vault {
@@ -694,6 +781,13 @@ func (transport *ATProtoMaterialTransport) view(
 		snapshotRecords[canonical] = key
 	}
 	sort.Strings(snapshotKeys)
+	if bareSnapshotForBoundVault {
+		return publicationstate.SuppliedRepositoryView{}, atprotoMaterialRefusal(
+			ErrATProtoMaterialView,
+			"head",
+			nil,
+		)
+	}
 	view := publicationstate.SuppliedRepositoryView{
 		Origin: transport.binding, Scope: publicationstate.ViewScopeWholeRepository,
 		SuppliedContext: publicationstate.SuppliedContext{
@@ -811,16 +905,27 @@ func (transport *ATProtoMaterialTransport) encodeWriteBatch(batch MaterialWriteB
 	if batch.HeadCreate {
 		headAction = atprotoMaterialCreateAction
 	}
+	snapshotRKey, err := transport.binding.KeyLayout.SnapshotRKey(
+		transport.binding.Vault,
+		batch.SnapshotKey,
+	)
+	if err != nil {
+		return nil, atprotoMaterialRefusal(ErrATProtoMaterialBatch, "snapshot_key", err)
+	}
+	headRKey, err := transport.binding.KeyLayout.HeadRKey(transport.binding.Vault)
+	if err != nil {
+		return nil, atprotoMaterialRefusal(ErrATProtoMaterialBatch, "head_key", err)
+	}
 	body, err := json.Marshal(atprotoMaterialApplyWrites{
 		Repo: transport.did, SwapCommit: swapCommit,
 		Writes: []atprotoMaterialWrite{
 			{
 				Type:       atprotoMaterialCreateAction,
 				Collection: publication.SnapshotNSID,
-				RKey:       batch.SnapshotKey,
+				RKey:       snapshotRKey,
 				Value:      snapshotValue,
 			},
-			{Type: headAction, Collection: publication.HeadNSID, RKey: materialHeadKey, Value: headValue},
+			{Type: headAction, Collection: publication.HeadNSID, RKey: headRKey, Value: headValue},
 		},
 	})
 	if err != nil {

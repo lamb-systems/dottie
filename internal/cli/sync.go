@@ -562,13 +562,6 @@ func runSyncCommand(
 			3,
 		)
 	}
-	if vault.KeyLayout != publication.KeyLayoutOriginal {
-		return urfave.Exit(
-			"sync refused: publishing an additional vault is not supported by this build; "+
-				"run dottie pull for the read-only half; nothing was changed",
-			3,
-		)
-	}
 	binding := publicationstate.Binding{
 		AccountDID: did.String(), Backend: publicationstate.BackendPublicRepo,
 		Repository: "at://" + did.String(), Vault: vault.Vault,
@@ -656,6 +649,7 @@ func runSyncCommand(
 		previews,
 		command,
 		binding,
+		vault,
 		view,
 		preparation.Material.Base,
 		preparation.Material.Remote,
@@ -1179,6 +1173,7 @@ func prepareSyncPushIdentity(
 	previews syncPushPreviewFactory,
 	command *urfave.Command,
 	binding publicationstate.Binding,
+	vault resolvedVault,
 	view publicationstate.SuppliedRepositoryView,
 	floor, remote model.Snapshot,
 	viewDigest [32]byte,
@@ -1192,8 +1187,8 @@ func prepareSyncPushIdentity(
 		)
 	}
 	defer preview.Close()
-	directory := ""
-	if preview.Paths.StateHome != "" {
+	directory := vault.Directory
+	if vault.Origin == pullVaultFromBinding {
 		resolved, resolveErr := resolvePublicationSelection(
 			ctx,
 			preview.Coordinator,
@@ -1210,7 +1205,15 @@ func prepareSyncPushIdentity(
 				3,
 			)
 		}
-		directory = resolved.Directory
+		if resolved.Directory != "" {
+			directory = resolved.Directory
+		}
+	}
+	if vault.Vault != binding.Vault {
+		return syncPushIdentity{}, urfave.Exit(
+			"sync refused: the push half resolves a different local vault; nothing was changed",
+			3,
+		)
 	}
 	review, _, guard, err := preview.Reviews.Acquire(ctx)
 	if err != nil {

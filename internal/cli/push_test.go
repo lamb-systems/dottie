@@ -522,9 +522,14 @@ func TestPushRendersEveryRegistryOutcomeOnACommittedPublication(t *testing.T) {
 			status: service.MaterialRegistryUnverified,
 			want:   "registry: not written (the existing registry does not verify",
 		},
+		{status: service.MaterialRegistryUpdated, want: "registry: updated"},
 		{
-			status: service.MaterialRegistryNotSoleOriginal,
-			want:   "registry: not written (the repository does not present a sole original head)",
+			status: service.MaterialRegistryConflict,
+			want:   "registry: not updated (the vault, head or alias conflicts with the existing registry)",
+		},
+		{
+			status: service.MaterialRegistryCapacity,
+			want:   "registry: not updated (the registry would exceed the vault limit)",
 		},
 	}
 	for _, testCase := range cases {

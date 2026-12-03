@@ -43,8 +43,9 @@ this account's; a registry record that spelled out `at://did:…` would be the f
 name the account that owns it. And a relative location cannot name another account at all, so
 cross-account redirection is not a case to refuse but a case that cannot be written down.
 
-The registry is created once, by the first committed publication that runs with the registry grant, and
-not rewritten afterwards by this build:
+The registry is created by the first committed publication that runs with the registry grant. This build
+appends one entry for a newly published head and never rewrites the vault, head or alias of an existing
+entry:
 
 - **no registry record → the mono-vault path**, unchanged only for an account whose sole head is the
   original one, whether the account never wrote a registry or the session lacks the grant;
@@ -81,8 +82,9 @@ accepted.
 - **The alias is chosen locally and then published.** `account bootstrap` records it in the local vault
   selection, and the publication that creates the registry writes it into that entry. A machine therefore
   knows its own aliases without a network round trip, and other machines learn them from the registry.
-  Since this rollout creates the registry once and never rewrites it, an alias recorded after the record
-  exists stays local. Publishing it would mean rewriting a published index, which item 3 owns.
+  An alias is published when the vault's registry entry is created, including an append for a newly
+  published vault. An alias change for an entry that is already listed stays local: this build does not
+  rewrite a published entry.
 - **A local alias wins over a published one.** A record can relabel a vault for machines that have not
   chosen a label; it cannot change what this machine's alias already means.
 - **The fingerprint always wins over an alias.** A `--vault` value that parses as a 32-byte fingerprint is

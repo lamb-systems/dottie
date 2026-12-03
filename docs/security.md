@@ -262,13 +262,14 @@ other applications do not block bootstrap. Bootstrap writes no repository record
 local vault seed, derives the vault identity from the vault name and that seed, discards the seed,
 and records the local vault selection. It touches no keyring item, so it needs no unlocked Secret
 Service collection. The first `push` is the only publication of that vault, through the v2 plaintext
-profile; Dottie chooses packed or file-set automatically. An account can hold only one published
-Dottie vault because bootstrap refuses an account that already holds one. Multi-vault selection means
-only locally recorded vaults, not multiple published vaults on one account.
+profile; Dottie chooses packed or file-set automatically. This build has no command that creates an
+additional local vault, and `account bootstrap` still refuses an account that already holds one. The
+reader and writer accept an additional vault only when a local binding or verified registry entry
+selects it.
 
 `--alias` records a label for `--vault`, stored with the account that recorded it so it cannot select a
 vault recorded under another. It defaults to the vault name when that name is already a legal alias. An
-alias is published in the registry when the publication that creates the registry writes it, so it is
+alias is published in the registry when that vault's registry entry is created or appended, so it is
 public from then on and must not carry a secret. Its uniqueness is per account, which is why the local
 selection refuses an alias without one.
 

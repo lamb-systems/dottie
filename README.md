@@ -112,14 +112,15 @@ A publication is two records in your repository, plus an index record once the a
 `vaultSnapshotV2` is an immutable link in a chain: one payload segment per target, a pointer to its
 predecessor, a publication id and a sequence. Each segment names its target and picks one form — an
 ordered list of file entries with paths, modes, sizes and blob CIDs, one packed tar blob for a single
-target, or inline GNOME settings. `vaultHeadV2` is the mutable pointer at `self` naming the current
-snapshot.
+target, or inline GNOME settings. `vaultHeadV2` is the mutable pointer naming the current snapshot: at
+`self` for the original vault and at its lowercase-hex fingerprint for an additional one.
 
-`vaultRegistryV2` is a single record at `self` that indexes the vault: its 32-byte fingerprint, the
+`vaultRegistryV2` is a single record at `self` that indexes the vaults: each 32-byte fingerprint, the
 location of its head record inside the repository as `collection/rkey`, and an optional alias. It is
-written once, by the first committed publication that runs with the registry scope granted, and this
-build never rewrites it. An account that never runs a publication after signing in with that scope has
-no registry record, and then discovery is the single head at `self`, exactly as before.
+written by the first committed publication that runs with the registry scope granted, and later
+publications append an entry for a vault that is not listed. Existing entries are never rewritten. An
+account that never runs a publication after signing in with that scope has no registry record, and then
+discovery is the single head at `self`, exactly as before.
 
 `pull` reads the head, walks back through the chain, fetches and verifies every payload blob against
 its CID and size, and reads the inline settings straight from the record.
@@ -224,18 +225,19 @@ upside is that losing your machine's keys does not lose the data: your account c
 - A target's portable root is part of its identity. A machine that moves a configured target, or
   adopts one whose path resolves to a different portable root than the published one, is refused.
   Re-adopt the target at the published path.
-- The registry is created once and never rewritten by this build. A machine that publishes before its
-  session holds the registry scope gets no registry until it signs in again and then commits another
-  publication, and an alias recorded after the registry exists stays local rather than reaching it. A
-  registry-resolved alias is refused for `pull --non-interactive` and for `sync`, because neither has a
-  human reviewing which vault a stranger's record chose. Pass the fingerprint: an account that already
-  published cannot be bootstrapped again, so there is no command that adds an alias to a published vault.
+- The registry is created by the first publication that holds its grant, and later publications append an
+  entry for a vault that is not listed. An existing vault, head or alias is never rewritten. A machine
+  that publishes before its session holds the registry scope gets no registry until it signs in again and
+  commits another publication, and an alias change for a vault already listed stays local rather than
+  rewriting that entry. A registry-resolved alias is refused for `pull --non-interactive` and for `sync`, because
+  neither has a human reviewing which vault a stranger's record chose. Pass the fingerprint.
   `position status` resolves local aliases and lists every local binding for the selected account.
 - `account bootstrap` still refuses an account that already holds any Dottie publication, the registry
-  record included. The reader understands fingerprint-keyed heads and fingerprint-scoped snapshot keys in
-  the existing collections, but this build still refuses to publish an additional vault. Registry append,
-  fresh-machine selection and a per-vault storage mode are designed in
-  `docs/adr/021-many-vaults-and-storage-modes.md` and are not implemented here.
+  record included. The reader and writer understand fingerprint-keyed heads and fingerprint-scoped
+  snapshot keys in the existing collections, but an additional vault can only be published once a local
+  binding or verified registry entry selects it. Bootstrap, fresh-machine default selection and a
+  per-vault storage mode are designed in `docs/adr/021-many-vaults-and-storage-modes.md` and are not
+  implemented here.
 - Concurrent publication from two machines at once is refused rather than merged.
 - No power-loss evidence. Process death, yes. Sudden power loss, untested.
 

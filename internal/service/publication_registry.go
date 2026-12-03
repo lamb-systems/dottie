@@ -56,7 +56,11 @@ func ResolvePublishedVault(ctx context.Context, config PublicationRegistryConfig
 		return PublishedVault{}, err
 	}
 	if registry.Status == RegistryVerified {
-		if len(registry.Vaults) > 1 {
+		heads, _, err := atprotoMaterialHeads(revision)
+		if err != nil {
+			return PublishedVault{}, err
+		}
+		if len(registry.Vaults) != 1 || len(heads) != 1 {
 			return PublishedVault{Registry: registry}, nil
 		}
 		entry := registry.Vaults[0]

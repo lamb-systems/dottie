@@ -96,14 +96,16 @@ type MaterialRegistryRequest struct {
 type MaterialRegistryStatus string
 
 const (
-	MaterialRegistryCreated         MaterialRegistryStatus = "created"
-	MaterialRegistryPresent         MaterialRegistryStatus = "present"
-	MaterialRegistryMoved           MaterialRegistryStatus = "moved"
-	MaterialRegistryNotGranted      MaterialRegistryStatus = "not_granted"
-	MaterialRegistryUnverified      MaterialRegistryStatus = "unverified"
-	MaterialRegistryNotSoleOriginal MaterialRegistryStatus = "not_sole_original"
-	MaterialRegistryRefused         MaterialRegistryStatus = "refused"
-	MaterialRegistryUnknown         MaterialRegistryStatus = "unknown"
+	MaterialRegistryCreated    MaterialRegistryStatus = "created"
+	MaterialRegistryPresent    MaterialRegistryStatus = "present"
+	MaterialRegistryMoved      MaterialRegistryStatus = "moved"
+	MaterialRegistryNotGranted MaterialRegistryStatus = "not_granted"
+	MaterialRegistryUnverified MaterialRegistryStatus = "unverified"
+	MaterialRegistryUpdated    MaterialRegistryStatus = "updated"
+	MaterialRegistryConflict   MaterialRegistryStatus = "conflict"
+	MaterialRegistryCapacity   MaterialRegistryStatus = "capacity"
+	MaterialRegistryRefused    MaterialRegistryStatus = "refused"
+	MaterialRegistryUnknown    MaterialRegistryStatus = "unknown"
 )
 
 type MaterialRegistryOutcome struct {
@@ -1136,7 +1138,7 @@ func sameRecordSegments(left, right []publication.SnapshotSegment) bool {
 
 func validMaterialPublishRequest(request MaterialPublishRequest) bool {
 	if request.Store == nil || request.Transport == nil || request.Reviews == nil ||
-		!validMaterialTransportBinding(request.Binding) {
+		!validMaterialBinding(request.Binding) {
 		return false
 	}
 	if request.PublicationID == ([16]byte{}) || request.Snapshot.Validate() != nil {
@@ -1153,7 +1155,7 @@ func validMaterialPublishRequest(request MaterialPublishRequest) bool {
 
 func validMaterialPublishProposal(proposal MaterialPublishProposal) bool {
 	if proposal.Store == nil || proposal.Transport == nil || proposal.Reviews == nil ||
-		!validMaterialTransportBinding(proposal.Binding) {
+		!validMaterialBinding(proposal.Binding) {
 		return false
 	}
 	if allZeroMaterial(proposal.Proposal.StateToken[:]) || proposal.Proposal.AttemptID == ([16]byte{}) ||
@@ -1187,10 +1189,6 @@ func validMaterialBinding(binding publicationstate.Binding) bool {
 		return false
 	}
 	return binding.Backend == publicationstate.BackendPublicRepo || binding.Backend == publicationstate.BackendSpaces
-}
-
-func validMaterialTransportBinding(binding publicationstate.Binding) bool {
-	return validMaterialBinding(binding) && binding.KeyLayout == publication.KeyLayoutOriginal
 }
 
 func allZeroMaterial(data []byte) bool {
@@ -1710,7 +1708,7 @@ func newPublicationProposalRecord(proposal MaterialPublishProposal, drop []strin
 func validPublicationPushRequest(request PublicationPushRequest) bool {
 	if request.Store == nil || request.Transport == nil || request.Reader == nil || request.Records == nil ||
 		request.Reviews == nil ||
-		!validMaterialTransportBinding(request.Binding) {
+		!validMaterialBinding(request.Binding) {
 		return false
 	}
 	if request.PublicationID == ([16]byte{}) || request.Configuration.Validate() != nil {

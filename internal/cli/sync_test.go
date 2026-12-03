@@ -1878,21 +1878,3 @@ func TestSyncViewDigestBindsTheKeyLayout(t *testing.T) {
 	extraView.Origin.KeyLayout = publication.KeyLayoutExtra
 	assert.NotEqual(t, syncViewDigest(view), syncViewDigest(extraView))
 }
-
-func TestSyncRefusesAnExtraVaultBeforeApplyingThePullHalf(t *testing.T) {
-	fixture := newSyncTestFixture(t, "")
-	extra := fixture.binding
-	extra.KeyLayout = publication.KeyLayoutExtra
-	store, err := publicationstate.Open(fixture.paths.PublicationStateDir(), extra)
-	require.NoError(t, err)
-	require.NoError(t, store.Close())
-	providerCalls := 0
-	code, _, stderr := runSyncForTest(t, fixture, syncTestHooks{
-		provider: func(*syncTestFixture) { providerCalls++ },
-	})
-	assert.Equal(t, 3, code, stderr)
-	assert.Contains(t, stderr, "publishing an additional vault is not supported by this build")
-	assert.Zero(t, providerCalls)
-	_, statErr := os.Lstat(fixture.paths.Home + "/config/tracked")
-	assert.ErrorIs(t, statErr, os.ErrNotExist)
-}

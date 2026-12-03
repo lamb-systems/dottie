@@ -662,7 +662,7 @@ func TestResolvePublicationSelectionIgnoresACorruptUnrelatedBinding(t *testing.T
 	assert.Equal(t, publication.KeyLayoutExtra, resolved.KeyLayout)
 }
 
-func TestOpenPublicationPushSourcesRefusesAnExtraBindingBeforeTheKeyring(t *testing.T) {
+func TestOpenPublicationPushSourcesAcceptsAnExtraBindingBeforeTheKeyring(t *testing.T) {
 	paths := newVaultResolutionTestPaths(t)
 	t.Setenv("HOME", paths.Home)
 	t.Setenv("XDG_CONFIG_HOME", paths.ConfigHome)
@@ -677,7 +677,7 @@ func TestOpenPublicationPushSourcesRefusesAnExtraBindingBeforeTheKeyring(t *test
 	calls := 0
 	openKeyring := func() (accountKeyring, error) {
 		calls++
-		return nil, errors.New("the keyring must not open")
+		return nil, errors.New("synthetic keyring refusal")
 	}
 	_, err := openPublicationPushSources(
 		context.Background(),
@@ -688,9 +688,8 @@ func TestOpenPublicationPushSourcesRefusesAnExtraBindingBeforeTheKeyring(t *test
 		os.Getenv,
 	)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "publishing an additional vault is not supported by this build")
-	assert.Contains(t, pushSourceFailure(err), "publishing an additional vault is not supported by this build")
-	assert.Zero(t, calls)
+	assert.Contains(t, err.Error(), "synthetic keyring refusal")
+	assert.Equal(t, 1, calls)
 }
 
 func TestResolvePublicationVaultRefusesMultiplePublishedVaultsWithoutSelector(t *testing.T) {

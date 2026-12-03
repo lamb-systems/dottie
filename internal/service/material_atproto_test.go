@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -417,17 +418,17 @@ func (repository *atprotoMaterialRepository) applyWrites(body []byte) (int, []by
 		switch write.Collection {
 		case publication.SnapshotNSID:
 			snapshotWrites++
-			if _, err := publication.ParseSequenceKey(write.RKey); err != nil {
+			if _, _, _, err := publication.SplitSnapshotRKey(write.RKey); err != nil {
 				return atprotoMaterialErrorResponse(400, "InvalidRecord")
 			}
 		case publication.HeadNSID:
 			headWrites++
-			if write.RKey != materialHeadKey {
+			if _, _, err := publication.SplitHeadRKey(write.RKey); err != nil {
 				return atprotoMaterialErrorResponse(400, "InvalidRecord")
 			}
 		case publication.RegistryNSID:
 			registryWrites++
-			if write.RKey != materialRegistryKey || write.Type != atprotoMaterialCreateAction {
+			if write.RKey != materialRegistryKey {
 				return atprotoMaterialErrorResponse(400, "InvalidRecord")
 			}
 		default:
@@ -584,8 +585,18 @@ type atprotoMaterialFixture struct {
 
 func newATProtoMaterialFixture(t *testing.T) *atprotoMaterialFixture {
 	t.Helper()
-	binding := atprotoMaterialBinding(atprotoMaterialDID)
-	repository := newATProtoMaterialRepository(t, atprotoMaterialDID)
+	return newATProtoMaterialFixtureWithBinding(
+		t, atprotoMaterialBinding(atprotoMaterialDID),
+		newATProtoMaterialRepository(t, atprotoMaterialDID),
+	)
+}
+
+func newATProtoMaterialFixtureWithBinding(
+	t *testing.T,
+	binding publicationstate.Binding,
+	repository *atprotoMaterialRepository,
+) *atprotoMaterialFixture {
+	t.Helper()
 	transport := newATProtoMaterialTransport(t, binding, atprotoMaterialDID, repository)
 	directory := t.TempDir()
 	require.NoError(t, os.Chmod(directory, 0o700))
@@ -1145,7 +1156,7 @@ func TestMaterialATProtoRefusesIdentityMismatch(t *testing.T) {
 		assert.Equal(t, 0, repository.doCount())
 	})
 
-	t.Run("binding-key-layout-extra-reads-but-does-not-write", func(t *testing.T) {
+	t.Run("binding-key-layout-extra-is-readable", func(t *testing.T) {
 		repository := newATProtoMaterialRepository(t, atprotoMaterialDID)
 		extra := binding
 		extra.KeyLayout = publication.KeyLayoutExtra
@@ -1156,20 +1167,7 @@ func TestMaterialATProtoRefusesIdentityMismatch(t *testing.T) {
 		require.NoError(t, err)
 		_, err = transport.ReadView(context.Background())
 		require.NoError(t, err)
-		doBefore := repository.doCount()
-		_, err = transport.UploadPayload(context.Background(), []byte("synthetic payload"))
-		requireATProtoMaterialRefusal(t, err, ErrATProtoMaterialIdentity, "layout")
-		_, err = transport.PrepareWrites(context.Background(), MaterialWriteBatch{})
-		requireATProtoMaterialRefusal(t, err, ErrATProtoMaterialIdentity, "layout")
-		_, err = transport.SendWrites(context.Background(), MaterialPreparedWrites{Secret: "synthetic", Dispatch: 1})
-		requireATProtoMaterialRefusal(t, err, ErrATProtoMaterialIdentity, "layout")
-		_, err = transport.CreateRegistry(
-			context.Background(), publicationstate.SuppliedContext{}, MaterialRegistryRequest{},
-		)
-		requireATProtoMaterialRefusal(t, err, ErrATProtoMaterialIdentity, "layout")
-		assert.Equal(t, doBefore, repository.doCount())
 	})
-
 	t.Run("authenticated-revision-did-differs", func(t *testing.T) {
 		repository := newATProtoMaterialRepository(t, atprotoMaterialOtherDID)
 		repository.setRecords(t, atprotoMaterialGenesisRecords(t, atprotoMaterialBinding(atprotoMaterialOtherDID)))
@@ -1816,7 +1814,7 @@ func TestMaterialATProtoReadsEachLayoutFromSharedCollections(t *testing.T) {
 			require.NoError(t, err)
 			records[atproto.RecordKey{Collection: publication.HeadNSID, RKey: remote}] = data
 		default:
-			t.Fatalf("unexpected genesis collection %q", key.Collection)
+			require.FailNowf(t, "unexpected genesis collection", "%q", key.Collection)
 		}
 	}
 	repository := newATProtoMaterialRepository(t, atprotoMaterialDID)
@@ -1861,7 +1859,7 @@ func TestMaterialATProtoVerifiesRegistryEntriesForBothLayouts(t *testing.T) {
 			require.NoError(t, err)
 			records[atproto.RecordKey{Collection: publication.HeadNSID, RKey: remote}] = data
 		default:
-			t.Fatalf("unexpected genesis collection %q", key.Collection)
+			require.FailNowf(t, "unexpected genesis collection", "%q", key.Collection)
 		}
 	}
 	extraHeadKey, err := extra.KeyLayout.HeadRKey(extra.Vault)
@@ -1964,7 +1962,7 @@ func TestMaterialATProtoReadsAnExtraChainAndIgnoresAnotherExtraVault(t *testing.
 			require.NoError(t, err)
 			records[atproto.RecordKey{Collection: publication.HeadNSID, RKey: remote}] = data
 		default:
-			t.Fatalf("unexpected genesis collection %q", key.Collection)
+			require.FailNowf(t, "unexpected genesis collection", "%q", key.Collection)
 		}
 	}
 	repository := newATProtoMaterialRepository(t, atprotoMaterialDID)
@@ -2007,7 +2005,7 @@ func TestMaterialATProtoRefusesAnExtraBindingWhenSelfCarriesItsVault(t *testing.
 	requireATProtoMaterialRefusal(t, err, ErrATProtoMaterialView, "head_key")
 }
 
-func TestMaterialATProtoDoesNotCreateARegistryOverMixedHeads(t *testing.T) {
+func TestMaterialATProtoCreatesARegistryListingMixedHeads(t *testing.T) {
 	ctx := context.Background()
 	fixture := newATProtoMaterialFixture(t)
 	extra := fixture.binding
@@ -2025,7 +2023,7 @@ func TestMaterialATProtoDoesNotCreateARegistryOverMixedHeads(t *testing.T) {
 			require.NoError(t, err)
 			records[atproto.RecordKey{Collection: publication.HeadNSID, RKey: remote}] = data
 		default:
-			t.Fatalf("unexpected genesis collection %q", key.Collection)
+			require.FailNowf(t, "unexpected genesis collection", "%q", key.Collection)
 		}
 	}
 	fixture.repository.setRecords(t, records)
@@ -2036,6 +2034,172 @@ func TestMaterialATProtoDoesNotCreateARegistryOverMixedHeads(t *testing.T) {
 		RepositoryDigest:   []byte(revision.CommitCID()),
 	}, MaterialRegistryRequest{Vault: fixture.binding.Vault})
 	require.NoError(t, err)
-	assert.Equal(t, MaterialRegistryNotSoleOriginal, outcome.Status)
+	assert.Equal(t, MaterialRegistryCreated, outcome.Status)
+	assert.Equal(t, 1, fixture.repository.applyCount())
+	revision, err = fixture.repository.reader().Read(ctx, atprotoMaterialDID)
+	require.NoError(t, err)
+	registry, present, err := atprotoMaterialRegistry(revision)
+	require.NoError(t, err)
+	require.True(t, present)
+	assert.Len(t, registry.Vaults, 2)
+}
+
+func TestMaterialATProtoExtraLayoutWritesExtraRKeys(t *testing.T) {
+	binding := atprotoMaterialBinding(atprotoMaterialDID)
+	binding.Vault = [32]byte{0x31, 0x91}
+	binding.KeyLayout = publication.KeyLayoutExtra
+	fixture := newATProtoMaterialFixtureWithBinding(
+		t, binding, newATProtoMaterialRepository(t, atprotoMaterialDID),
+	)
+	proposal, result := fixture.publish(t)
+	require.Equal(t, publicationstate.OutcomeCurrent, result.Outcome)
+	bodies := fixture.repository.appliedBodies()
+	require.NotEmpty(t, bodies)
+	require.Len(t, bodies[0].Writes, 2)
+	snapshotRKey, err := binding.KeyLayout.SnapshotRKey(binding.Vault, proposal.Batch.SnapshotKey)
+	require.NoError(t, err)
+	headRKey, err := binding.KeyLayout.HeadRKey(binding.Vault)
+	require.NoError(t, err)
+	vaultHex := hex.EncodeToString(binding.Vault[:])
+	assert.Equal(t, "0000000000000000", proposal.Batch.SnapshotKey)
+	assert.Equal(t, vaultHex+"-0000000000000000", bodies[0].Writes[0].RKey)
+	assert.Equal(t, vaultHex, bodies[0].Writes[1].RKey)
+	assert.Equal(t, snapshotRKey, bodies[0].Writes[0].RKey)
+	assert.Equal(t, headRKey, bodies[0].Writes[1].RKey)
+	assert.Nil(t, fixture.repository.record(atproto.RecordKey{
+		Collection: publication.SnapshotNSID, RKey: "0000000000000000",
+	}))
+	assert.Nil(t, fixture.repository.record(atproto.RecordKey{
+		Collection: publication.HeadNSID, RKey: publication.HeadRKeySelf,
+	}))
+	assert.Equal(
+		t,
+		proposal.Batch.SnapshotRecord,
+		fixture.repository.record(atproto.RecordKey{Collection: publication.SnapshotNSID, RKey: snapshotRKey}),
+	)
+	assert.Equal(
+		t,
+		proposal.Batch.HeadRecord,
+		fixture.repository.record(atproto.RecordKey{Collection: publication.HeadNSID, RKey: headRKey}),
+	)
+	view, err := fixture.transport.ReadView(context.Background())
+	require.NoError(t, err)
+	require.Len(t, view.Snapshots, 1)
+	assert.Equal(t, binding, view.Origin)
+	assert.Equal(t, proposal.Batch.SnapshotKey, view.Snapshots[0].Key)
+}
+
+func TestMaterialATProtoRegistryAppendsTheExtraVault(t *testing.T) {
+	original := newATProtoMaterialFixture(t)
+	original.publish(t)
+	extra := atprotoMaterialBinding(atprotoMaterialDID)
+	extra.Vault = [32]byte{0x32, 0x92}
+	extra.KeyLayout = publication.KeyLayoutExtra
+	fixture := newATProtoMaterialFixtureWithBinding(t, extra, original.repository)
+	_, result := fixture.publish(t)
+	assert.Equal(t, MaterialRegistryUpdated, result.Registry.Status)
+	revision, err := original.repository.reader().Read(context.Background(), atprotoMaterialDID)
+	require.NoError(t, err)
+	registry, present, err := atprotoMaterialRegistry(revision)
+	require.NoError(t, err)
+	require.True(t, present)
+	require.Len(t, registry.Vaults, 2)
+	extraHead, err := extra.KeyLayout.HeadRKey(extra.Vault)
+	require.NoError(t, err)
+	assert.Contains(t, registry.Vaults, publication.RegistryEntry{
+		Vault: extra.Vault, Head: publication.HeadNSID + "/" + extraHead,
+	})
+}
+
+func TestMaterialATProtoRefusesAnExtraViewOverAHeadlessOriginalSnapshot(t *testing.T) {
+	ctx := context.Background()
+	original := atprotoMaterialBinding(atprotoMaterialDID)
+	extra := original
+	extra.KeyLayout = publication.KeyLayoutExtra
+	records := atprotoMaterialGenesisRecords(t, original)
+	delete(records, atproto.RecordKey{Collection: publication.HeadNSID, RKey: materialHeadKey})
+	repository := newATProtoMaterialRepository(t, atprotoMaterialDID)
+	repository.setRecords(t, records)
+
+	_, err := newATProtoMaterialTransport(t, extra, atprotoMaterialDID, repository).ReadView(ctx)
+	requireATProtoMaterialRefusal(t, err, ErrATProtoMaterialView, "head")
+}
+
+func TestMaterialATProtoRegistryTreatsAnEmptyLocalAliasAsPresent(t *testing.T) {
+	ctx := context.Background()
+	fixture := newATProtoMaterialFixture(t)
+	records := atprotoMaterialGenesisRecords(t, fixture.binding)
+	records[atprotoMaterialRegistryKey()] = atprotoMaterialRegistryRecord(t, []publication.RegistryEntry{{
+		Vault: fixture.binding.Vault,
+		Head:  publication.HeadNSID + "/" + publication.HeadRKeySelf,
+		Alias: "main",
+	}})
+	fixture.repository.setRecords(t, records)
+	revision, err := fixture.repository.reader().Read(ctx, atprotoMaterialDID)
+	require.NoError(t, err)
+	outcome, err := fixture.transport.CreateRegistry(ctx, publicationstate.SuppliedContext{
+		RepositoryRevision: revision.Rev(),
+		RepositoryDigest:   []byte(revision.CommitCID()),
+	}, MaterialRegistryRequest{Vault: fixture.binding.Vault})
+	require.NoError(t, err)
+	assert.Equal(t, MaterialRegistryPresent, outcome.Status)
 	assert.Equal(t, 0, fixture.repository.applyCount())
+}
+
+func TestMaterialATProtoRegistryRefusesAnAliasChange(t *testing.T) {
+	ctx := context.Background()
+	fixture := newATProtoMaterialFixture(t)
+	records := atprotoMaterialGenesisRecords(t, fixture.binding)
+	records[atprotoMaterialRegistryKey()] = atprotoMaterialRegistryRecord(t, []publication.RegistryEntry{{
+		Vault: fixture.binding.Vault,
+		Head:  publication.HeadNSID + "/" + publication.HeadRKeySelf,
+		Alias: "main",
+	}})
+	fixture.repository.setRecords(t, records)
+	revision, err := fixture.repository.reader().Read(ctx, atprotoMaterialDID)
+	require.NoError(t, err)
+	outcome, err := fixture.transport.CreateRegistry(ctx, publicationstate.SuppliedContext{
+		RepositoryRevision: revision.Rev(),
+		RepositoryDigest:   []byte(revision.CommitCID()),
+	}, MaterialRegistryRequest{Vault: fixture.binding.Vault, Alias: "other"})
+	require.NoError(t, err)
+	assert.Equal(t, MaterialRegistryConflict, outcome.Status)
+	assert.Equal(t, 0, fixture.repository.applyCount())
+}
+
+func TestMaterialATProtoIgnoresAMalformedBareSnapshotForAnotherVault(t *testing.T) {
+	ctx := context.Background()
+	extra := atprotoMaterialBinding(atprotoMaterialDID)
+	extra.Vault = [32]byte{0x7b, 0x8a}
+	extra.KeyLayout = publication.KeyLayoutExtra
+	other := atprotoMaterialBinding(atprotoMaterialDID)
+	other.Vault = [32]byte{0x7c, 0x8b}
+	records := make(map[atproto.RecordKey][]byte)
+	for key, data := range atprotoMaterialGenesisRecords(t, extra) {
+		switch key.Collection {
+		case publication.SnapshotNSID:
+			remote, err := extra.KeyLayout.SnapshotRKey(extra.Vault, key.RKey)
+			require.NoError(t, err)
+			records[atproto.RecordKey{Collection: publication.SnapshotNSID, RKey: remote}] = data
+		case publication.HeadNSID:
+			remote, err := extra.KeyLayout.HeadRKey(extra.Vault)
+			require.NoError(t, err)
+			records[atproto.RecordKey{Collection: publication.HeadNSID, RKey: remote}] = data
+		}
+	}
+	bare := atprotoMaterialGenesisRecords(t, other)[atproto.RecordKey{
+		Collection: publication.SnapshotNSID, RKey: "0000000000000000",
+	}]
+	object, err := atdata.UnmarshalCBOR(bare)
+	require.NoError(t, err)
+	object["segments"] = "malformed"
+	bare, err = atdata.MarshalCBOR(object)
+	require.NoError(t, err)
+	records[atproto.RecordKey{Collection: publication.SnapshotNSID, RKey: "0000000000000000"}] = bare
+	repository := newATProtoMaterialRepository(t, atprotoMaterialDID)
+	repository.setRecords(t, records)
+	view, err := newATProtoMaterialTransport(t, extra, atprotoMaterialDID, repository).ReadView(ctx)
+	require.NoError(t, err)
+	require.Len(t, view.Snapshots, 1)
+	assert.Equal(t, extra, view.Origin)
 }

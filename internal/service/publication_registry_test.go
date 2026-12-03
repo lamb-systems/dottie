@@ -443,7 +443,7 @@ func TestResolvePublishedVaultLeavesAmbiguousHeadFallbackUnselected(t *testing.T
 			require.NoError(t, err)
 			records[atproto.RecordKey{Collection: publication.HeadNSID, RKey: remote}] = data
 		default:
-			t.Fatalf("unexpected genesis collection %q", key.Collection)
+			require.FailNowf(t, "unexpected genesis collection", "%q", key.Collection)
 		}
 	}
 
@@ -488,7 +488,7 @@ func TestResolvePublishedVaultReturnsTheWholeVerifiedRegistry(t *testing.T) {
 			require.NoError(t, err)
 			records[atproto.RecordKey{Collection: publication.HeadNSID, RKey: remote}] = data
 		default:
-			t.Fatalf("unexpected genesis collection %q", key.Collection)
+			require.FailNowf(t, "unexpected genesis collection", "%q", key.Collection)
 		}
 	}
 	extraHead, err := extra.KeyLayout.HeadRKey(extra.Vault)
@@ -547,4 +547,37 @@ func TestReadPublishedRegistryRefusesABadExtraHeadReference(t *testing.T) {
 			requireATProtoMaterialRefusal(t, err, ErrATProtoMaterialView, "registry_head")
 		})
 	}
+}
+
+func TestResolvePublishedVaultDoesNotInferFromAnIncompleteRegistry(t *testing.T) {
+	ctx := context.Background()
+	original := atprotoMaterialBinding(atprotoMaterialDID)
+	extra := original
+	extra.Vault = [32]byte{0x7a, 0x89}
+	extra.KeyLayout = publication.KeyLayoutExtra
+	records := atprotoMaterialGenesisRecords(t, original)
+	for key, data := range atprotoMaterialGenesisRecords(t, extra) {
+		switch key.Collection {
+		case publication.SnapshotNSID:
+			remote, err := extra.KeyLayout.SnapshotRKey(extra.Vault, key.RKey)
+			require.NoError(t, err)
+			records[atproto.RecordKey{Collection: publication.SnapshotNSID, RKey: remote}] = data
+		case publication.HeadNSID:
+			remote, err := extra.KeyLayout.HeadRKey(extra.Vault)
+			require.NoError(t, err)
+			records[atproto.RecordKey{Collection: publication.HeadNSID, RKey: remote}] = data
+		default:
+			require.FailNowf(t, "unexpected genesis collection", "%q", key.Collection)
+		}
+	}
+	records[atprotoMaterialRegistryKey()] = atprotoMaterialRegistryRecord(t, []publication.RegistryEntry{{
+		Vault: original.Vault, Head: publication.HeadNSID + "/" + publication.HeadRKeySelf,
+	}})
+	repository := newATProtoMaterialRepository(t, atprotoMaterialDID)
+	repository.setRecords(t, records)
+	resolved, err := ResolvePublishedVault(ctx, publicationRegistryConfig(repository, publicationRegistrySession()))
+	require.NoError(t, err)
+	assert.Equal(t, [32]byte{}, resolved.Vault)
+	assert.Equal(t, RegistryVerified, resolved.Registry.Status)
+	assert.Len(t, resolved.Registry.Vaults, 1)
 }
