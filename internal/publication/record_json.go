@@ -122,11 +122,15 @@ func recordJSONValue(canonicalRecord []byte) (map[string]any, error) {
 			}
 			vaults = append(vaults, item)
 		}
-		return map[string]any{
+		value := map[string]any{
 			"$type":         RegistryNSID,
 			"schemaVersion": record.SchemaVersion,
 			"vaults":        vaults,
-		}, nil
+		}
+		if record.Default != ([32]byte{}) {
+			value["default"] = atdata.Bytes(cloneRecordBytes(record.Default[:]))
+		}
+		return value, nil
 	default:
 		return nil, ErrInvalidRecord
 	}

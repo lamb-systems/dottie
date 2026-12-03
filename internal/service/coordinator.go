@@ -191,6 +191,16 @@ func resolvedSelection(selection state.VaultSelection) VaultSelection {
 	}
 }
 
+func (coordinator *Coordinator) VaultSelections(
+	ctx context.Context,
+) ([]state.VaultSelection, error) {
+	if err := coordinator.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer coordinator.mu.Unlock()
+	return coordinator.deps.State.VaultSelections(ctx)
+}
+
 func (coordinator *Coordinator) ResolveSelection(
 	ctx context.Context,
 	requested VaultSelection,

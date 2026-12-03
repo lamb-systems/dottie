@@ -72,7 +72,7 @@ const (
 	publishMaterialReasonReviewMismatch publishMaterialReason = "review_mismatch"
 )
 
-const materialHeadKey = "self"
+const materialHeadKey = publication.HeadRKeySelf
 
 const materialRegistryKey = "self"
 
@@ -101,6 +101,9 @@ const (
 	MaterialRegistryMoved      MaterialRegistryStatus = "moved"
 	MaterialRegistryNotGranted MaterialRegistryStatus = "not_granted"
 	MaterialRegistryUnverified MaterialRegistryStatus = "unverified"
+	MaterialRegistryUpdated    MaterialRegistryStatus = "updated"
+	MaterialRegistryConflict   MaterialRegistryStatus = "conflict"
+	MaterialRegistryCapacity   MaterialRegistryStatus = "capacity"
 	MaterialRegistryRefused    MaterialRegistryStatus = "refused"
 	MaterialRegistryUnknown    MaterialRegistryStatus = "unknown"
 )
@@ -1178,7 +1181,11 @@ func validMaterialPublishProposal(proposal MaterialPublishProposal) bool {
 }
 
 func validMaterialBinding(binding publicationstate.Binding) bool {
-	if binding.AccountDID == "" || binding.Repository == "" || binding.Vault == ([32]byte{}) {
+	if binding.AccountDID == "" || binding.Repository == "" || binding.Vault == ([32]byte{}) ||
+		!binding.KeyLayout.Valid() {
+		return false
+	}
+	if binding.Backend == publicationstate.BackendSpaces && binding.KeyLayout != publication.KeyLayoutOriginal {
 		return false
 	}
 	return binding.Backend == publicationstate.BackendPublicRepo || binding.Backend == publicationstate.BackendSpaces

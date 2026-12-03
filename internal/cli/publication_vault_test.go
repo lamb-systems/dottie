@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/lamb-systems/dottie/internal/platform"
+	"github.com/lamb-systems/dottie/internal/publication"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
 	"github.com/lamb-systems/dottie/internal/remote/atproto"
 	"github.com/lamb-systems/dottie/internal/service"
@@ -526,4 +527,206 @@ func TestOpenPublicationPushSourcesResolvesTwoAccountHomesBeforeTheKeyring(t *te
 		require.ErrorIs(t, err, sentinel)
 		assert.Equal(t, 1, calls, "the account keyring did not open after resolution")
 	}
+}
+
+func TestResolvePublicationSelectionCarriesTheBindingLayout(t *testing.T) {
+	paths := newVaultResolutionTestPaths(t)
+	binding := publicationstate.Binding{
+		AccountDID: pushTestDID, Backend: publicationstate.BackendPublicRepo,
+		Repository: "at://" + pushTestDID, Vault: [32]byte{0x5a}, KeyLayout: publication.KeyLayoutExtra,
+	}
+	writeVaultResolutionBinding(t, paths, binding)
+	resolved, err := resolvePublicationSelection(
+		context.Background(), newVaultResolutionCoordinator(t, paths), service.VaultSelection{}, paths, pushTestDID,
+	)
+	require.NoError(t, err)
+	assert.Equal(t, binding.Vault, resolved.Vault)
+	assert.Equal(t, publication.KeyLayoutExtra, resolved.KeyLayout)
+}
+
+func TestResolvePublicationSelectionCarriesTheBindingLayoutForARecordedSelection(t *testing.T) {
+	paths := newVaultResolutionTestPaths(t)
+	store := newVaultResolutionStore(t, paths)
+	binding := publicationstate.Binding{
+		AccountDID: pushTestDID, Backend: publicationstate.BackendPublicRepo,
+		Repository: "at://" + pushTestDID, Vault: [32]byte{0x5b}, KeyLayout: publication.KeyLayoutExtra,
+	}
+	require.NoError(t, store.PutVaultSelection(context.Background(), state.VaultSelection{
+		Vault: binding.Vault, DeviceID: "synthetic-device", RecordedAt: 7, AccountDID: pushTestDID,
+	}))
+	writeVaultResolutionBinding(t, paths, binding)
+	coordinator, err := service.NewCoordinator(service.Dependencies{State: store, Paths: paths})
+	require.NoError(t, err)
+	resolved, err := resolvePublicationSelection(
+		context.Background(), coordinator, service.VaultSelection{}, paths, pushTestDID,
+	)
+	require.NoError(t, err)
+	assert.Equal(t, publication.KeyLayoutExtra, resolved.KeyLayout)
+}
+
+func TestResolvePublicationVaultCarriesTheExplicitLocalLayout(t *testing.T) {
+	paths := newVaultResolutionTestPaths(t)
+	binding := publicationstate.Binding{
+		AccountDID: pushTestDID, Backend: publicationstate.BackendPublicRepo,
+		Repository: "at://" + pushTestDID, Vault: [32]byte{0x5c}, KeyLayout: publication.KeyLayoutExtra,
+	}
+	writeVaultResolutionBinding(t, paths, binding)
+	vaults := func(context.Context, *urfave.Command, pushSession) (service.PublishedVault, error) {
+		return service.PublishedVault{}, errors.New("the provider must not be read")
+	}
+	resolved, err := resolvePublicationVault(
+		context.Background(), &urfave.Command{}, "pull", vaults,
+		pushSession{Session: &atproto.Session{DID: pushTestDID, Scopes: atproto.VaultScopes()}},
+		vaultSelector{Fingerprint: binding.Vault}, paths,
+	)
+	require.NoError(t, err)
+	assert.Equal(t, binding.Vault, resolved.Vault)
+	assert.Equal(t, publication.KeyLayoutExtra, resolved.KeyLayout)
+}
+
+func TestResolvePublishedAliasVaultCarriesTheEntryLayout(t *testing.T) {
+	paths := newVaultResolutionTestPaths(t)
+	vault := [32]byte{0x5d}
+	head, err := publication.KeyLayoutExtra.HeadRKey(vault)
+	require.NoError(t, err)
+	vaults := func(context.Context, *urfave.Command, pushSession) (service.PublishedVault, error) {
+		return service.PublishedVault{
+			Registry: service.PublishedRegistry{
+				Status: service.RegistryVerified,
+				Vaults: []publication.RegistryEntry{
+					{Vault: [32]byte{0x6e}, Head: publication.HeadNSID + "/" + publication.HeadRKeySelf},
+					{Vault: vault, Head: publication.HeadNSID + "/" + head, Alias: "main"},
+				},
+			},
+		}, nil
+	}
+	resolved, err := resolvePublishedAliasVault(
+		context.Background(), &urfave.Command{}, "pull", vaults,
+		pushSession{Session: &atproto.Session{DID: pushTestDID, Scopes: atproto.VaultScopes()}},
+		vaultSelector{Alias: "main"}, paths,
+	)
+	require.NoError(t, err)
+	assert.Equal(t, vault, resolved.Vault)
+	assert.Equal(t, publication.KeyLayoutExtra, resolved.KeyLayout)
+}
+
+func TestResolvePublicationVaultReadsTheRegistryForAnUnboundExplicitVault(t *testing.T) {
+	paths := newVaultResolutionTestPaths(t)
+	vault := [32]byte{0x5e, 0x6f}
+	head, err := publication.KeyLayoutExtra.HeadRKey(vault)
+	require.NoError(t, err)
+	calls := 0
+	vaults := func(context.Context, *urfave.Command, pushSession) (service.PublishedVault, error) {
+		calls++
+		return service.PublishedVault{
+			Registry: service.PublishedRegistry{
+				Status: service.RegistryVerified,
+				Vaults: []publication.RegistryEntry{{
+					Vault: vault, Head: publication.HeadNSID + "/" + head,
+				}},
+			},
+		}, nil
+	}
+	resolved, err := resolvePublicationVault(
+		context.Background(), &urfave.Command{}, "pull", vaults,
+		pushSession{Session: &atproto.Session{DID: pushTestDID, Scopes: atproto.VaultScopes()}},
+		vaultSelector{Fingerprint: vault}, paths,
+	)
+	require.NoError(t, err)
+	assert.Equal(t, 1, calls)
+	assert.Equal(t, vault, resolved.Vault)
+	assert.Equal(t, publication.KeyLayoutExtra, resolved.KeyLayout)
+}
+
+func TestResolvePublicationSelectionIgnoresACorruptUnrelatedBinding(t *testing.T) {
+	paths := newVaultResolutionTestPaths(t)
+	store := newVaultResolutionStore(t, paths)
+	binding := publicationstate.Binding{
+		AccountDID: pushTestDID, Backend: publicationstate.BackendPublicRepo,
+		Repository: "at://" + pushTestDID, Vault: [32]byte{0x5f}, KeyLayout: publication.KeyLayoutExtra,
+	}
+	require.NoError(t, store.PutVaultSelection(context.Background(), state.VaultSelection{
+		Vault: binding.Vault, DeviceID: "synthetic-device", RecordedAt: 7, AccountDID: pushTestDID,
+	}))
+	writeVaultResolutionBinding(t, paths, binding)
+	corrupt := paths.PublicationStateDirFor([32]byte{0x99})
+	require.NoError(t, os.MkdirAll(corrupt, 0o700))
+	require.NoError(t, os.Chmod(corrupt, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(corrupt, "publication.db"), []byte("not a database"), 0o600))
+	coordinator, err := service.NewCoordinator(service.Dependencies{State: store, Paths: paths})
+	require.NoError(t, err)
+	resolved, err := resolvePublicationSelection(
+		context.Background(), coordinator, service.VaultSelection{}, paths, pushTestDID,
+	)
+	require.NoError(t, err)
+	assert.Equal(t, publication.KeyLayoutExtra, resolved.KeyLayout)
+}
+
+func TestOpenPublicationPushSourcesAcceptsAnExtraBindingBeforeTheKeyring(t *testing.T) {
+	paths := newVaultResolutionTestPaths(t)
+	t.Setenv("HOME", paths.Home)
+	t.Setenv("XDG_CONFIG_HOME", paths.ConfigHome)
+	t.Setenv("XDG_STATE_HOME", paths.StateHome)
+	t.Setenv("XDG_CACHE_HOME", paths.CacheHome)
+	t.Setenv("XDG_DATA_HOME", paths.DataHome)
+	binding := publicationstate.Binding{
+		AccountDID: pushTestDID, Backend: publicationstate.BackendPublicRepo,
+		Repository: "at://" + pushTestDID, Vault: [32]byte{0x71}, KeyLayout: publication.KeyLayoutExtra,
+	}
+	writeVaultResolutionBinding(t, paths, binding)
+	calls := 0
+	openKeyring := func() (accountKeyring, error) {
+		calls++
+		return nil, errors.New("synthetic keyring refusal")
+	}
+	_, err := openPublicationPushSources(
+		context.Background(),
+		&urfave.Command{},
+		pushSession{Session: &atproto.Session{DID: pushTestDID, Scopes: atproto.RequestedLoginScopes()}},
+		service.VaultSelection{},
+		openKeyring,
+		os.Getenv,
+	)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "synthetic keyring refusal")
+	assert.Equal(t, 1, calls)
+}
+
+func TestResolvePublicationVaultRefusesMultiplePublishedVaultsWithoutSelector(t *testing.T) {
+	paths := newVaultResolutionTestPaths(t)
+	vaults := func(context.Context, *urfave.Command, pushSession) (service.PublishedVault, error) {
+		return service.PublishedVault{
+			Registry: service.PublishedRegistry{
+				Status: service.RegistryVerified,
+				Vaults: []publication.RegistryEntry{
+					{Vault: [32]byte{0x72}, Head: publication.HeadNSID + "/" + publication.HeadRKeySelf},
+					{Vault: [32]byte{0x73}, Head: publication.HeadNSID + "/" + publication.HeadRKeySelf},
+				},
+			},
+		}, nil
+	}
+	_, err := resolvePublicationVault(
+		context.Background(), &urfave.Command{}, "pull", vaults,
+		pushSession{Session: &atproto.Session{DID: pushTestDID, Scopes: atproto.VaultScopes()}},
+		vaultSelector{}, paths,
+	)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "does not identify one vault")
+}
+
+func TestResolvePublicationVaultKeepsTheOriginalFallbackForAnExplicitFingerprint(t *testing.T) {
+	paths := newVaultResolutionTestPaths(t)
+	vaults := func(context.Context, *urfave.Command, pushSession) (service.PublishedVault, error) {
+		return service.PublishedVault{Registry: service.PublishedRegistry{Status: service.RegistryAbsent}}, nil
+	}
+	vault := [32]byte{0x74}
+	resolved, err := resolvePublicationVault(
+		context.Background(), &urfave.Command{}, "pull", vaults,
+		pushSession{Session: &atproto.Session{DID: pushTestDID, Scopes: atproto.VaultScopes()}},
+		vaultSelector{Fingerprint: vault}, paths,
+	)
+	require.NoError(t, err)
+	assert.Equal(t, vault, resolved.Vault)
+	assert.Equal(t, publication.KeyLayoutOriginal, resolved.KeyLayout)
+	assert.False(t, resolved.Bound)
 }

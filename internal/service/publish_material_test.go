@@ -20,6 +20,7 @@ import (
 	"github.com/lamb-systems/dottie/internal/platform"
 	"github.com/lamb-systems/dottie/internal/publication"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
+	"github.com/lamb-systems/dottie/internal/remote/atproto"
 	"github.com/lamb-systems/dottie/internal/state"
 )
 
@@ -2138,4 +2139,64 @@ func TestPublishMaterialRepeatedEntryContentsAcrossSegmentsReadBack(t *testing.T
 	accepted, err := fixture.store.ReadAcceptedMaterial(ctx, fixture.binding, result.Floor)
 	require.NoError(t, err)
 	assert.Len(t, accepted.Segments, 3)
+}
+
+func TestValidMaterialBindingAcceptsPublicExtraButNotSpacesExtra(t *testing.T) {
+	binding := publicationstate.Binding{
+		AccountDID: "did:plc:abcdefghijklmnopqrstuvwx",
+		Backend:    publicationstate.BackendPublicRepo,
+		Repository: "at://did:plc:abcdefghijklmnopqrstuvwx",
+		Vault:      [32]byte{0x01},
+	}
+	assert.True(t, validMaterialBinding(binding))
+
+	binding.KeyLayout = publication.KeyLayoutExtra
+	assert.True(t, validMaterialBinding(binding), "a public-repo proposal may carry an extra binding")
+
+	binding.KeyLayout = "future"
+	assert.False(t, validMaterialBinding(binding))
+
+	spaces := publicationstate.Binding{
+		AccountDID: "did:plc:abcdefghijklmnopqrstuvwx",
+		Backend:    publicationstate.BackendSpaces,
+		Repository: "at://did:plc:abcdefghijklmnopqrstuvwx/systems.lamb.dottie.vaultSnapshotV2/self",
+		Vault:      [32]byte{0x02},
+	}
+	assert.True(t, validMaterialBinding(spaces))
+	spaces.KeyLayout = publication.KeyLayoutExtra
+	assert.False(t, validMaterialBinding(spaces))
+}
+
+func TestPreparePublishMaterialRefusesAHeadlessExtraChainForTheBoundVault(t *testing.T) {
+	fixture := newATProtoMaterialFixture(t)
+	extra := fixture.binding
+	extra.KeyLayout = publication.KeyLayoutExtra
+	records := atprotoMaterialGenesisRecords(t, fixture.binding)
+	extraSnapshot, err := extra.KeyLayout.SnapshotRKey(extra.Vault, "0000000000000000")
+	require.NoError(t, err)
+	extraRecords := atprotoMaterialGenesisRecords(t, extra)
+	records[atproto.RecordKey{Collection: publication.SnapshotNSID, RKey: extraSnapshot}] =
+		extraRecords[atproto.RecordKey{Collection: publication.SnapshotNSID, RKey: "0000000000000000"}]
+	fixture.repository.setRecords(t, records)
+
+	_, err = fixture.coordinator.PreparePublishMaterial(context.Background(), fixture.request())
+	requireMaterialRefusal(t, err, "view", "view_invalid")
+	assert.Equal(t, 0, fixture.repository.uploadCount())
+	assert.Equal(t, 0, fixture.repository.applyCount())
+}
+
+func TestPreparePublishMaterialRefusesAnExtraGenesisOverAHeadlessOriginalSnapshot(t *testing.T) {
+	binding := atprotoMaterialBinding(atprotoMaterialDID)
+	binding.KeyLayout = publication.KeyLayoutExtra
+	fixture := newATProtoMaterialFixtureWithBinding(
+		t, binding, newATProtoMaterialRepository(t, atprotoMaterialDID),
+	)
+	records := atprotoMaterialGenesisRecords(t, atprotoMaterialBinding(atprotoMaterialDID))
+	delete(records, atproto.RecordKey{Collection: publication.HeadNSID, RKey: materialHeadKey})
+	fixture.repository.setRecords(t, records)
+
+	_, err := fixture.coordinator.PreparePublishMaterial(context.Background(), fixture.request())
+	requireMaterialRefusal(t, err, "view", "view_invalid")
+	assert.Equal(t, 0, fixture.repository.uploadCount())
+	assert.Equal(t, 0, fixture.repository.applyCount())
 }

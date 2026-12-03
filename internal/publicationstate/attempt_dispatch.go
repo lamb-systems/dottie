@@ -354,7 +354,7 @@ func (s *Store) beginSubmission(
 		ExpectedSnapshotCID:   bytes.Clone(stored.core.SnapshotCID),
 		SnapshotCreateOnly:    true,
 		HeadCollection:        publication.HeadNSID,
-		HeadKey:               "self",
+		HeadKey:               publication.HeadRKeySelf,
 		HeadRecord:            bytes.Clone(candidate.HeadRecord),
 		HeadCreate:            stored.core.Kind == string(AttemptGenesis),
 		ExpectedContext:       cloneContext(view.SuppliedContext),

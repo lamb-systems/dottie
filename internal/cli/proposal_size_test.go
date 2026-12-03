@@ -231,3 +231,80 @@ func TestPublicationProposalStoreRoundTripsTheBoundDropSet(t *testing.T) {
 	assert.Equal(t, []string{"retired"}, records[0].Drop, "the retained proposal lost its drop instruction")
 	assert.Equal(t, record.Drop, records[0].Drop)
 }
+
+func TestPublicationProposalRoundTripsKeyLayout(t *testing.T) {
+	record := publicationProposalRecordFor(
+		cliEncodedPackedSegments(t),
+		publication.PayloadFormPacked,
+		[16]byte{0x71, 0x05},
+	)
+	record.Binding.KeyLayout = publication.KeyLayoutExtra
+	encoded, err := encodeProposalRecord(record)
+	require.NoError(t, err)
+	assert.Contains(t, string(encoded), `"layout":"extra"`)
+
+	decoded, err := decodeProposalRecord(encoded)
+	require.NoError(t, err)
+	assert.Equal(t, record.Binding, decoded.Binding)
+
+	store := newPublicationProposalStore(publicationProposalStoreDirectory(t))
+	require.NoError(t, store.Issue(context.Background(), record))
+	listed, err := store.List(context.Background())
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	assert.Equal(t, record.Binding, listed[0].Binding)
+
+	selected, found, err := selectPublicationProposal(
+		listed,
+		record.Binding,
+		true,
+		[32]byte{},
+	)
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, record.PublicationID, selected.PublicationID)
+
+	original := record.Binding
+	original.KeyLayout = publication.KeyLayoutOriginal
+	_, found, err = selectPublicationProposal(
+		[]service.PublicationProposalRecord{decoded},
+		original,
+		true,
+		[32]byte{},
+	)
+	require.ErrorIs(t, err, service.ErrPublicationProposalAbsent)
+	assert.False(t, found)
+
+	decoded.Binding.KeyLayout = publication.KeyLayoutOriginal
+	legacy, err := encodeProposalRecord(decoded)
+	require.NoError(t, err)
+	assert.NotContains(t, string(legacy), `"layout"`)
+	legacyDecoded, err := decodeProposalRecord(legacy)
+	require.NoError(t, err)
+	assert.Equal(t, publication.KeyLayoutOriginal, legacyDecoded.Binding.KeyLayout)
+}
+
+func TestPublicationProposalRejectsAmbiguousLayoutFields(t *testing.T) {
+	record := publicationProposalRecordFor(
+		cliEncodedPackedSegments(t),
+		publication.PayloadFormPacked,
+		[16]byte{0x71, 0x06},
+	)
+	record.Binding.KeyLayout = publication.KeyLayoutExtra
+	encoded, err := encodeProposalRecord(record)
+	require.NoError(t, err)
+	tests := map[string][]byte{
+		"null":  []byte(strings.Replace(string(encoded), `"layout":"extra"`, `"layout":null`, 1)),
+		"empty": []byte(strings.Replace(string(encoded), `"layout":"extra"`, `"layout":""`, 1)),
+		"duplicate": []byte(
+			strings.Replace(string(encoded), `"layout":"extra"`, `"layout":"extra","layout":"extra"`, 1),
+		),
+		"unknown": []byte(strings.Replace(string(encoded), `"layout":"extra"`, `"layout":"future"`, 1)),
+	}
+	for name, corrupt := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, err := decodeProposalRecord(corrupt)
+			require.ErrorIs(t, err, errProposalRecordInvalid)
+		})
+	}
+}

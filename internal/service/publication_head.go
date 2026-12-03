@@ -37,7 +37,7 @@ func ReadPublishedHead(ctx context.Context, config PublicationHeadConfig) (publi
 	if err != nil {
 		return publication.HeadRecord{}, err
 	}
-	head, _, present, err := atprotoMaterialHead(revision)
+	head, present, err := atprotoMaterialHead(revision)
 	if err != nil {
 		return publication.HeadRecord{}, err
 	}

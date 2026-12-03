@@ -50,6 +50,8 @@ type vaultSelectionSource interface {
 
 type resolvedVault struct {
 	Vault     [32]byte
+	KeyLayout publication.KeyLayout
+	Bound     bool
 	Origin    string
 	Directory string
 	Alias     string
@@ -73,6 +75,28 @@ func readPublicationStateLayout(paths platform.Paths) (publicationStateLayout, e
 		return publicationStateLayout{}, err
 	}
 	return publicationStateLayout{paths: paths, directories: directories}, nil
+}
+
+func publicationStateKeyLayout(
+	directory string,
+	vault [32]byte,
+	accountDID string,
+) (publication.KeyLayout, bool, error) {
+	binding, err := publicationstate.ReadBinding(directory)
+	switch {
+	case err == nil:
+		if binding.Vault != vault {
+			return "", false, errPublicationStoreName
+		}
+		if accountDID != "" && binding.AccountDID != "" && binding.AccountDID != accountDID {
+			return "", false, errContestedVault
+		}
+		return binding.KeyLayout, true, nil
+	case publicationPositionAbsent(err), publicationStateInitialDatabase(err, directory):
+		return publication.KeyLayoutOriginal, false, nil
+	default:
+		return "", false, err
+	}
 }
 
 func (layout publicationStateLayout) directoryFor(vault [32]byte) string {
@@ -292,9 +316,26 @@ func resolvePublicationSelection(
 	accountDID string,
 ) (resolvedVault, error) {
 	requested.AccountDID = accountDID
+	if requested.Vault == ([32]byte{}) && requested.Alias == "" && requested.DeviceID == "" {
+		layout, layoutErr := readPublicationStateLayout(paths)
+		if layoutErr == nil && len(layout.forAccountAll(accountDID)) > 1 {
+			return resolvedVault{}, errAmbiguousLocalVault
+		}
+	}
 	selected, err := selections.ResolveSelection(ctx, requested)
 	if err == nil {
-		return resolvedVault{Vault: selected.Vault, Alias: selected.Alias, Origin: pullVaultOrigin(requested)}, nil
+		directory, directoryErr := publicationStateDirectory(paths, selected.Vault, accountDID)
+		if directoryErr != nil {
+			return resolvedVault{}, directoryErr
+		}
+		layout, bound, layoutErr := publicationStateKeyLayout(directory, selected.Vault, accountDID)
+		if layoutErr != nil {
+			return resolvedVault{}, layoutErr
+		}
+		return resolvedVault{
+			Vault: selected.Vault, KeyLayout: layout, Bound: bound,
+			Alias: selected.Alias, Origin: pullVaultOrigin(requested), Directory: directory,
+		}, nil
 	}
 	if !errors.Is(err, service.ErrNoVaultSelection) {
 		return resolvedVault{}, err
@@ -310,7 +351,8 @@ func resolvePublicationSelection(
 	switch {
 	case selectionErr == nil:
 		return resolvedVault{
-			Vault: stored.Binding.Vault, Origin: pullVaultFromBinding, Directory: stored.Directory,
+			Vault: stored.Binding.Vault, KeyLayout: stored.Binding.KeyLayout,
+			Bound: true, Origin: pullVaultFromBinding, Directory: stored.Directory,
 		}, nil
 	case errors.Is(selectionErr, errNoLocalVault):
 		return resolvedVault{}, err
@@ -335,7 +377,21 @@ func resolvePublicationVault(
 		if err != nil {
 			return resolvedVault{}, publicationStateDirectoryRefusal(command, label, err)
 		}
-		return resolvedVault{Vault: selector.Fingerprint, Directory: directory}, nil
+		layout, bound, err := publicationStateKeyLayout(directory, selector.Fingerprint, session.Session.DID)
+		if err != nil {
+			return resolvedVault{}, publicationStateDirectoryRefusal(command, label, err)
+		}
+		if !bound {
+			layout, _, err = publishedKeyLayoutForVault(
+				ctx, command, label, vaults, session, selector.Fingerprint,
+			)
+			if err != nil {
+				return resolvedVault{}, err
+			}
+		}
+		return resolvedVault{
+			Vault: selector.Fingerprint, KeyLayout: layout, Bound: bound, Directory: directory,
+		}, nil
 	}
 	if selector.Alias != "" {
 		return resolvePublishedAliasVault(ctx, command, label, vaults, session, selector, paths)
@@ -348,7 +404,8 @@ func resolvePublicationVault(
 	switch {
 	case err == nil:
 		return resolvedVault{
-			Vault: stored.Binding.Vault, Origin: pullVaultFromBinding, Directory: stored.Directory,
+			Vault: stored.Binding.Vault, KeyLayout: stored.Binding.KeyLayout,
+			Bound: true, Origin: pullVaultFromBinding, Directory: stored.Directory,
 		}, nil
 	case !errors.Is(err, errNoLocalVault):
 		return resolvedVault{}, urfave.Exit(label+" refused: "+err.Error()+"; nothing was changed", 3)
@@ -356,6 +413,13 @@ func resolvePublicationVault(
 	published, err := vaults(ctx, command, session)
 	if err != nil {
 		return resolvedVault{}, publishedVaultFailure(command, label, err)
+	}
+	if published.Vault == ([32]byte{}) {
+		return resolvedVault{}, urfave.Exit(
+			label+" refused: the published position does not identify one vault; pass --vault to name the "+
+				"vault this command acts on; nothing was changed",
+			3,
+		)
 	}
 	if published.Registry.Status == service.RegistryUnavailable {
 		if err := writeRegistryUnavailable(command, label); err != nil {
@@ -366,7 +430,44 @@ func resolvePublicationVault(
 	if err != nil {
 		return resolvedVault{}, publicationStateDirectoryRefusal(command, label, err)
 	}
-	return resolvedVault{Vault: published.Vault, Origin: pullVaultFromProvider, Directory: directory}, nil
+	return resolvedVault{
+		Vault: published.Vault, KeyLayout: published.KeyLayout,
+		Origin: pullVaultFromProvider, Directory: directory,
+	}, nil
+}
+
+func publishedKeyLayoutForVault(
+	ctx context.Context,
+	command *urfave.Command,
+	label string,
+	vaults pullVaultFactory,
+	session pushSession,
+	vault [32]byte,
+) (publication.KeyLayout, bool, error) {
+	published, err := vaults(ctx, command, session)
+	switch {
+	case errors.Is(err, service.ErrPublicationHeadAbsent):
+		return publication.KeyLayoutOriginal, false, nil
+	case err != nil:
+		return "", false, publishedVaultFailure(command, label, err)
+	}
+	if published.Registry.Status != service.RegistryVerified {
+		return publication.KeyLayoutOriginal, false, nil
+	}
+	for _, entry := range published.Registry.Vaults {
+		if entry.Vault != vault {
+			continue
+		}
+		layout, layoutErr := publication.RegistryEntryLayout(entry)
+		if layoutErr != nil {
+			return "", false, urfave.Exit(
+				label+" refused: the published registry entry for this vault cannot be verified; nothing was changed",
+				3,
+			)
+		}
+		return layout, true, nil
+	}
+	return publication.KeyLayoutOriginal, false, nil
 }
 
 func resolvePublishedAliasVault(
@@ -385,8 +486,14 @@ func resolvePublishedAliasVault(
 		if directoryErr != nil {
 			return resolvedVault{}, publicationStateDirectoryRefusal(command, label, directoryErr)
 		}
+		keyLayout, bound, layoutErr := publicationStateKeyLayout(directory, vault, session.Session.DID)
+		if layoutErr != nil {
+			return resolvedVault{}, publicationStateDirectoryFailure(label, layoutErr)
+		}
 		return resolvedVault{
 			Vault:     vault,
+			KeyLayout: keyLayout,
+			Bound:     bound,
 			Origin:    pullVaultFromAlias,
 			Alias:     selector.Alias,
 			Directory: directory,
@@ -430,8 +537,17 @@ func resolvePublishedAliasVault(
 		if directoryErr != nil {
 			return resolvedVault{}, publicationStateDirectoryRefusal(command, label, directoryErr)
 		}
+		keyLayout, layoutErr := publication.RegistryEntryLayout(entry)
+		if layoutErr != nil {
+			return resolvedVault{}, urfave.Exit(
+				label+" refused: the published registry entry for the alias "+
+					escapeField(selector.Alias)+" cannot be verified; nothing was changed",
+				3,
+			)
+		}
 		return resolvedVault{
 			Vault:     entry.Vault,
+			KeyLayout: keyLayout,
 			Origin:    pullVaultFromPublishedAlias,
 			Alias:     selector.Alias,
 			Directory: directory,
@@ -516,6 +632,9 @@ func renderResolvedVault(vault resolvedVault) string {
 	case pullVaultFromBinding:
 		return fmt.Sprintf("vault: %x (resolved from the recorded binding)\n", vault.Vault)
 	case pullVaultFromProvider:
+		if vault.KeyLayout == publication.KeyLayoutExtra {
+			return fmt.Sprintf("vault: %x (adopted from the published registry entry)\n", vault.Vault)
+		}
 		return fmt.Sprintf("vault: %x (adopted from the published position at self)\n", vault.Vault)
 	case pullVaultFromAlias:
 		return fmt.Sprintf(

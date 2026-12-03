@@ -26,12 +26,15 @@ type bootstrapPreflightPort struct {
 	order     *[]string
 }
 
-func (port bootstrapPreflightPort) Preflight(ctx context.Context) error {
+func (port bootstrapPreflightPort) Preflight(
+	ctx context.Context,
+	vault [32]byte,
+) (publication.KeyLayout, error) {
 	*port.order = append(*port.order, "preflight")
-	return atproto.CheckNoDottiePublication(ctx, atproto.RevisionReader{
+	return atproto.PreflightPublicationLayout(ctx, atproto.RevisionReader{
 		Transport: port.transport, DIDDocumentID: port.identity.DIDDocumentID,
 		VerificationMethods: append([]atproto.VerificationMethod(nil), port.identity.VerificationMethods...),
-	}, port.transport, port.identity.DID)
+	}, port.transport, port.identity.DID, vault)
 }
 
 const bootstrapDeviceID = "coordinator-bootstrap-root"
@@ -102,9 +105,13 @@ func TestCoordinatorBootstrapRecordsLocalIdentityAndPublishesNoRecord(t *testing
 	before, err := fixture.reader.Read(ctx, publicationAuditDID)
 	require.NoError(t, err)
 	require.Empty(t, before.Membership())
-	require.NoError(t, fixture.coordinator.PreflightVault(ctx))
+	vault, err := service.MintVaultIdentity("coordinator bootstrap")
+	require.NoError(t, err)
+	layout, err := fixture.coordinator.PreflightVault(ctx, vault)
+	require.NoError(t, err)
 	result, err := fixture.coordinator.InitializeVault(ctx, service.BootstrapRequest{
-		VaultName: "coordinator bootstrap", DeviceID: bootstrapDeviceID,
+		VaultName: "coordinator bootstrap", Vault: vault, KeyLayout: layout,
+		DeviceID: bootstrapDeviceID,
 	})
 	require.NoError(t, err)
 	assert.Equal(t, service.BootstrapLocalIdentityRecorded, result.Outcome)
@@ -146,9 +153,13 @@ func TestCoordinatorBootstrapSucceedsOnRepositoryHoldingOtherApplicationsRecords
 	before, err := fixture.reader.Read(ctx, publicationAuditDID)
 	require.NoError(t, err)
 	require.Len(t, before.Membership(), 2)
-	require.NoError(t, fixture.coordinator.PreflightVault(ctx))
+	vault, err := service.MintVaultIdentity("used account bootstrap")
+	require.NoError(t, err)
+	layout, err := fixture.coordinator.PreflightVault(ctx, vault)
+	require.NoError(t, err)
 	result, err := fixture.coordinator.InitializeVault(ctx, service.BootstrapRequest{
-		VaultName: "used account bootstrap", DeviceID: bootstrapDeviceID,
+		VaultName: "used account bootstrap", Vault: vault, KeyLayout: layout,
+		DeviceID: bootstrapDeviceID,
 	})
 	require.NoError(t, err)
 	assert.Equal(t, service.BootstrapLocalIdentityRecorded, result.Outcome)
@@ -171,11 +182,12 @@ func TestCoordinatorBootstrapPreflightRefusesAnExistingDottiePublication(t *test
 	ctx := context.Background()
 	fixture := newBootstrapFixture(t)
 	seedBootstrapRepositoryRecord(t, fixture.pds, "app.bsky.actor.profile", "self")
-	seedBootstrapRepositoryRecord(t, fixture.pds, publication.HeadNSID, "self")
+	seedBootstrapRepositoryRecord(t, fixture.pds, atproto.VaultHeadNSID, "self")
 	before, err := fixture.reader.Read(ctx, publicationAuditDID)
 	require.NoError(t, err)
 	require.Len(t, before.Membership(), 2)
-	require.ErrorIs(t, fixture.coordinator.PreflightVault(ctx), atproto.ErrDottiePublicationPresent)
+	_, err = fixture.coordinator.PreflightVault(ctx, [32]byte{0x11})
+	require.ErrorIs(t, err, atproto.ErrDottiePublicationPresent)
 	selections, err := fixture.store.VaultSelections(ctx)
 	require.NoError(t, err)
 	assert.Empty(t, selections)

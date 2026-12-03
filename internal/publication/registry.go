@@ -15,7 +15,7 @@ const (
 	maxRKeyBytes      = 512
 )
 
-var registryKeys = []string{"$type", "schemaVersion", "vaults"}
+var registryKeys = []string{"$type", "schemaVersion", "vaults", "default"}
 
 var registryEntryKeys = []string{"vault", "head"}
 
@@ -28,6 +28,7 @@ type RegistryEntry struct {
 type RegistryRecord struct {
 	SchemaVersion int64
 	Vaults        []RegistryEntry
+	Default       [32]byte
 }
 
 func EncodeRegistry(record RegistryRecord) ([]byte, error) {
@@ -49,6 +50,9 @@ func EncodeRegistry(record RegistryRecord) ([]byte, error) {
 		"$type":         RegistryNSID,
 		"schemaVersion": SchemaVersion,
 		"vaults":        vaults,
+	}
+	if record.Default != ([32]byte{}) {
+		object["default"] = bytes.Clone(record.Default[:])
 	}
 	encoded, err := atdata.MarshalCBOR(object)
 	if err != nil {
@@ -83,6 +87,13 @@ func DecodeRegistry(encoded []byte) (RegistryRecord, error) {
 		return RegistryRecord{}, violation(ErrInvalidRecord, "vaults", "length")
 	}
 	var record RegistryRecord
+	if rawDefault, present := object["default"]; present {
+		defaultBytes, ok := byteString(rawDefault)
+		if !ok || len(defaultBytes) != 32 {
+			return RegistryRecord{}, violation(ErrInvalidRecord, "default", "length")
+		}
+		copy(record.Default[:], defaultBytes)
+	}
 	record.SchemaVersion = version
 	record.Vaults = make([]RegistryEntry, 0, len(items))
 	for _, raw := range items {
@@ -159,10 +170,18 @@ func decodeRegistryEntry(item map[string]any) (RegistryEntry, error) {
 }
 
 func checkRegistryKeys(object map[string]any) error {
-	if len(object) != len(registryKeys) {
+	_, hasDefault := object["default"]
+	expected := len(registryKeys)
+	if !hasDefault {
+		expected--
+	}
+	if len(object) != expected {
 		return violation(ErrInvalidRecord, "record", "fields")
 	}
 	for _, name := range registryKeys {
+		if name == "default" && !hasDefault {
+			continue
+		}
 		if _, ok := object[name]; !ok {
 			return violation(ErrInvalidRecord, name, "missing")
 		}
@@ -206,7 +225,30 @@ func validateRegistry(record RegistryRecord) error {
 		}
 		aliases[entry.Alias] = struct{}{}
 	}
+	if record.Default != ([32]byte{}) {
+		if _, ok := vaults[record.Default]; !ok {
+			return violation(ErrInvalidRecord, "default", "vault")
+		}
+	}
 	return nil
+}
+
+func RegistryEntryLayout(entry RegistryEntry) (KeyLayout, error) {
+	collection, rkey, err := DecodeHeadPath(entry.Head)
+	if err != nil {
+		return "", err
+	}
+	if collection != HeadNSID {
+		return "", violation(ErrInvalidRecord, "head", "collection")
+	}
+	layout, keyVault, err := SplitHeadRKey(rkey)
+	if err != nil {
+		return "", violation(ErrInvalidRecord, "head", "rkey")
+	}
+	if layout == KeyLayoutExtra && keyVault != entry.Vault {
+		return "", violation(ErrInvalidRecord, "head", "vault")
+	}
+	return layout, nil
 }
 
 func validateHeadPath(head string) error {

@@ -518,6 +518,19 @@ func TestPushRendersEveryRegistryOutcomeOnACommittedPublication(t *testing.T) {
 		{status: service.MaterialRegistryMoved, want: "registry: not created"},
 		{status: service.MaterialRegistryRefused, want: "registry: refused by the provider; the publication stands"},
 		{status: service.MaterialRegistryUnknown, want: "registry: unknown"},
+		{
+			status: service.MaterialRegistryUnverified,
+			want:   "registry: not written (the existing registry does not verify",
+		},
+		{status: service.MaterialRegistryUpdated, want: "registry: updated"},
+		{
+			status: service.MaterialRegistryConflict,
+			want:   "registry: not updated (the vault, head or alias conflicts with the existing registry)",
+		},
+		{
+			status: service.MaterialRegistryCapacity,
+			want:   "registry: not updated (the registry would exceed the vault limit)",
+		},
 	}
 	for _, testCase := range cases {
 		t.Run(string(testCase.status), func(t *testing.T) {

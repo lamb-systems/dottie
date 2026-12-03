@@ -22,6 +22,10 @@ import (
 	"github.com/lamb-systems/dottie/internal/state"
 )
 
+var errExtraRegistryGrantRequired = errors.New(
+	"publishing an additional vault requires the registry grant",
+)
+
 type pushSession struct {
 	Session *atproto.Session
 }
@@ -168,7 +172,11 @@ func runPushCommand(
 	}
 	ports, err := sources(ctx, command, session)
 	if err != nil {
-		return urfave.Exit(escapeErrorMessage(pushSourceFailure(err)), 3)
+		code := 3
+		if errors.Is(err, atproto.ErrRevisionMoving) || errors.Is(err, atproto.ErrAmbiguousTransport) {
+			code = 4
+		}
+		return urfave.Exit(escapeErrorMessage(pushSourceFailure(err)), code)
 	}
 	defer ports.Close()
 	if ports.Binding.AccountDID != session.Session.DID {
@@ -358,6 +366,9 @@ func pushScopeRefusal(err error, did string) string {
 }
 
 func pushSourceFailure(err error) string {
+	if errors.Is(err, atproto.ErrRevisionMoving) || errors.Is(err, atproto.ErrAmbiguousTransport) {
+		return "push is indeterminate: the published position read did not resolve; re-run dottie push"
+	}
 	if errors.Is(err, errPublicationStoreUnsafe) {
 		return "push refused: " + errPublicationStoreUnsafe.Error() + "; it was left unchanged"
 	}
@@ -580,6 +591,38 @@ func openPublicationPushSources(
 		if err := checkPublicationStoreDirectory(directory); err != nil {
 			return publicationPushSources{}, err
 		}
+		preChecked := selection.Vault != ([32]byte{})
+		preResolved := false
+		var preLayout publication.KeyLayout
+		var preDirectory string
+		if preChecked {
+			selectedDirectory, resolveErr := publicationStateDirectory(paths, selection.Vault, session.Session.DID)
+			if resolveErr != nil {
+				return publicationPushSources{}, resolveErr
+			}
+			preDirectory = selectedDirectory
+			preLayout, preResolved, resolveErr = publicationStateKeyLayout(
+				selectedDirectory,
+				selection.Vault,
+				session.Session.DID,
+			)
+			if resolveErr != nil {
+				return publicationPushSources{}, resolveErr
+			}
+			if !preResolved {
+				preLayout, preResolved, resolveErr = publishedKeyLayoutForVault(
+					ctx,
+					command,
+					"push",
+					productionPullVaultFactory(openKeyring, env),
+					session,
+					selection.Vault,
+				)
+				if resolveErr != nil {
+					return publicationPushSources{}, resolveErr
+				}
+			}
+		}
 		store, err := state.Open(paths)
 		if err != nil {
 			return publicationPushSources{}, err
@@ -592,15 +635,45 @@ func openPublicationPushSources(
 			_ = store.Close()
 			return publicationPushSources{}, err
 		}
-		resolved, err := resolvePublicationSelection(ctx, coordinator, selection, paths, session.Session.DID)
-		if err != nil {
-			_ = store.Close()
-			return publicationPushSources{}, err
+		preShortcut := preChecked && preResolved && selection.DeviceID == ""
+		var resolved resolvedVault
+		if preShortcut {
+			resolved = resolvedVault{
+				Vault: selection.Vault, KeyLayout: preLayout, Bound: preResolved, Directory: preDirectory,
+			}
+		} else {
+			resolved, err = resolvePublicationSelection(ctx, coordinator, selection, paths, session.Session.DID)
+			if err != nil {
+				_ = store.Close()
+				return publicationPushSources{}, err
+			}
+			resolved.Directory, err = publicationStateDirectory(paths, resolved.Vault, session.Session.DID)
+			if err != nil {
+				_ = store.Close()
+				return publicationPushSources{}, err
+			}
 		}
-		resolved.Directory, err = publicationStateDirectory(paths, resolved.Vault, session.Session.DID)
-		if err != nil {
+		if preChecked {
+			resolved.KeyLayout = preLayout
+			resolved.Bound = preResolved
+		} else if !resolved.Bound {
+			resolved.KeyLayout, _, err = publishedKeyLayoutForVault(
+				ctx,
+				command,
+				"push",
+				productionPullVaultFactory(openKeyring, env),
+				session,
+				resolved.Vault,
+			)
+			if err != nil {
+				_ = store.Close()
+				return publicationPushSources{}, err
+			}
+		}
+		if resolved.KeyLayout != publication.KeyLayoutOriginal &&
+			!atproto.HasRegistryScope(session.Session.Scopes) {
 			_ = store.Close()
-			return publicationPushSources{}, err
+			return publicationPushSources{}, errExtraRegistryGrantRequired
 		}
 		if resolved.Origin == pullVaultFromAlias {
 			if err := writeResolvedVault(command, resolved); err != nil {
@@ -626,6 +699,7 @@ func openPublicationPushSources(
 		binding := publicationstate.Binding{
 			AccountDID: session.Session.DID, Backend: publicationstate.BackendPublicRepo,
 			Repository: "at://" + session.Session.DID, Vault: resolved.Vault,
+			KeyLayout: resolved.KeyLayout,
 		}
 		client, err := newAuthorizedAccountClient(keyring, env)
 		if err != nil {
@@ -664,6 +738,12 @@ func openPublicationPushSources(
 		if err != nil {
 			closeResources()
 			return publicationPushSources{}, err
+		}
+		if !resolved.Bound {
+			if _, err := adapter.ReadView(ctx); err != nil {
+				closeResources()
+				return publicationPushSources{}, err
+			}
 		}
 		reader, err := service.NewPublicationReader(service.PublicationReaderConfig{
 			Binding: binding,
@@ -759,6 +839,12 @@ func renderRegistryOutcome(outcome service.MaterialRegistryOutcome) string {
 			"; sign in again to add it); the publication stands\n"
 	case service.MaterialRegistryUnverified:
 		return "registry: not written (the existing registry does not verify, so it was left alone); the publication stands\n"
+	case service.MaterialRegistryUpdated:
+		return "registry: updated\n"
+	case service.MaterialRegistryConflict:
+		return "registry: not updated (the vault, head or alias conflicts with the existing registry); the publication stands\n"
+	case service.MaterialRegistryCapacity:
+		return "registry: not updated (the registry would exceed the vault limit); the publication stands\n"
 	case service.MaterialRegistryRefused:
 		return "registry: refused by the provider; the publication stands\n"
 	case service.MaterialRegistryUnknown:

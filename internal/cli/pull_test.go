@@ -1608,6 +1608,24 @@ func TestPullConfirmationTokenBindsTheVaultThePlanTheStateAndTheObservation(t *t
 	assert.Equal(t, token, pullApplyConfirmationToken(binding, plan, state, observation, pullApplyTargetBinding{}))
 }
 
+func TestPullConfirmationTokenBindsTheKeyLayout(t *testing.T) {
+	binding := publicationstate.Binding{
+		AccountDID: pullTestDID,
+		Backend:    publicationstate.BackendPublicRepo,
+		Vault:      [32]byte{0x62},
+	}
+	binding.Repository = "at://" + pullTestDID
+	plan := sha256.Sum256([]byte("prepared plan"))
+	state := sha256.Sum256([]byte("staged state"))
+	observation := sha256.Sum256([]byte("observed position"))
+	original := pullApplyConfirmationToken(binding, plan, state, observation, pullApplyTargetBinding{})
+	extraBinding := binding
+	extraBinding.KeyLayout = publication.KeyLayoutExtra
+	extra := pullApplyConfirmationToken(extraBinding, plan, state, observation, pullApplyTargetBinding{})
+	assert.NotEqual(t, original, extra, "the confirmation token does not bind the key layout")
+	assert.Equal(t, original, pullApplyConfirmationToken(binding, plan, state, observation, pullApplyTargetBinding{}))
+}
+
 func TestPullAcceptPositionTokenBindsTheBindingTheFloorAndTheObservedPosition(t *testing.T) {
 	binding := publicationstate.Binding{
 		AccountDID: pullTestDID,
@@ -2706,5 +2724,64 @@ func TestPullAdoptionSkipReasonNamesTheMissingContainingPath(t *testing.T) {
 			model.SelectionDirectory,
 			config.ErrSelectionRootMissing,
 		),
+	)
+}
+
+func TestOriginalLayoutPullTokensRemainByteIdentical(t *testing.T) {
+	binding := publicationstate.Binding{
+		AccountDID: pullTestDID,
+		Backend:    publicationstate.BackendPublicRepo,
+		Repository: "at://" + pullTestDID,
+		Vault:      [32]byte{0x62},
+	}
+	plan := sha256.Sum256([]byte("prepared plan"))
+	state := sha256.Sum256([]byte("staged state"))
+	observation := sha256.Sum256([]byte("observed position"))
+	assert.Equal(t,
+		"3b3cca1b3ffab54648cc47f4667f6bc5d16411af1eecdf41a7790ecb341459ba",
+		fmt.Sprintf("%x", pullApplyConfirmationToken(binding, plan, state, observation, pullApplyTargetBinding{})),
+	)
+	assert.Equal(
+		t,
+		"7ecb511ca29f9e3fe8c9392ce9768797b18d98aa9b0f4d73a63842386e597337",
+		fmt.Sprintf(
+			"%x",
+			pullAcceptPositionConfirmationToken(
+				binding,
+				3,
+				true,
+				[]byte{1, 2, 3},
+				7,
+				observation,
+				pullApplyTargetBinding{},
+			),
+		),
+	)
+	assert.Equal(
+		t,
+		"ab49cff2ebf8d49a4ef482b847de5c79cc25e90b8822b0d0f705fad11726d2dd",
+		fmt.Sprintf(
+			"%x",
+			pullAdoptionConfirmationToken(binding, 3, true, []byte{1, 2, 3}, 7, &pullApplyTargetAdoption{}),
+		),
+	)
+	extra := binding
+	extra.KeyLayout = publication.KeyLayoutExtra
+	assert.NotEqual(
+		t,
+		pullAcceptPositionConfirmationToken(
+			binding,
+			3,
+			true,
+			[]byte{1, 2, 3},
+			7,
+			observation,
+			pullApplyTargetBinding{},
+		),
+		pullAcceptPositionConfirmationToken(extra, 3, true, []byte{1, 2, 3}, 7, observation, pullApplyTargetBinding{}),
+	)
+	assert.NotEqual(t,
+		pullAdoptionConfirmationToken(binding, 3, true, []byte{1, 2, 3}, 7, &pullApplyTargetAdoption{}),
+		pullAdoptionConfirmationToken(extra, 3, true, []byte{1, 2, 3}, 7, &pullApplyTargetAdoption{}),
 	)
 }

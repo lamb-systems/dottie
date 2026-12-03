@@ -42,11 +42,14 @@ type joinGatePreflight struct {
 	transport atproto.Transport
 }
 
-func (port joinGatePreflight) Preflight(ctx context.Context) error {
-	return atproto.CheckNoDottiePublication(ctx, atproto.RevisionReader{
+func (port joinGatePreflight) Preflight(
+	ctx context.Context,
+	vault [32]byte,
+) (publication.KeyLayout, error) {
+	return atproto.PreflightPublicationLayout(ctx, atproto.RevisionReader{
 		Transport: port.transport, DIDDocumentID: port.identity.DIDDocumentID,
 		VerificationMethods: append([]atproto.VerificationMethod(nil), port.identity.VerificationMethods...),
-	}, port.transport, port.identity.DID)
+	}, port.transport, port.identity.DID, vault)
 }
 
 type joinGateMachine struct {
@@ -524,9 +527,11 @@ func TestJoinGateExplicitVaultOverridesThePublishedHead(t *testing.T) {
 	require.Equal(t, 3, code)
 	assert.Equal(t, "pull: unreadable (vault)\n", stdout)
 	assert.Contains(t, stderr, "the provider position cannot be read or validated")
-	assert.Zero(t, gate.vaultReads, "an explicit --vault still read the published vault")
+	assert.Equal(t, 1, gate.vaultReads, "an explicit --vault read the published registry for its layout")
 	_, statErr := os.Lstat(gate.b.trackedPath())
-	assert.ErrorIs(t, statErr, os.ErrNotExist, "the refused pull applied a target file")
+	require.ErrorIs(t, statErr, os.ErrNotExist, "the refused pull applied a target file")
+	_, bindingErr := publicationstate.ReadBinding(gate.b.paths.PublicationStateDir())
+	assert.Error(t, bindingErr, "the refused explicit pull left a durable binding")
 }
 
 func TestJoinGateNewcomerRefusesAnAccountWithNoPublication(t *testing.T) {
@@ -568,5 +573,5 @@ func TestJoinGateStoredBindingThatDiffersFromThePublishedHeadRefuses(t *testing.
 		"the fixture wrote the published vault instead of the differing one",
 	)
 	_, statErr := os.Lstat(gate.b.trackedPath())
-	assert.ErrorIs(t, statErr, os.ErrNotExist, "the refused pull applied a target file")
+	require.ErrorIs(t, statErr, os.ErrNotExist, "the refused pull applied a target file")
 }

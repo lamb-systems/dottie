@@ -565,6 +565,7 @@ func runSyncCommand(
 	binding := publicationstate.Binding{
 		AccountDID: did.String(), Backend: publicationstate.BackendPublicRepo,
 		Repository: "at://" + did.String(), Vault: vault.Vault,
+		KeyLayout: vault.KeyLayout,
 	}
 	inspection, err := publicationstate.Inspect(ctx, vault.Directory, binding)
 	if err != nil {
@@ -648,6 +649,7 @@ func runSyncCommand(
 		previews,
 		command,
 		binding,
+		vault,
 		view,
 		preparation.Material.Base,
 		preparation.Material.Remote,
@@ -1124,6 +1126,12 @@ func syncPublicationID(
 	hash.Write([]byte(binding.Repository))
 	hash.Write([]byte{0})
 	hash.Write(binding.Vault[:])
+	if binding.KeyLayout != publication.KeyLayoutOriginal {
+		var layoutLength [4]byte
+		binary.BigEndian.PutUint32(layoutLength[:], uint32(len(binding.KeyLayout)))
+		hash.Write(layoutLength[:])
+		hash.Write([]byte(binding.KeyLayout))
+	}
 	hash.Write(position.RecordCID)
 	hash.Write([]byte{0})
 	hash.Write([]byte(position.SnapshotKey))
@@ -1165,6 +1173,7 @@ func prepareSyncPushIdentity(
 	previews syncPushPreviewFactory,
 	command *urfave.Command,
 	binding publicationstate.Binding,
+	vault resolvedVault,
 	view publicationstate.SuppliedRepositoryView,
 	floor, remote model.Snapshot,
 	viewDigest [32]byte,
@@ -1178,8 +1187,8 @@ func prepareSyncPushIdentity(
 		)
 	}
 	defer preview.Close()
-	directory := ""
-	if preview.Paths.StateHome != "" {
+	directory := vault.Directory
+	if vault.Origin == pullVaultFromBinding {
 		resolved, resolveErr := resolvePublicationSelection(
 			ctx,
 			preview.Coordinator,
@@ -1196,7 +1205,15 @@ func prepareSyncPushIdentity(
 				3,
 			)
 		}
-		directory = resolved.Directory
+		if resolved.Directory != "" {
+			directory = resolved.Directory
+		}
+	}
+	if vault.Vault != binding.Vault {
+		return syncPushIdentity{}, urfave.Exit(
+			"sync refused: the push half resolves a different local vault; nothing was changed",
+			3,
+		)
 	}
 	review, _, guard, err := preview.Reviews.Acquire(ctx)
 	if err != nil {
@@ -1312,6 +1329,9 @@ func syncConfirmationToken(
 	writeField(string(binding.Backend))
 	writeField(binding.Repository)
 	_, _ = digest.Write(binding.Vault[:])
+	if binding.KeyLayout != publication.KeyLayoutOriginal {
+		writeField(string(binding.KeyLayout))
+	}
 	_, _ = digest.Write(plan[:])
 	_, _ = digest.Write(stateToken[:])
 	_, _ = digest.Write(observationDigest[:])
@@ -1350,6 +1370,9 @@ func syncViewDigest(view publicationstate.SuppliedRepositoryView) [32]byte {
 	writeField(string(view.Origin.Backend))
 	writeField(view.Origin.Repository)
 	_, _ = digest.Write(view.Origin.Vault[:])
+	if view.Origin.KeyLayout != publication.KeyLayoutOriginal {
+		writeField(string(view.Origin.KeyLayout))
+	}
 	writeField(string(view.Scope))
 	writeField(view.SuppliedContext.RepositoryRevision)
 	_, _ = digest.Write(view.SuppliedContext.RepositoryDigest)

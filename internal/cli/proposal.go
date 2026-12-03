@@ -37,6 +37,69 @@ type proposalBindingFile struct {
 	Backend    string `json:"backend"`
 	Repository string `json:"repository"`
 	Vault      string `json:"vault"`
+	Layout     string `json:"layout,omitempty"`
+}
+
+func (binding *proposalBindingFile) UnmarshalJSON(data []byte) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	token, err := decoder.Token()
+	if err != nil {
+		return errProposalRecordInvalid
+	}
+	if delim, ok := token.(json.Delim); !ok || delim != '{' {
+		return errProposalRecordInvalid
+	}
+	seen := make(map[string]struct{}, 5)
+	for decoder.More() {
+		keyToken, err := decoder.Token()
+		if err != nil {
+			return errProposalRecordInvalid
+		}
+		key, ok := keyToken.(string)
+		if !ok {
+			return errProposalRecordInvalid
+		}
+		if _, exists := seen[key]; exists {
+			return errProposalRecordInvalid
+		}
+		seen[key] = struct{}{}
+		switch key {
+		case "account_did":
+			err = decoder.Decode(&binding.AccountDID)
+		case "backend":
+			err = decoder.Decode(&binding.Backend)
+		case "repository":
+			err = decoder.Decode(&binding.Repository)
+		case "vault":
+			err = decoder.Decode(&binding.Vault)
+		case "layout":
+			var raw json.RawMessage
+			if err = decoder.Decode(&raw); err == nil {
+				if bytes.Equal(raw, []byte("null")) {
+					return errProposalRecordInvalid
+				}
+				var value string
+				if err = json.Unmarshal(raw, &value); err == nil {
+					if value == "" {
+						return errProposalRecordInvalid
+					}
+					binding.Layout = value
+				}
+			}
+		default:
+			return errProposalRecordInvalid
+		}
+		if err != nil {
+			return errProposalRecordInvalid
+		}
+	}
+	if _, err := decoder.Token(); err != nil {
+		return errProposalRecordInvalid
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return errProposalRecordInvalid
+	}
+	return nil
 }
 
 type proposalRecordFile struct {
@@ -74,6 +137,7 @@ func encodeProposalRecord(record service.PublicationProposalRecord) ([]byte, err
 		Binding: proposalBindingFile{
 			AccountDID: record.Binding.AccountDID, Backend: string(record.Binding.Backend),
 			Repository: record.Binding.Repository, Vault: hex.EncodeToString(record.Binding.Vault[:]),
+			Layout: string(record.Binding.KeyLayout),
 		},
 		DatabaseID:         hex.EncodeToString(record.DatabaseID[:]),
 		Generation:         record.Generation,
@@ -125,11 +189,14 @@ func decodeProposalRecord(encoded []byte) (service.PublicationProposalRecord, er
 	if err != nil {
 		return service.PublicationProposalRecord{}, errProposalRecordInvalid
 	}
+	if layout := publication.KeyLayout(file.Binding.Layout); !layout.Valid() {
+		return service.PublicationProposalRecord{}, errProposalRecordInvalid
+	}
 	record := service.PublicationProposalRecord{
 		Version: file.Version,
 		Binding: publicationstate.Binding{
 			AccountDID: file.Binding.AccountDID, Backend: publicationstate.Backend(file.Binding.Backend),
-			Repository: file.Binding.Repository,
+			Repository: file.Binding.Repository, KeyLayout: publication.KeyLayout(file.Binding.Layout),
 		},
 		Generation:    file.Generation,
 		FloorRevision: file.FloorRevision,

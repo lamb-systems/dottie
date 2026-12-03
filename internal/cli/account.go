@@ -15,6 +15,7 @@ import (
 
 	"github.com/lamb-systems/dottie/internal/platform"
 	"github.com/lamb-systems/dottie/internal/publication"
+	"github.com/lamb-systems/dottie/internal/publicationstate"
 	"github.com/lamb-systems/dottie/internal/remote/atproto"
 	"github.com/lamb-systems/dottie/internal/service"
 	"github.com/lamb-systems/dottie/internal/state"
@@ -27,8 +28,9 @@ type accountKeyring interface {
 type accountKeyringFactory func() (accountKeyring, error)
 
 type bootstrapCoordinator interface {
-	PreflightVault(context.Context) error
+	PreflightVault(context.Context, [32]byte) (publication.KeyLayout, error)
 	InitializeVault(context.Context, service.BootstrapRequest) (service.BootstrapResult, error)
+	VaultSelections(context.Context) ([]state.VaultSelection, error)
 }
 
 type bootstrapFactory func(context.Context, *urfave.Command) (bootstrapCoordinator, func(), error)
@@ -133,10 +135,28 @@ func newAccountCommandWithFactories(
 				return urfave.Exit("cannot prepare authenticated bootstrap provider", 1)
 			}
 			defer closeResources()
-			if err := coordinator.PreflightVault(ctx); err != nil {
+			vault, err := service.MintVaultIdentity(command.String("vault-name"))
+			if err != nil {
+				return urfave.Exit("account bootstrap could not mint a local vault identity", 1)
+			}
+			layout, err := coordinator.PreflightVault(ctx, vault)
+			if err != nil {
+				if errors.Is(err, atproto.ErrDottieVaultPresent) {
+					return urfave.Exit(
+						"account bootstrap refused: this vault fingerprint is already published",
+						3,
+					)
+				}
 				if errors.Is(err, atproto.ErrDottiePublicationPresent) {
 					return urfave.Exit(
-						"account bootstrap requires an account with no existing Dottie publication; this account already holds one",
+						"account bootstrap requires an account with no existing legacy Dottie publication; this account already holds one",
+						3,
+					)
+				}
+				if errors.Is(err, atproto.ErrDottieRegistryGrantRequired) {
+					return urfave.Exit(
+						"account bootstrap refused: an additional vault requires the "+publication.RegistryNSID+
+							" grant; sign in again with that scope; nothing was changed",
 						3,
 					)
 				}
@@ -145,12 +165,31 @@ func newAccountCommandWithFactories(
 					3,
 				)
 			}
+			if layout == publication.KeyLayoutOriginal {
+				paths, resolveErr := platform.Resolve(sessionOptions.env)
+				if resolveErr != nil {
+					return urfave.Exit("account bootstrap could not inspect the local publication state", 1)
+				}
+				pending, pendingErr := otherOriginalBinding(ctx, coordinator, paths, command.String("did"), vault)
+				if pendingErr != nil {
+					return urfave.Exit("account bootstrap could not inspect the local publication state", 1)
+				}
+				if pending {
+					return urfave.Exit(
+						"account bootstrap refused: this account already has an unpublished original vault; "+
+							"publish it before bootstrapping another; nothing was changed",
+						3,
+					)
+				}
+			}
 			alias, fromName, aliasErr := bootstrapAlias(command)
 			if aliasErr != nil {
 				return aliasErr
 			}
 			result, initializeErr := coordinator.InitializeVault(ctx, service.BootstrapRequest{
 				VaultName:     command.String("vault-name"),
+				Vault:         vault,
+				KeyLayout:     layout,
 				DeviceID:      command.String("device-id"),
 				Alias:         alias,
 				AliasFromName: fromName,
@@ -170,6 +209,20 @@ func newAccountCommandWithFactories(
 			}
 			if result.Outcome != service.BootstrapLocalIdentityRecorded {
 				return urfave.Exit("bootstrap did not record the local vault identity", 4)
+			}
+			paths, err := platform.Resolve(sessionOptions.env)
+			if err == nil {
+				err = recordBootstrapBinding(paths, result.Vault, layout, command.String("did"))
+			}
+			if err != nil {
+				_ = writeCommandOutput(command, renderBootstrapOutcome(result))
+				return urfave.Exit(
+					fmt.Sprintf(
+						"bootstrap recorded the local vault selection %x but could not record its publication binding; nothing was published",
+						result.Vault,
+					),
+					4,
+				)
 			}
 			return writeCommandOutput(command, renderBootstrapOutcome(result))
 		},
@@ -205,6 +258,60 @@ func newAccountCommandWithFactories(
 		*exitCode = code
 	}
 	return root
+}
+
+func otherOriginalBinding(
+	ctx context.Context,
+	coordinator bootstrapCoordinator,
+	paths platform.Paths,
+	did string,
+	vault [32]byte,
+) (bool, error) {
+	directories, err := publicationstate.ReadBindingDirectories(paths.PublicationStateDir())
+	if err != nil {
+		return false, err
+	}
+	bindings := make(map[[32]byte]publicationstate.Binding, len(directories))
+	for _, directory := range directories {
+		bindings[directory.Binding.Vault] = directory.Binding
+	}
+	selections, err := coordinator.VaultSelections(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, selection := range selections {
+		if selection.AccountDID != did || selection.Vault == vault {
+			continue
+		}
+		binding, bound := bindings[selection.Vault]
+		if !bound || binding.KeyLayout == publication.KeyLayoutOriginal {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func recordBootstrapBinding(
+	paths platform.Paths,
+	vault [32]byte,
+	layout publication.KeyLayout,
+	did string,
+) error {
+	directory, err := publicationStateDirectory(paths, vault, did)
+	if err != nil {
+		return publicationStateDirectoryFailure("bootstrap", err)
+	}
+	store, err := openPublicationPositionStore(directory, publicationstate.Binding{
+		AccountDID: did,
+		Backend:    publicationstate.BackendPublicRepo,
+		Repository: "at://" + did,
+		Vault:      vault,
+		KeyLayout:  layout,
+	})
+	if err != nil {
+		return err
+	}
+	return store.Close()
 }
 
 func productionBootstrapFactory(openKeyring accountKeyringFactory, env func(string) string) bootstrapFactory {
@@ -263,9 +370,12 @@ func productionBootstrapFactory(openKeyring accountKeyringFactory, env func(stri
 			return nil, func() {}, err
 		}
 		transport := atproto.NewATClientTransport(api)
-		port := sessionGenesisPreflight{identity: identity, transport: transport}
+		port := sessionGenesisPreflight{
+			identity: identity, transport: transport,
+			registryGranted: atproto.HasRegistryScope(session.Scopes),
+		}
 		coordinator, err := service.NewCoordinator(service.Dependencies{
-			State: store, GenesisPreflight: port,
+			State: store, GenesisPreflight: port, Paths: paths,
 			Clock: time.Now,
 		})
 		if err != nil {
@@ -277,18 +387,29 @@ func productionBootstrapFactory(openKeyring accountKeyringFactory, env func(stri
 }
 
 type sessionGenesisPreflight struct {
-	identity  atproto.Identity
-	transport atproto.Transport
+	identity        atproto.Identity
+	transport       atproto.Transport
+	registryGranted bool
 }
 
-func (port sessionGenesisPreflight) Preflight(ctx context.Context) error {
+func (port sessionGenesisPreflight) Preflight(
+	ctx context.Context,
+	vault [32]byte,
+) (publication.KeyLayout, error) {
 	if port.transport == nil || !discoveredIdentityUsable(port.identity) {
-		return errors.New("authenticated genesis provider wiring is unavailable")
+		return "", errors.New("authenticated genesis provider wiring is unavailable")
 	}
-	return atproto.CheckNoDottiePublication(ctx, atproto.RevisionReader{
+	layout, err := atproto.PreflightPublicationLayout(ctx, atproto.RevisionReader{
 		Transport: port.transport, Budgets: atproto.DefaultBudgets(), DIDDocumentID: port.identity.DIDDocumentID,
 		VerificationMethods: append([]atproto.VerificationMethod(nil), port.identity.VerificationMethods...),
-	}, port.transport, port.identity.DID)
+	}, port.transport, port.identity.DID, vault)
+	if err != nil {
+		return "", err
+	}
+	if layout == publication.KeyLayoutExtra && !port.registryGranted {
+		return "", atproto.ErrDottieRegistryGrantRequired
+	}
+	return layout, nil
 }
 
 func renderBootstrapOutcome(result service.BootstrapResult) string {

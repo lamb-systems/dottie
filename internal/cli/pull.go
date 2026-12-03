@@ -287,28 +287,55 @@ func runPullCommand(
 	binding := publicationstate.Binding{
 		AccountDID: did.String(), Backend: publicationstate.BackendPublicRepo,
 		Repository: "at://" + did.String(), Vault: vault.Vault,
+		KeyLayout: vault.KeyLayout,
+	}
+	var remote pullRemote
+	var view publicationstate.SuppliedRepositoryView
+	preflight := !vault.Bound && (vault.Origin == "" || vault.Origin == pullVaultFromAlias)
+	if preflight {
+		remote, err = remotes(ctx, command, session, binding)
+		if err != nil {
+			return urfave.Exit(pullRemoteFailure(err), 3)
+		}
+		view, err = remote.Reader.ReadView(ctx)
+		if err != nil {
+			remote.Close()
+			return pullViewFailure(command, err)
+		}
 	}
 	store, err := openPublicationPositionStore(vault.Directory, binding)
 	if err != nil {
+		if preflight {
+			remote.Close()
+		}
 		return pullProvisionRefusal(command, err)
 	}
 	if err := store.Close(); err != nil {
+		if preflight {
+			remote.Close()
+		}
 		return pullProvisionRefusal(command, err)
 	}
 	inspection, err := publicationstate.Inspect(ctx, vault.Directory, binding)
 	if err != nil {
+		if preflight {
+			remote.Close()
+		}
 		writeRebuildRequiredHint(command, err, vault.Directory)
 		return pullUnreadableExit(command, pullStoreReason(err))
 	}
-	remote, err := remotes(ctx, command, session, binding)
-	if err != nil {
-		return urfave.Exit(pullRemoteFailure(err), 3)
+	if !preflight {
+		remote, err = remotes(ctx, command, session, binding)
+		if err != nil {
+			return urfave.Exit(pullRemoteFailure(err), 3)
+		}
+		view, err = remote.Reader.ReadView(ctx)
+		if err != nil {
+			remote.Close()
+			return pullViewFailure(command, err)
+		}
 	}
 	defer remote.Close()
-	view, err := remote.Reader.ReadView(ctx)
-	if err != nil {
-		return pullViewFailure(command, err)
-	}
 	finding := pullFinding{Kind: pullFindingFirstUse}
 	if inspection.Present {
 		finding = comparePullPosition(inspection.Floor, view)
@@ -2134,6 +2161,9 @@ func pullApplyConfirmationToken(
 	writeField(string(binding.Backend))
 	writeField(binding.Repository)
 	_, _ = digest.Write(binding.Vault[:])
+	if binding.KeyLayout != publication.KeyLayoutOriginal {
+		writeField(string(binding.KeyLayout))
+	}
 	_, _ = digest.Write(plan[:])
 	_, _ = digest.Write(stateToken[:])
 	_, _ = digest.Write(observationDigest[:])
@@ -2165,6 +2195,9 @@ func pullAcceptPositionConfirmationToken(
 	writeField(string(binding.Backend))
 	writeField(binding.Repository)
 	_, _ = digest.Write(binding.Vault[:])
+	if binding.KeyLayout != publication.KeyLayoutOriginal {
+		writeField(string(binding.KeyLayout))
+	}
 	binary.BigEndian.PutUint64(scratch[:], floorRevision)
 	_, _ = digest.Write(scratch[:])
 	if present {
@@ -2205,6 +2238,9 @@ func pullAdoptionConfirmationToken(
 	writeField(string(binding.Backend))
 	writeField(binding.Repository)
 	_, _ = digest.Write(binding.Vault[:])
+	if binding.KeyLayout != publication.KeyLayoutOriginal {
+		writeField(string(binding.KeyLayout))
+	}
 	binary.BigEndian.PutUint64(scratch[:], floorRevision)
 	_, _ = digest.Write(scratch[:])
 	if present {

@@ -28,13 +28,15 @@ type PublicationRegistryConfig struct {
 }
 
 type PublishedRegistry struct {
-	Status RegistryStatus
-	Vaults []publication.RegistryEntry
+	Status  RegistryStatus
+	Vaults  []publication.RegistryEntry
+	Default [32]byte
 }
 
 type PublishedVault struct {
-	Vault    [32]byte
-	Registry PublishedRegistry
+	Vault     [32]byte
+	KeyLayout publication.KeyLayout
+	Registry  PublishedRegistry
 }
 
 func ReadPublishedRegistry(ctx context.Context, config PublicationRegistryConfig) (PublishedRegistry, error) {
@@ -55,19 +57,50 @@ func ResolvePublishedVault(ctx context.Context, config PublicationRegistryConfig
 		return PublishedVault{}, err
 	}
 	if registry.Status == RegistryVerified {
-		if len(registry.Vaults) != 1 {
-			return PublishedVault{}, atprotoMaterialRefusal(ErrATProtoMaterialView, "registry_vaults", nil)
+		heads, _, err := atprotoMaterialHeads(revision)
+		if err != nil {
+			return PublishedVault{}, err
 		}
-		return PublishedVault{Vault: registry.Vaults[0].Vault, Registry: registry}, nil
+		if registry.Default != ([32]byte{}) {
+			_, selfPresent := heads[publication.HeadRKeySelf]
+			for _, entry := range registry.Vaults {
+				if entry.Vault != registry.Default {
+					continue
+				}
+				layout, layoutErr := publication.RegistryEntryLayout(entry)
+				if layoutErr != nil {
+					return PublishedVault{}, atprotoMaterialRefusal(ErrATProtoMaterialView, "registry_head", layoutErr)
+				}
+				if layout == publication.KeyLayoutExtra && !selfPresent {
+					return PublishedVault{Registry: registry}, nil
+				}
+				return PublishedVault{Vault: entry.Vault, KeyLayout: layout, Registry: registry}, nil
+			}
+			return PublishedVault{}, atprotoMaterialRefusal(ErrATProtoMaterialView, "registry_default", nil)
+		}
+		if len(registry.Vaults) != 1 || len(heads) != 1 {
+			return PublishedVault{Registry: registry}, nil
+		}
+		entry := registry.Vaults[0]
+		layout, err := publication.RegistryEntryLayout(entry)
+		if err != nil {
+			return PublishedVault{}, atprotoMaterialRefusal(ErrATProtoMaterialView, "registry_head", err)
+		}
+		return PublishedVault{Vault: entry.Vault, KeyLayout: layout, Registry: registry}, nil
 	}
-	head, _, present, err := atprotoMaterialHead(revision)
+	head, present, ambiguous, err := atprotoMaterialPublishedFallback(revision)
 	if err != nil {
 		return PublishedVault{}, err
+	}
+	if ambiguous {
+		return PublishedVault{Registry: registry}, nil
 	}
 	if !present {
 		return PublishedVault{}, ErrPublicationHeadAbsent
 	}
-	return PublishedVault{Vault: head.Vault, Registry: registry}, nil
+	return PublishedVault{
+		Vault: head.Vault, KeyLayout: publication.KeyLayoutOriginal, Registry: registry,
+	}, nil
 }
 
 func readPublicationRevision(ctx context.Context, config PublicationRegistryConfig) (*atproto.Revision, error) {
@@ -100,5 +133,5 @@ func publishedRegistryFromRevision(
 	if !present {
 		return PublishedRegistry{Status: RegistryAbsent}, nil
 	}
-	return PublishedRegistry{Status: RegistryVerified, Vaults: record.Vaults}, nil
+	return PublishedRegistry{Status: RegistryVerified, Vaults: record.Vaults, Default: record.Default}, nil
 }

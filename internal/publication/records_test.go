@@ -783,7 +783,7 @@ func TestV2SchemasMatchTheCodecContract(t *testing.T) {
 	assert.Equal(t, "record", snapshot.Defs["main"].Type)
 	assert.Equal(t, "any", snapshot.Defs["main"].Key)
 	assert.Equal(t, "record", head.Defs["main"].Type)
-	assert.Equal(t, "literal:self", head.Defs["main"].Key)
+	assert.Equal(t, "any", head.Defs["main"].Key)
 	assert.Equal(t, "record", registry.Defs["main"].Type)
 	assert.Equal(t, "literal:self", registry.Defs["main"].Key)
 	assert.Equal(
@@ -793,7 +793,7 @@ func TestV2SchemasMatchTheCodecContract(t *testing.T) {
 	)
 	assert.Equal(
 		t,
-		[]string{"schemaVersion", "vaults"},
+		[]string{"default", "schemaVersion", "vaults"},
 		sortedPropertyKeys(registry.Defs["main"].Record.Properties),
 	)
 	assert.Equal(
