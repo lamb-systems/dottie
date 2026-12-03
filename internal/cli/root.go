@@ -22,7 +22,7 @@ Usage:
   dottie targets categories
   dottie plan --from FILE [--json]
   dottie status
-  dottie position status [--did DID | --handle HANDLE] [--vault HEX]
+  dottie position status [--did DID | --handle HANDLE] [--vault ID]
   dottie push [--did DID | --handle HANDLE] [--vault HEX] [--device-id ID] [--confirm HEX | --non-interactive]
   dottie pull [--did DID | --handle HANDLE] [--vault HEX] [--settings ID=(CATEGORY[,CATEGORY] | @PRESET)]... [--confirm HEX | --non-interactive]
   dottie sync [--did DID | --handle HANDLE] [--vault HEX] [--confirm HEX]

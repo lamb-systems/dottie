@@ -325,7 +325,8 @@ func runPullCommand(
 		return nil
 	}
 	planRequest := pullApplyPlanRequest{
-		Command: command, Binding: binding, Vault: vault.Vault, Floor: inspection.Floor, Present: inspection.Present,
+		Command: command, Binding: binding, Vault: vault.Vault, Directory: vault.Directory,
+		Floor: inspection.Floor, Present: inspection.Present,
 		View: view, Remote: remote, Confirmation: confirmation, Confirmed: command.IsSet("confirm"),
 		NonInteractive: nonInteractive,
 		AcceptPosition: !inspection.Present || finding.Kind == pullFindingDiverges,
@@ -385,6 +386,10 @@ func pullProvisionRefusal(command *urfave.Command, err error) error {
 		reason = pullReasonStoreUnsafe
 	case errors.Is(err, errPublicationStoreCreation):
 		reason = pullReasonIO
+	case errors.Is(err, errPublicationStoreName), errors.Is(err, errContestedVault):
+		reason = pullReasonPosition
+	case errors.Is(err, errPublicationStateResidue):
+		reason = pullReasonPosition
 	default:
 		var storeFailure publicationStoreFailure
 		if errors.As(err, &storeFailure) {
@@ -467,6 +472,7 @@ type pullApplyPlanRequest struct {
 	Command        *urfave.Command
 	Binding        publicationstate.Binding
 	Vault          [32]byte
+	Directory      string
 	Floor          publicationstate.Floor
 	Present        bool
 	View           publicationstate.SuppliedRepositoryView
@@ -531,6 +537,9 @@ func preparePullApply(
 			3,
 		)
 	}
+	if input.Directory != "" {
+		sources.StateDir = input.Directory
+	}
 	preparation := pullApplyPreparation{Sources: sources}
 	if len(sources.Configuration.Targets) == 0 && input.Present {
 		return preparation, pullLiveJournalRefusal(input, sources)
@@ -573,7 +582,7 @@ func preparePullApply(
 			" refused: no target is configured and the published position names none to adopt; " +
 			"run dottie targets add or pass --settings; nothing was changed"
 		if live, liveErr := publicationstate.LiveJournalRows(
-			sources.Paths.PublicationStateDir(),
+			sources.stateDir(),
 		); liveErr == nil &&
 			live > 0 {
 			reason += "; an interrupted apply is still recorded there and needs a configured target to resolve it"
@@ -710,7 +719,7 @@ func preparePullApply(
 			return preparation, nil
 		}
 		staged, err := service.StagePublicationAccept(ctx, service.PublicationAcceptStageRequest{
-			Directory: sources.Paths.PublicationStateDir(), Binding: input.Binding,
+			Directory: sources.stateDir(), Binding: input.Binding,
 			FloorRevision: input.Floor.Revision, Observation: observation,
 			Payloads: material.Payloads, Entries: material.Entries,
 		})
@@ -741,7 +750,7 @@ func preparePullApply(
 		return preparation, nil
 	}
 	staged, err := service.StagePublicationAccept(ctx, service.PublicationAcceptStageRequest{
-		Directory: sources.Paths.PublicationStateDir(), Binding: input.Binding,
+		Directory: sources.stateDir(), Binding: input.Binding,
 		FloorRevision: input.Floor.Revision, Observation: observation,
 		Payloads: material.Payloads, Entries: material.Entries,
 	})
@@ -2666,7 +2675,7 @@ func renderPullSettingsReport(report service.PublicationSettingsReport) string {
 }
 
 func pullLiveJournalRefusal(input pullApplyPlanRequest, sources pullApplySources) error {
-	live, err := publicationstate.LiveJournalRows(sources.Paths.PublicationStateDir())
+	live, err := publicationstate.LiveJournalRows(sources.stateDir())
 	if err != nil {
 		return urfave.Exit(
 			input.label()+" refused: the apply journal cannot be read; nothing was changed", 3,

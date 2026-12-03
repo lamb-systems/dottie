@@ -147,9 +147,10 @@ storage.
 
 Dottie has no log facility. Routine status, read, push, pull, sync and position output omits file
 contents, setting values, private keys, session material, relative entry locators and absolute
-home/config/cache/data/temp roots. The account DID appears only in the resolved-account line that a
-run without `--did` or `--handle` prints. Provider error text is reduced to a closed refusal-code
-allowlist and a fixed unknown label before it can reach output.
+home/config/cache/data/temp roots. The account DID appears in the resolved-account line that a run
+without `--did` or `--handle` prints, and in `dottie status` only when more than one account has a
+recorded vault. Provider error text is reduced to a closed refusal-code allowlist and a fixed unknown
+label before it can reach output.
 
 Discovery reads the registry record when the session holds the `repo:` grant for
 `systems.lamb.dottie.vaultRegistryV2`, and falls back to the single head at `self` when it does not.
@@ -227,6 +228,13 @@ Local state is plaintext on disk. The publication position database, the apply j
 preimage backups and captured payloads are readable by anyone who can read the state directory. Local
 filesystem access is equivalent to reading that material. The OAuth session lives in Secret Service,
 which protects a key at rest, not a running process.
+
+Publication state is kept in one directory per vault. The first vault uses
+`<state>/dottie/publication-state`; a later vault uses
+`<state>/dottie/publication-state/<64-hex fingerprint>`. Existing root stores are not moved. A
+directory is selected only when it is a private `0700` directory owned by the current user, and a
+root that holds unresolved state without a readable binding is refused rather than reassigned to a
+different vault; keep it as evidence and move it aside yourself when it is no longer needed.
 
 ## Authorities
 

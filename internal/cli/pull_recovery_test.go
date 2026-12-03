@@ -32,6 +32,14 @@ func interruptedApplyRow(
 
 	require.NoError(t, os.MkdirAll(directory, 0o700))
 	require.NoError(t, os.Chmod(directory, 0o700))
+	store, err := publicationstate.Open(directory, publicationstate.Binding{
+		AccountDID: pullTestDID,
+		Backend:    publicationstate.BackendPublicRepo,
+		Repository: "at://" + pullTestDID,
+		Vault:      [32]byte{0x62},
+	})
+	require.NoError(t, err)
+	require.NoError(t, store.Close())
 	journal, err := publicationstate.OpenJournal(directory)
 	require.NoError(t, err)
 	preimage := publicationstate.ObservedJournalFile([]byte("before"))

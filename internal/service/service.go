@@ -57,6 +57,8 @@ type VaultSelection struct {
 	DeviceID   string
 	Alias      string
 	AccountDID string
+	Backend    string
+	Layout     string
 }
 
 type SettingRef struct {
@@ -106,9 +108,11 @@ const (
 )
 
 type Status struct {
-	Vaults       []VaultSelection
-	AdoptedVault [32]byte
-	Targets      []TargetStatus
+	Vaults         []VaultSelection
+	AdoptedVault   [32]byte
+	AdoptedBackend string
+	AdoptedLayout  string
+	Targets        []TargetStatus
 }
 
 type TargetStatus struct {

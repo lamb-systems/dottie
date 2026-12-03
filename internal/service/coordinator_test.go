@@ -141,3 +141,72 @@ func TestVaultSelectionRequiresExplicitChoiceWhenAmbiguous(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, VaultSelection{Vault: [32]byte{2}, DeviceID: "device-b"}, selected)
 }
+
+func TestVaultSelectionScopesTheNoSelectorBranchByAccount(t *testing.T) {
+	store := openCoordinatorState(t)
+	coordinator, err := NewCoordinator(Dependencies{Config: &memoryConfig{value: config.Default()}, State: store})
+	require.NoError(t, err)
+	ctx := context.Background()
+	require.NoError(t, store.PutVaultSelection(ctx, state.VaultSelection{
+		Vault: [32]byte{1}, DeviceID: "device-a", RecordedAt: 1, AccountDID: "did:plc:one",
+	}))
+	require.NoError(t, store.PutVaultSelection(ctx, state.VaultSelection{
+		Vault: [32]byte{2}, DeviceID: "device-b", RecordedAt: 2, AccountDID: "did:plc:two",
+	}))
+
+	first, err := coordinator.selectVault(ctx, VaultSelection{AccountDID: "did:plc:one"})
+	require.NoError(t, err)
+	assert.Equal(t, [32]byte{1}, first.Vault)
+
+	second, err := coordinator.selectVault(ctx, VaultSelection{AccountDID: "did:plc:two"})
+	require.NoError(t, err)
+	assert.Equal(t, [32]byte{2}, second.Vault)
+
+	_, err = coordinator.selectVault(ctx, VaultSelection{})
+	require.ErrorIs(t, err, ErrAmbiguousVaultSelection)
+}
+
+func TestVaultSelectionScopesTheExplicitBranchByAccount(t *testing.T) {
+	store := openCoordinatorState(t)
+	coordinator, err := NewCoordinator(Dependencies{Config: &memoryConfig{value: config.Default()}, State: store})
+	require.NoError(t, err)
+	ctx := context.Background()
+	vault := [32]byte{3}
+	require.NoError(t, store.PutVaultSelection(ctx, state.VaultSelection{
+		Vault: vault, DeviceID: "device-a", RecordedAt: 1, AccountDID: "did:plc:one",
+	}))
+	require.NoError(t, store.PutVaultSelection(ctx, state.VaultSelection{
+		Vault: vault, DeviceID: "device-b", RecordedAt: 2, AccountDID: "did:plc:two",
+	}))
+
+	first, err := coordinator.selectVault(ctx, VaultSelection{Vault: vault, AccountDID: "did:plc:one"})
+	require.NoError(t, err)
+	assert.Equal(t, "device-a", first.DeviceID)
+
+	second, err := coordinator.selectVault(ctx, VaultSelection{Vault: vault, AccountDID: "did:plc:two"})
+	require.NoError(t, err)
+	assert.Equal(t, "device-b", second.DeviceID)
+
+	_, err = coordinator.selectVault(ctx, VaultSelection{Vault: vault})
+	require.ErrorIs(t, err, ErrAmbiguousVaultSelection)
+}
+
+func TestVaultSelectionFallsBackToLegacyUnscopedSelections(t *testing.T) {
+	store := openCoordinatorState(t)
+	coordinator, err := NewCoordinator(Dependencies{Config: &memoryConfig{value: config.Default()}, State: store})
+	require.NoError(t, err)
+	ctx := context.Background()
+	require.NoError(t, store.PutVaultSelection(ctx, state.VaultSelection{
+		Vault: [32]byte{4}, DeviceID: "device-a", RecordedAt: 1,
+	}))
+
+	selected, err := coordinator.selectVault(ctx, VaultSelection{AccountDID: "did:plc:one"})
+	require.NoError(t, err)
+	assert.Equal(t, [32]byte{4}, selected.Vault)
+
+	selected, err = coordinator.selectVault(ctx, VaultSelection{
+		Vault: [32]byte{4}, AccountDID: "did:plc:one",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, [32]byte{4}, selected.Vault)
+}

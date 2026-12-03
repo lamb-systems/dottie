@@ -56,14 +56,34 @@ func (coordinator *Coordinator) Status(ctx context.Context) (Status, error) {
 			State:  StatusUnknown,
 		}
 	}
+	directories := coordinator.publicationStateBindings()
+	layout := make(map[[32]byte]publicationstate.BindingDirectory, len(directories))
+	for _, directory := range directories {
+		layout[directory.Binding.Vault] = directory
+	}
 	result := Status{
 		Vaults:  make([]VaultSelection, 0, len(selections)),
 		Targets: make([]TargetStatus, 0, len(configuration.Targets)),
 	}
 	for _, selection := range selections {
-		result.Vaults = append(result.Vaults, VaultSelection{Vault: selection.Vault, DeviceID: selection.DeviceID})
+		resolved := VaultSelection{
+			Vault: selection.Vault, DeviceID: selection.DeviceID, Alias: selection.Alias,
+			AccountDID: selection.AccountDID,
+		}
+		if directory, ok := layout[selection.Vault]; ok {
+			resolved.Backend = string(directory.Binding.Backend)
+			resolved.Layout = publicationVaultLayout(directory.Directory, coordinator.deps.Paths.PublicationStateDir())
+		}
+		result.Vaults = append(result.Vaults, resolved)
 	}
-	result.AdoptedVault = coordinator.adoptedPublicationVault()
+	if len(directories) == 1 {
+		result.AdoptedVault = directories[0].Binding.Vault
+		result.AdoptedBackend = string(directories[0].Binding.Backend)
+		result.AdoptedLayout = publicationVaultLayout(
+			directories[0].Directory,
+			coordinator.deps.Paths.PublicationStateDir(),
+		)
+	}
 	for _, target := range configuration.Targets {
 		result.Targets = append(result.Targets, latest[target.ID])
 	}
@@ -71,15 +91,22 @@ func (coordinator *Coordinator) Status(ctx context.Context) (Status, error) {
 	return result, nil
 }
 
-func (coordinator *Coordinator) adoptedPublicationVault() [32]byte {
+func (coordinator *Coordinator) publicationStateBindings() []publicationstate.BindingDirectory {
 	if coordinator.deps.Paths.StateHome == "" {
-		return [32]byte{}
+		return nil
 	}
-	binding, err := publicationstate.ReadBinding(coordinator.deps.Paths.PublicationStateDir())
+	directories, err := publicationstate.ReadBindingDirectories(coordinator.deps.Paths.PublicationStateDir())
 	if err != nil {
-		return [32]byte{}
+		return nil
 	}
-	return binding.Vault
+	return directories
+}
+
+func publicationVaultLayout(directory, root string) string {
+	if directory == root {
+		return "root"
+	}
+	return "vault"
 }
 
 func (coordinator *Coordinator) selectVault(ctx context.Context, requested VaultSelection) (VaultSelection, error) {
@@ -95,13 +122,7 @@ func (coordinator *Coordinator) selectVault(ctx context.Context, requested Vault
 				matches = append(matches, selection)
 			}
 		}
-		if len(matches) == 1 {
-			return resolvedSelection(matches[0]), nil
-		}
-		if len(matches) > 1 {
-			return VaultSelection{}, ErrAmbiguousVaultSelection
-		}
-		return VaultSelection{}, ErrNoVaultSelection
+		return selectScopedVault(matches, requested.AccountDID)
 	}
 	if requested.Alias != "" {
 		if requested.AccountDID == "" {
@@ -114,21 +135,51 @@ func (coordinator *Coordinator) selectVault(ctx context.Context, requested Vault
 				matches = append(matches, selection)
 			}
 		}
-		if len(matches) == 1 {
-			return resolvedSelection(matches[0]), nil
-		}
-		if len(matches) > 1 {
-			return VaultSelection{}, ErrAmbiguousVaultSelection
-		}
-		return VaultSelection{}, ErrNoVaultSelection
+		return selectScopedVault(matches, "")
 	}
-	if len(selections) == 0 {
-		return VaultSelection{}, ErrNoVaultSelection
+	matches := make([]state.VaultSelection, 0, len(selections))
+	for _, selection := range selections {
+		if requested.DeviceID != "" && selection.DeviceID != requested.DeviceID {
+			continue
+		}
+		if requested.AccountDID != "" && selection.AccountDID != "" &&
+			selection.AccountDID != requested.AccountDID {
+			continue
+		}
+		matches = append(matches, selection)
 	}
-	if len(selections) != 1 {
+	return selectScopedVault(matches, requested.AccountDID)
+}
+
+func selectScopedVault(matches []state.VaultSelection, accountDID string) (VaultSelection, error) {
+	if accountDID != "" {
+		scoped := make([]state.VaultSelection, 0, 1)
+		legacy := make([]state.VaultSelection, 0, 1)
+		for _, selection := range matches {
+			switch selection.AccountDID {
+			case accountDID:
+				scoped = append(scoped, selection)
+			case "":
+				legacy = append(legacy, selection)
+			}
+		}
+		if len(scoped) != 0 {
+			return selectSingleVault(scoped)
+		}
+		return selectSingleVault(legacy)
+	}
+	return selectSingleVault(matches)
+}
+
+func selectSingleVault(matches []state.VaultSelection) (VaultSelection, error) {
+	switch len(matches) {
+	case 0:
+		return VaultSelection{}, ErrNoVaultSelection
+	case 1:
+		return resolvedSelection(matches[0]), nil
+	default:
 		return VaultSelection{}, ErrAmbiguousVaultSelection
 	}
-	return resolvedSelection(selections[0]), nil
 }
 
 func resolvedSelection(selection state.VaultSelection) VaultSelection {

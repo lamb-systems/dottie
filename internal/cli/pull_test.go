@@ -1394,17 +1394,28 @@ func TestPullReportsAHeldStoreAsUnreadableAndTouchesNothing(t *testing.T) {
 	assert.Equal(t, before, pullTestDirectoryState(t, fixture.paths.PublicationStateDir()))
 }
 
-func TestPullRefusesAPositionStoreBoundToAnotherVault(t *testing.T) {
+func TestPullUsesItsOwnDirectoryWhenTheRootStoreIsBoundToAnotherVault(t *testing.T) {
 	fixture := newPullTestFixture(t)
 	fixture.accept(t)
+	rootBinding, err := publicationstate.ReadBinding(fixture.paths.PublicationStateDir())
+	require.NoError(t, err)
 	reader := &pullTestReader{}
 	var stdout, stderr bytes.Buffer
 	code := 0
 	command := newPullTestCommand(t, fixture, &stdout, &stderr, &code, pullTestSession(), nil, reader, nil)
 	code = runPullForTest(command, &code, "--did", pullTestDID, "--vault", pullTestForeignVaultHex())
-	require.Equal(t, 3, code)
-	assert.Equal(t, "pull: unreadable (binding)\n", stdout.String())
-	assert.Zero(t, reader.count())
+	require.Equal(t, 0, code, stderr.String())
+	assert.NotContains(t, stdout.String(), "unreadable", "a foreign root store refused the vault it does not own")
+	afterBinding, err := publicationstate.ReadBinding(fixture.paths.PublicationStateDir())
+	require.NoError(t, err)
+	assert.Equal(t, rootBinding, afterBinding, "the root store was changed")
+	foreign := [32]byte{0x63}
+	assert.DirExists(
+		t,
+		fixture.paths.PublicationStateDirFor(foreign),
+		"the foreign vault did not get its own directory",
+	)
+	assert.NotZero(t, reader.count(), "the foreign vault did not contact the provider")
 }
 
 func TestPullReportsAnAmbiguousProviderReadAsIndeterminate(t *testing.T) {

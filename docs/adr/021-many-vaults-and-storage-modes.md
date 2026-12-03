@@ -1,6 +1,7 @@
 # 021 — Many vaults per account, and a storage mode per vault
 
-Status: accepted, 2026-12-02. Implemented for the public registry and for aliases as selectors. Not
+Status: accepted, 2026-12-02. Implemented for the public registry, aliases as selectors, per-vault local
+state and account-scoped selection, and per-vault listing in `status` and `position status`. Not
 implemented: additional public vaults, the per-vault storage mode, and registry defaults. Supersedes
 ADR 010's decision that this scope does not implement Spaces, and replaces the single-published-vault
 rule that `account bootstrap` and publication selection enforced. ADR 020's amendments are untouched.
@@ -162,6 +163,11 @@ Resolution order, unchanged in shape and extended at one point:
 
 A recorded local binding is never overridden by a remote default. A remote record can say which vault a
 stranger should look at first; it cannot change what this machine has already chosen.
+
+Local selection is scoped to the account the command acts on. That applies to an explicit fingerprint,
+an alias and the no-selector branch. A selection recorded before the account column existed matches only
+when no account-scoped selection exists, and a selection for another account is not a fallback. A vault
+fingerprint remains global; the local record that names it is not.
 
 ## Consequences
 

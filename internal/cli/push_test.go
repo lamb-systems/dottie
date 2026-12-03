@@ -579,14 +579,13 @@ func (stub *vaultSelectionStub) ResolveSelection(
 func TestPushTreatsAnExplicitSelectorAsRequiredAndAnOmittedOneAsFallback(t *testing.T) {
 	fixture := newPullTestFixture(t)
 	fixture.accept(t)
-	directory := fixture.paths.PublicationStateDir()
 	ctx := context.Background()
 
 	omitted, err := resolvePublicationSelection(
 		ctx,
 		noVaultSelectionSource{},
 		service.VaultSelection{},
-		directory,
+		fixture.paths,
 		fixture.binding.AccountDID,
 	)
 	require.NoError(t, err)
@@ -597,7 +596,7 @@ func TestPushTreatsAnExplicitSelectorAsRequiredAndAnOmittedOneAsFallback(t *test
 		ctx,
 		noVaultSelectionSource{},
 		service.VaultSelection{Alias: "missing"},
-		directory,
+		fixture.paths,
 		fixture.binding.AccountDID,
 	)
 	require.ErrorIs(t, err, service.ErrNoVaultSelection)
@@ -610,7 +609,7 @@ func TestPushTreatsAnExplicitSelectorAsRequiredAndAnOmittedOneAsFallback(t *test
 		ctx,
 		stub,
 		service.VaultSelection{Alias: "work"},
-		directory,
+		fixture.paths,
 		fixture.binding.AccountDID,
 	)
 	require.NoError(t, err)

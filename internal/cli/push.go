@@ -28,6 +28,7 @@ type pushSession struct {
 
 type publicationPushSources struct {
 	Paths         platform.Paths
+	Directory     string
 	Binding       publicationstate.Binding
 	Vault         resolvedVault
 	Coordinator   *service.Coordinator
@@ -37,6 +38,13 @@ type publicationPushSources struct {
 	Records       service.PublicationProposalStore
 	Configuration config.Config
 	Close         func()
+}
+
+func (sources publicationPushSources) stateDir() string {
+	if sources.Directory != "" {
+		return sources.Directory
+	}
+	return sources.Paths.PublicationStateDir()
 }
 
 type pushSessionFactory func(context.Context, *urfave.Command) (pushSession, error)
@@ -169,9 +177,9 @@ func runPushCommand(
 	if err := writeResolvedVault(command, ports.Vault); err != nil {
 		return err
 	}
-	store, err := openPublicationPositionStore(ports.Paths.PublicationStateDir(), ports.Binding)
+	store, err := openPublicationPositionStore(ports.stateDir(), ports.Binding)
 	if err != nil {
-		writeRebuildRequiredHint(command, err, ports.Paths.PublicationStateDir())
+		writeRebuildRequiredHint(command, err, ports.stateDir())
 		return urfave.Exit(escapeErrorMessage(pushStoreFailure(err)), 3)
 	}
 	defer func() { _ = store.Close() }()
@@ -206,7 +214,7 @@ func runPushCommand(
 	}
 	preparation, err := ports.Coordinator.PreparePublicationPush(ctx, request)
 	if err != nil {
-		return pushPreparationFailure(command, ports.Paths, err)
+		return pushPreparationFailure(command, ports.stateDir(), err)
 	}
 	if preparation.NoOp {
 		output := "push: no-op\nnothing to publish; the accepted position already holds the reviewed snapshot\n"
@@ -353,6 +361,16 @@ func pushSourceFailure(err error) string {
 	if errors.Is(err, errPublicationStoreUnsafe) {
 		return "push refused: " + errPublicationStoreUnsafe.Error() + "; it was left unchanged"
 	}
+	if errors.Is(err, errContestedVault) || errors.Is(err, errPublicationStoreName) {
+		return "push refused: " + err.Error() + "; nothing was changed"
+	}
+	if errors.Is(err, errPublicationStateResidue) {
+		return "push refused: " + err.Error() +
+			"; keep it as evidence and move it aside yourself; nothing was changed"
+	}
+	if errors.Is(err, errAmbiguousLocalVault) {
+		return "push refused: the local publication state holds several vaults; pass --vault; nothing was changed"
+	}
 	if errors.Is(err, service.ErrNoVaultSelection) || errors.Is(err, service.ErrAmbiguousVaultSelection) {
 		return "push refused: local vault selection is unavailable; checked an explicit --vault, the recorded local vault selection and the local publication binding, and none resolves one vault for this account; pass --vault and --device-id, or run dottie pull --confirm to adopt the published position"
 	}
@@ -372,12 +390,12 @@ func pushStoreFailure(err error) string {
 	return "push refused: the local publication position store cannot be opened; it was left unchanged"
 }
 
-func pushPreparationFailure(command *urfave.Command, paths platform.Paths, err error) error {
+func pushPreparationFailure(command *urfave.Command, directory string, err error) error {
 	switch {
 	case errors.Is(err, service.ErrPublicationProposalConsumed):
 		return urfave.Exit(escapeErrorMessage(err.Error()), 3)
 	case errors.Is(err, service.ErrPublicationProposalActive), errors.Is(err, service.ErrPublicationProposalUnresolved):
-		writeUnresolvedAttemptHint(command, paths.PublicationStateDir())
+		writeUnresolvedAttemptHint(command, directory)
 		return urfave.Exit(escapeErrorMessage(err.Error()), 3)
 	case errors.Is(err, service.ErrPublicationProposalStale):
 		return urfave.Exit(escapeErrorMessage(err.Error()), 3)
@@ -574,7 +592,12 @@ func openPublicationPushSources(
 			_ = store.Close()
 			return publicationPushSources{}, err
 		}
-		resolved, err := resolvePublicationSelection(ctx, coordinator, selection, directory, session.Session.DID)
+		resolved, err := resolvePublicationSelection(ctx, coordinator, selection, paths, session.Session.DID)
+		if err != nil {
+			_ = store.Close()
+			return publicationPushSources{}, err
+		}
+		resolved.Directory, err = publicationStateDirectory(paths, resolved.Vault, session.Session.DID)
 		if err != nil {
 			_ = store.Close()
 			return publicationPushSources{}, err
@@ -657,9 +680,9 @@ func openPublicationPushSources(
 			return publicationPushSources{}, err
 		}
 		return publicationPushSources{
-			Paths: paths, Binding: binding, Vault: resolved, Coordinator: coordinator, Reader: reader,
-			Transport: adapter, Reviews: configuration, Records: newPublicationProposalStore(directory),
-			Configuration: loaded, Close: closeResources,
+			Paths: paths, Directory: resolved.Directory, Binding: binding, Vault: resolved, Coordinator: coordinator,
+			Reader: reader, Transport: adapter, Reviews: configuration,
+			Records: newPublicationProposalStore(resolved.Directory), Configuration: loaded, Close: closeResources,
 		}, nil
 	}
 }
