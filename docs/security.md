@@ -147,9 +147,10 @@ storage.
 
 Dottie has no log facility. Routine status, read, push, pull, sync and position output omits file
 contents, setting values, private keys, session material, relative entry locators and absolute
-home/config/cache/data/temp roots. The account DID appears only in the resolved-account line that a
-run without `--did` or `--handle` prints. Provider error text is reduced to a closed refusal-code
-allowlist and a fixed unknown label before it can reach output.
+home/config/cache/data/temp roots. The account DID appears in the resolved-account line that a run
+without `--did` or `--handle` prints, and in `dottie status` only when more than one account has a
+recorded vault. Provider error text is reduced to a closed refusal-code allowlist and a fixed unknown
+label before it can reach output.
 
 Discovery reads the registry record when the session holds the `repo:` grant for
 `systems.lamb.dottie.vaultRegistryV2`, and falls back to the single head at `self` when it does not.

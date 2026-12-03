@@ -455,3 +455,75 @@ func TestResolvePublicationSelectionRefusesAmbiguousRecordedSelections(t *testin
 	)
 	require.ErrorIs(t, err, service.ErrAmbiguousVaultSelection)
 }
+
+func TestResolvePublicationVaultScopesTheNoSelectorBranchByAccount(t *testing.T) {
+	paths := newVaultResolutionTestPaths(t)
+	first := publicationstate.Binding{
+		AccountDID: "did:plc:one", Backend: publicationstate.BackendPublicRepo,
+		Repository: "at://did:plc:one", Vault: [32]byte{0x87},
+	}
+	writeVaultResolutionBinding(t, paths, first)
+	second := publicationstate.Binding{
+		AccountDID: "did:plc:two", Backend: publicationstate.BackendPublicRepo,
+		Repository: "at://did:plc:two", Vault: [32]byte{0x88},
+	}
+	writeVaultResolutionSubdirectory(t, paths, second)
+	vaults := func(context.Context, *urfave.Command, pushSession) (service.PublishedVault, error) {
+		return service.PublishedVault{}, errors.New("the provider must not be read")
+	}
+	for _, expected := range []publicationstate.Binding{first, second} {
+		resolved, err := resolvePublicationVault(
+			context.Background(),
+			&urfave.Command{},
+			"pull",
+			vaults,
+			pushSession{Session: &atproto.Session{DID: expected.AccountDID, Scopes: atproto.VaultScopes()}},
+			vaultSelector{},
+			paths,
+		)
+		require.NoError(t, err)
+		assert.Equal(t, expected.Vault, resolved.Vault)
+		if expected.AccountDID == first.AccountDID {
+			assert.Equal(t, paths.PublicationStateDir(), resolved.Directory)
+		} else {
+			assert.Equal(t, paths.PublicationStateDirFor(second.Vault), resolved.Directory)
+		}
+	}
+}
+
+func TestOpenPublicationPushSourcesResolvesTwoAccountHomesBeforeTheKeyring(t *testing.T) {
+	paths := newVaultResolutionTestPaths(t)
+	t.Setenv("HOME", paths.Home)
+	t.Setenv("XDG_CONFIG_HOME", paths.ConfigHome)
+	t.Setenv("XDG_STATE_HOME", paths.StateHome)
+	t.Setenv("XDG_CACHE_HOME", paths.CacheHome)
+	t.Setenv("XDG_DATA_HOME", paths.DataHome)
+	first := publicationstate.Binding{
+		AccountDID: "did:plc:one", Backend: publicationstate.BackendPublicRepo,
+		Repository: "at://did:plc:one", Vault: [32]byte{0x89},
+	}
+	writeVaultResolutionBinding(t, paths, first)
+	second := publicationstate.Binding{
+		AccountDID: "did:plc:two", Backend: publicationstate.BackendPublicRepo,
+		Repository: "at://did:plc:two", Vault: [32]byte{0x8a},
+	}
+	writeVaultResolutionSubdirectory(t, paths, second)
+	sentinel := errors.New("synthetic keyring refusal")
+	for _, account := range []string{first.AccountDID, second.AccountDID} {
+		calls := 0
+		openKeyring := func() (accountKeyring, error) {
+			calls++
+			return nil, sentinel
+		}
+		_, err := openPublicationPushSources(
+			context.Background(),
+			&urfave.Command{},
+			pushSession{Session: &atproto.Session{DID: account, Scopes: atproto.VaultScopes()}},
+			service.VaultSelection{},
+			openKeyring,
+			os.Getenv,
+		)
+		require.ErrorIs(t, err, sentinel)
+		assert.Equal(t, 1, calls, "the account keyring did not open after resolution")
+	}
+}

@@ -113,7 +113,12 @@ func TestPublicationStateDirectoryChoosesAndValidatesTheVaultDirectory(t *testin
 	other.Vault = [32]byte{0x72}
 	ownDirectory, err := publicationStateDirectory(paths, other.Vault, pushTestDID)
 	require.NoError(t, err)
-	assert.Equal(t, paths.PublicationStateDirFor(other.Vault), ownDirectory, "a second vault did not take its own directory")
+	assert.Equal(
+		t,
+		paths.PublicationStateDirFor(other.Vault),
+		ownDirectory,
+		"a second vault did not take its own directory",
+	)
 
 	require.NoError(t, os.MkdirAll(ownDirectory, 0o700))
 	require.NoError(t, os.Chmod(ownDirectory, 0o700))

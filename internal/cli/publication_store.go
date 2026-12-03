@@ -17,7 +17,9 @@ var (
 		"the publication position store is not a private 0700 directory owned by the current user",
 	)
 	errPublicationStoreCreation = errors.New("the publication position store directory cannot be created")
-	errPublicationStoreName     = errors.New("the publication position store directory does not match its vault binding")
+	errPublicationStoreName     = errors.New(
+		"the publication position store directory does not match its vault binding",
+	)
 )
 
 func checkPublicationStoreDirectory(directory string) error {

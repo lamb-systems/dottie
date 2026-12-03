@@ -12,6 +12,7 @@ import (
 	urfave "github.com/urfave/cli/v3"
 
 	"github.com/lamb-systems/dottie/internal/platform"
+	"github.com/lamb-systems/dottie/internal/publicationstate"
 	"github.com/lamb-systems/dottie/internal/service"
 	"github.com/lamb-systems/dottie/internal/state"
 )
@@ -111,12 +112,18 @@ func productionStatusCoordinator(env func(string) string) (*service.Coordinator,
 
 func renderManualStatus(status service.Status) string {
 	var output strings.Builder
+	showAccount := recordedVaultAccounts(status.Vaults) > 1
 	for _, selection := range status.Vaults {
+		account := ""
+		if showAccount {
+			account = selection.AccountDID
+		}
 		fmt.Fprintf(
 			&output,
-			"vault\t%s\tdevice=%s\n",
+			"vault\t%s\tdevice=%s%s\n",
 			escapeField(hex.EncodeToString(selection.Vault[:])),
 			escapeField(selection.DeviceID),
+			renderVaultAttributes(selection.Alias, account, selection.Backend, selection.Layout),
 		)
 	}
 	if len(status.Vaults) == 0 {
@@ -125,8 +132,9 @@ func renderManualStatus(status service.Status) string {
 	if status.AdoptedVault != ([32]byte{}) && !recordedVault(status.Vaults, status.AdoptedVault) {
 		fmt.Fprintf(
 			&output,
-			"vault-adopted\t%s\tfrom=publication-binding\n",
+			"vault-adopted\t%s\tfrom=publication-binding%s\n",
 			escapeField(hex.EncodeToString(status.AdoptedVault[:])),
+			renderVaultAttributes("", "", status.AdoptedBackend, status.AdoptedLayout),
 		)
 	}
 	for _, target := range status.Targets {
@@ -148,6 +156,50 @@ func renderManualStatus(status service.Status) string {
 		output.WriteString("no targets selected\n")
 	}
 	return output.String()
+}
+
+func recordedVaultAccounts(selections []service.VaultSelection) int {
+	accounts := make(map[string]struct{}, len(selections))
+	for _, selection := range selections {
+		if selection.AccountDID != "" {
+			accounts[selection.AccountDID] = struct{}{}
+		}
+	}
+	return len(accounts)
+}
+
+func renderVaultAttributes(alias, account, backend, layout string) string {
+	var output strings.Builder
+	if alias != "" {
+		output.WriteString("\talias=")
+		output.WriteString(escapeField(alias))
+	}
+	if account != "" {
+		output.WriteString("\taccount=")
+		output.WriteString(escapeField(account))
+	}
+	if mode := renderVaultMode(backend); mode != "" {
+		output.WriteString("\tmode=")
+		output.WriteString(escapeField(mode))
+	}
+	if layout != "" {
+		output.WriteString("\tlayout=")
+		output.WriteString(escapeField(layout))
+	}
+	return output.String()
+}
+
+func renderVaultMode(backend string) string {
+	switch publicationstate.Backend(backend) {
+	case "":
+		return ""
+	case publicationstate.BackendPublicRepo:
+		return "public"
+	case publicationstate.BackendSpaces:
+		return "spaces"
+	default:
+		return backend
+	}
 }
 
 func recordedVault(selections []service.VaultSelection, vault [32]byte) bool {

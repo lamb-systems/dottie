@@ -19,6 +19,7 @@ import (
 	"github.com/lamb-systems/dottie/internal/publication"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
 	"github.com/lamb-systems/dottie/internal/remote/atproto"
+	"github.com/lamb-systems/dottie/internal/state"
 )
 
 const positionTestDID = "did:plc:abcdefghijklmnopqrstuvwx"
@@ -272,14 +273,9 @@ func TestPositionStatusRefusesUsageFaults(t *testing.T) {
 	}{
 		{name: "unknown flag", args: []string{"position", "status", "--device-id", "laptop", "--vault", vaultHex}},
 		{name: "malformed did", args: []string{"position", "status", "--did", "not-a-did", "--vault", vaultHex}},
-		{name: "malformed vault", args: []string{"position", "status", "--did", binding.AccountDID, "--vault", "abc"}},
 		{
-			name: "alias is not a position selector",
-			args: []string{"position", "status", "--did", binding.AccountDID, "--vault", "work"},
-		},
-		{
-			name: "short vault",
-			args: []string{"position", "status", "--did", binding.AccountDID, "--vault", vaultHex[:62]},
+			name: "malformed vault",
+			args: []string{"position", "status", "--did", binding.AccountDID, "--vault", "Bad Alias"},
 		},
 		{
 			name: "zero vault",
@@ -374,7 +370,7 @@ func TestPositionStatusUsesExplicitVaultOverride(t *testing.T) {
 	)
 	require.Equal(t, 3, code, "exit code for an override that differs from the binding")
 	assert.Empty(t, stdout.String(), "unexpected stdout")
-	assert.Equal(t, "dottie: publication state: invalid/inspect/binding\n", stderr.String(), "stderr")
+	assert.Equal(t, "dottie: publication state: schema/inspect/position_absent\n", stderr.String(), "stderr")
 	requireNoPositionIdentifiers(t, stderr.String(), binding)
 }
 
@@ -410,7 +406,7 @@ func TestPositionStatusRefusesRecordedBindingOfAnotherAccount(t *testing.T) {
 	code := Run([]string{"position", "status", "--did", otherDID}, &stdout, &stderr)
 	require.Equal(t, 3, code, "exit code")
 	assert.Empty(t, stdout.String(), "unexpected stdout")
-	assert.Equal(t, "dottie: publication state: invalid/inspect/binding\n", stderr.String(), "stderr")
+	assert.Equal(t, "dottie: no local publication position is recorded for this account\n", stderr.String(), "stderr")
 	assert.NotContains(t, stderr.String(), otherDID, "stderr contains the requested account DID")
 	requireNoPositionIdentifiers(t, stderr.String(), binding)
 }
@@ -578,4 +574,86 @@ func TestPositionStatusRefusesWhenTheStoredSessionsCannotBeListed(t *testing.T) 
 		"dottie: position status refused: the stored account sessions cannot be listed; pass --did DID\n",
 		stderr,
 	)
+}
+
+func TestPositionStatusListsEveryLocalVaultWithAliases(t *testing.T) {
+	directory := positionTestDirectory(t)
+	paths, err := platform.Resolve(os.Getenv)
+	require.NoError(t, err)
+	first := positionTestBinding()
+	firstStore, _ := newPositionFloorStore(t, directory, first)
+	require.NoError(t, firstStore.Close())
+	second := first
+	second.Vault = [32]byte{0x77}
+	secondDirectory := paths.PublicationStateDirFor(second.Vault)
+	require.NoError(t, os.MkdirAll(secondDirectory, 0o700))
+	require.NoError(t, os.Chmod(secondDirectory, 0o700))
+	secondStore, _ := newPositionFloorStore(t, secondDirectory, second)
+	require.NoError(t, secondStore.Close())
+	stateStore, err := state.Open(paths)
+	require.NoError(t, err)
+	require.NoError(t, stateStore.PutVaultSelection(context.Background(), state.VaultSelection{
+		Vault: first.Vault, DeviceID: "device-a", RecordedAt: 1,
+		Alias: "main", AccountDID: first.AccountDID,
+	}))
+	require.NoError(t, stateStore.PutVaultSelection(context.Background(), state.VaultSelection{
+		Vault: second.Vault, DeviceID: "device-b", RecordedAt: 2,
+		Alias: "work", AccountDID: second.AccountDID,
+	}))
+	require.NoError(t, stateStore.Close())
+
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"position", "status", "--did", first.AccountDID}, &stdout, &stderr)
+	require.Equal(t, 0, code, stderr.String())
+	assert.Contains(t, stdout.String(), "position: vault="+hex.EncodeToString(first.Vault[:])+" alias=main")
+	assert.Contains(t, stdout.String(), "position: vault="+hex.EncodeToString(second.Vault[:])+" alias=work")
+	assert.NotContains(t, stdout.String(), directory, "stdout contains an absolute state path")
+	assert.Empty(t, stderr.String())
+}
+
+func TestPositionStatusResolvesALocalAlias(t *testing.T) {
+	directory := positionTestDirectory(t)
+	paths, err := platform.Resolve(os.Getenv)
+	require.NoError(t, err)
+	binding := positionTestBinding()
+	store, _ := newPositionFloorStore(t, directory, binding)
+	require.NoError(t, store.Close())
+	stateStore, err := state.Open(paths)
+	require.NoError(t, err)
+	require.NoError(t, stateStore.PutVaultSelection(context.Background(), state.VaultSelection{
+		Vault: binding.Vault, DeviceID: "device-a", RecordedAt: 1,
+		Alias: "main", AccountDID: binding.AccountDID,
+	}))
+	require.NoError(t, stateStore.Close())
+
+	var stdout, stderr bytes.Buffer
+	code := Run(
+		[]string{"position", "status", "--did", binding.AccountDID, "--vault", "main"},
+		&stdout,
+		&stderr,
+	)
+	require.Equal(t, 0, code, stderr.String())
+	assert.Equal(t, "position: revision=1 generation=1 provenance=first sequence=0\n", stdout.String())
+}
+
+func TestPositionStatusRefusesAnUnknownAlias(t *testing.T) {
+	directory := positionTestDirectory(t)
+	paths, err := platform.Resolve(os.Getenv)
+	require.NoError(t, err)
+	binding := positionTestBinding()
+	store, _ := newPositionFloorStore(t, directory, binding)
+	require.NoError(t, store.Close())
+	stateStore, err := state.Open(paths)
+	require.NoError(t, err)
+	require.NoError(t, stateStore.Close())
+
+	var stdout, stderr bytes.Buffer
+	code := Run(
+		[]string{"position", "status", "--did", binding.AccountDID, "--vault", "missing"},
+		&stdout,
+		&stderr,
+	)
+	require.Equal(t, 3, code)
+	assert.Empty(t, stdout.String())
+	assert.Contains(t, stderr.String(), "no local vault records the alias")
 }

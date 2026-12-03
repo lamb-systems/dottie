@@ -160,7 +160,7 @@ func TestManualStatusPrintsTheAdoptedPublicationBindingVault(t *testing.T) {
 		t,
 		"no vault selection recorded\nvault-adopted\t"+hex.EncodeToString(
 			binding.Vault[:],
-		)+"\tfrom=publication-binding\nno targets selected\n",
+		)+"\tfrom=publication-binding\tmode=public\tlayout=root\nno targets selected\n",
 		stdout.String(),
 		"stdout",
 	)
@@ -263,4 +263,54 @@ func (statusTestConfig) Update(
 	func(config.Config) (config.Config, error),
 ) (config.Snapshot, error) {
 	return config.Snapshot{}, errors.New("unexpected config update")
+}
+
+func TestManualStatusListsAliasModeAndLayoutForARecordedVault(t *testing.T) {
+	store, paths := newManualStatusTestStore(t)
+	binding := publicationstate.Binding{
+		AccountDID: "did:plc:abcdefghijklmnopqrstuvwx",
+		Backend:    publicationstate.BackendPublicRepo,
+		Vault:      [32]byte{0x09, 0x11, 0x23},
+	}
+	binding.Repository = "at://" + binding.AccountDID
+	require.NoError(t, os.MkdirAll(paths.PublicationStateDir(), 0o700))
+	require.NoError(t, os.Chmod(paths.PublicationStateDir(), 0o700))
+	position, err := publicationstate.Open(paths.PublicationStateDir(), binding)
+	require.NoError(t, err)
+	require.NoError(t, position.Close())
+	require.NoError(t, store.PutVaultSelection(context.Background(), state.VaultSelection{
+		Vault: binding.Vault, DeviceID: "synthetic-device", RecordedAt: 7,
+		Alias: "main", AccountDID: binding.AccountDID,
+	}))
+	factory := func() (*service.Coordinator, func(), error) {
+		coordinator, err := service.NewCoordinator(
+			service.Dependencies{Config: statusTestConfig{value: config.Default()}, State: store, Paths: paths},
+		)
+		return coordinator, func() {}, err
+	}
+	var stdout, stderr bytes.Buffer
+	code := 0
+	command := newManualCommand(&stdout, &stderr, &code, factory)
+	code = runManualCommandForTest(command, &code, "status")
+	require.Equal(t, 0, code, "exit code")
+	assert.Empty(t, stderr.String(), "stderr")
+	assert.Equal(
+		t,
+		"vault\t"+hex.EncodeToString(binding.Vault[:])+
+			"\tdevice=synthetic-device\talias=main\tmode=public\tlayout=root\nno targets selected\n",
+		stdout.String(),
+		"stdout",
+	)
+}
+
+func TestManualStatusListsAccountsWhenSeveralAreRecorded(t *testing.T) {
+	first := service.VaultSelection{
+		Vault: [32]byte{0x5d}, DeviceID: "device-a", AccountDID: "did:plc:one",
+	}
+	second := service.VaultSelection{
+		Vault: [32]byte{0x5e}, DeviceID: "device-b", AccountDID: "did:plc:two",
+	}
+	output := renderManualStatus(service.Status{Vaults: []service.VaultSelection{first, second}})
+	assert.Contains(t, output, "vault\t"+hex.EncodeToString(first.Vault[:])+"\tdevice=device-a\taccount=did:plc:one")
+	assert.Contains(t, output, "vault\t"+hex.EncodeToString(second.Vault[:])+"\tdevice=device-b\taccount=did:plc:two")
 }

@@ -56,14 +56,34 @@ func (coordinator *Coordinator) Status(ctx context.Context) (Status, error) {
 			State:  StatusUnknown,
 		}
 	}
+	directories := coordinator.publicationStateBindings()
+	layout := make(map[[32]byte]publicationstate.BindingDirectory, len(directories))
+	for _, directory := range directories {
+		layout[directory.Binding.Vault] = directory
+	}
 	result := Status{
 		Vaults:  make([]VaultSelection, 0, len(selections)),
 		Targets: make([]TargetStatus, 0, len(configuration.Targets)),
 	}
 	for _, selection := range selections {
-		result.Vaults = append(result.Vaults, VaultSelection{Vault: selection.Vault, DeviceID: selection.DeviceID})
+		resolved := VaultSelection{
+			Vault: selection.Vault, DeviceID: selection.DeviceID, Alias: selection.Alias,
+			AccountDID: selection.AccountDID,
+		}
+		if directory, ok := layout[selection.Vault]; ok {
+			resolved.Backend = string(directory.Binding.Backend)
+			resolved.Layout = publicationVaultLayout(directory.Directory, coordinator.deps.Paths.PublicationStateDir())
+		}
+		result.Vaults = append(result.Vaults, resolved)
 	}
-	result.AdoptedVault = coordinator.adoptedPublicationVault()
+	if len(directories) == 1 {
+		result.AdoptedVault = directories[0].Binding.Vault
+		result.AdoptedBackend = string(directories[0].Binding.Backend)
+		result.AdoptedLayout = publicationVaultLayout(
+			directories[0].Directory,
+			coordinator.deps.Paths.PublicationStateDir(),
+		)
+	}
 	for _, target := range configuration.Targets {
 		result.Targets = append(result.Targets, latest[target.ID])
 	}
@@ -71,15 +91,22 @@ func (coordinator *Coordinator) Status(ctx context.Context) (Status, error) {
 	return result, nil
 }
 
-func (coordinator *Coordinator) adoptedPublicationVault() [32]byte {
+func (coordinator *Coordinator) publicationStateBindings() []publicationstate.BindingDirectory {
 	if coordinator.deps.Paths.StateHome == "" {
-		return [32]byte{}
+		return nil
 	}
 	directories, err := publicationstate.ReadBindingDirectories(coordinator.deps.Paths.PublicationStateDir())
-	if err != nil || len(directories) != 1 {
-		return [32]byte{}
+	if err != nil {
+		return nil
 	}
-	return directories[0].Binding.Vault
+	return directories
+}
+
+func publicationVaultLayout(directory, root string) string {
+	if directory == root {
+		return "root"
+	}
+	return "vault"
 }
 
 func (coordinator *Coordinator) selectVault(ctx context.Context, requested VaultSelection) (VaultSelection, error) {
@@ -129,9 +156,10 @@ func selectScopedVault(matches []state.VaultSelection, accountDID string) (Vault
 		scoped := make([]state.VaultSelection, 0, 1)
 		legacy := make([]state.VaultSelection, 0, 1)
 		for _, selection := range matches {
-			if selection.AccountDID == accountDID {
+			switch selection.AccountDID {
+			case accountDID:
 				scoped = append(scoped, selection)
-			} else if selection.AccountDID == "" {
+			case "":
 				legacy = append(legacy, selection)
 			}
 		}

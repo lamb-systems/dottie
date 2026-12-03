@@ -1410,7 +1410,11 @@ func TestPullUsesItsOwnDirectoryWhenTheRootStoreIsBoundToAnotherVault(t *testing
 	require.NoError(t, err)
 	assert.Equal(t, rootBinding, afterBinding, "the root store was changed")
 	foreign := [32]byte{0x63}
-	assert.DirExists(t, fixture.paths.PublicationStateDirFor(foreign), "the foreign vault did not get its own directory")
+	assert.DirExists(
+		t,
+		fixture.paths.PublicationStateDirFor(foreign),
+		"the foreign vault did not get its own directory",
+	)
 	assert.NotZero(t, reader.count(), "the foreign vault did not contact the provider")
 }
 

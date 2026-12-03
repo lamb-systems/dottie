@@ -1,6 +1,7 @@
 # 021 — Many vaults per account, and a storage mode per vault
 
-Status: accepted, 2026-12-02. Implemented for the public registry and for aliases as selectors. Not
+Status: accepted, 2026-12-02. Implemented for the public registry, aliases as selectors, per-vault local
+state and account-scoped selection, and per-vault listing in `status` and `position status`. Not
 implemented: additional public vaults, the per-vault storage mode, and registry defaults. Supersedes
 ADR 010's decision that this scope does not implement Spaces, and replaces the single-published-vault
 rule that `account bootstrap` and publication selection enforced. ADR 020's amendments are untouched.

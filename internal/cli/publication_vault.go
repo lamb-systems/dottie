@@ -84,14 +84,6 @@ func (layout publicationStateLayout) directoryFor(vault [32]byte) string {
 	return layout.paths.PublicationStateDir()
 }
 
-func publicationStateDirectoryFor(paths platform.Paths, vault [32]byte) string {
-	directory := paths.PublicationStateDirFor(vault)
-	if info, err := os.Lstat(directory); err == nil && info.IsDir() {
-		return directory
-	}
-	return paths.PublicationStateDir()
-}
-
 func publicationStateDirectory(paths platform.Paths, vault [32]byte, accountDID string) (string, error) {
 	root := paths.PublicationStateDir()
 	if err := checkPublicationStoreDirectory(root); err != nil {
@@ -242,6 +234,13 @@ func (layout publicationStateLayout) forAccount(
 	if accountDID == "" {
 		return layout.single()
 	}
+	return selectSingleDirectory(layout.forAccountAll(accountDID))
+}
+
+func (layout publicationStateLayout) forAccountAll(accountDID string) []publicationstate.BindingDirectory {
+	if accountDID == "" {
+		return layout.directories
+	}
 	scoped := make([]publicationstate.BindingDirectory, 0, 1)
 	legacy := make([]publicationstate.BindingDirectory, 0, 1)
 	for _, entry := range layout.directories {
@@ -253,9 +252,9 @@ func (layout publicationStateLayout) forAccount(
 		}
 	}
 	if len(scoped) != 0 {
-		return selectSingleDirectory(scoped)
+		return scoped
 	}
-	return selectSingleDirectory(legacy)
+	return legacy
 }
 
 func selectSingleDirectory(
