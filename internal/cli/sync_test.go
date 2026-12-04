@@ -452,7 +452,16 @@ func syncTestHead(
 
 func (fixture *syncTestFixture) readFloor(t *testing.T) publicationstate.Floor {
 	t.Helper()
-	store, err := publicationstate.Open(fixture.paths.PublicationStateDir(), fixture.binding)
+	directory := fixture.paths.PublicationStateDir()
+	directories, err := publicationstate.ReadBindingDirectories(directory)
+	require.NoError(t, err)
+	for _, entry := range directories {
+		if entry.Binding == fixture.binding {
+			directory = entry.Directory
+			break
+		}
+	}
+	store, err := publicationstate.Open(directory, fixture.binding)
 	require.NoError(t, err)
 	defer func() { assert.NoError(t, store.Close()) }()
 	floor, present, err := store.Load(context.Background())
@@ -525,10 +534,19 @@ func runSyncForTestWithDIDs(
 		if hooks.push != nil {
 			hooks.push(fixture)
 		}
+		directory := fixture.paths.PublicationStateDir()
+		if installed, err := publicationstate.ReadBindingDirectories(directory); err == nil {
+			for _, entry := range installed {
+				if entry.Binding == fixture.binding {
+					directory = entry.Directory
+					break
+				}
+			}
+		}
 		return publicationPushSources{
-			Paths: fixture.paths, Binding: fixture.binding, Coordinator: fixture.coordinator,
+			Paths: fixture.paths, Directory: directory, Binding: fixture.binding, Coordinator: fixture.coordinator,
 			Reader: pushTestAcceptedSource{transport: fixture.transport}, Transport: fixture.transport,
-			Reviews: fixture.reviews, Records: newPublicationProposalStore(fixture.paths.PublicationStateDir()),
+			Reviews: fixture.reviews, Records: newPublicationProposalStore(directory),
 			Configuration: fixture.configuration, Close: func() {},
 		}, nil
 	}

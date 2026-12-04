@@ -772,8 +772,9 @@ func runSyncPushHalf(
 		)
 	}
 	directory := sources.stateDir()
-	if identity.Directory != "" {
-		if directory != identity.Directory {
+	if identity.Directory != "" && directory != identity.Directory {
+		stored, err := publicationstate.ReadBinding(directory)
+		if err != nil || stored != binding {
 			return syncPushRefusal(
 				command,
 				output,
@@ -781,7 +782,7 @@ func runSyncPushHalf(
 				"post_pull_directory",
 			)
 		}
-		directory = identity.Directory
+		identity.Directory = directory
 	}
 	position, err := publicationstate.Open(directory, binding)
 	if err != nil {
@@ -1209,6 +1210,14 @@ func prepareSyncPushIdentity(
 	}
 	defer preview.Close()
 	directory := vault.Directory
+	if installed, err := publicationstate.ReadBindingDirectories(preview.Paths.PublicationStateDir()); err == nil {
+		for _, entry := range installed {
+			if entry.Binding == binding {
+				directory = entry.Directory
+				break
+			}
+		}
+	}
 	if vault.Origin == pullVaultFromBinding {
 		resolved, resolveErr := resolvePublicationSelection(
 			ctx,

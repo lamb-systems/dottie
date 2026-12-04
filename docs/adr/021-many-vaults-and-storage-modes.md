@@ -171,6 +171,10 @@ prevented it. Nothing in this decision makes a name authoritative; the fingerpri
 
 ### Selection
 
+A recorded local binding is separate from installing one. An unbound newcomer stages in a private
+pending workspace outside the installed state, and the binding appears only after its first accepted
+floor.
+
 Resolution order, unchanged in shape and extended at one point:
 
 1. an explicit `--vault`, given as a fingerprint or as an alias resolved locally and then from the

@@ -98,6 +98,10 @@ func (p Paths) PublicationStateDir() string {
 	return filepath.Join(p.AppStateDir(), "publication-state")
 }
 
+func (p Paths) PublicationPendingDir() string {
+	return filepath.Join(p.AppStateDir(), "publication-pending")
+}
+
 func (p Paths) PublicationStateDirFor(vault [32]byte) string {
 	return filepath.Join(p.PublicationStateDir(), hex.EncodeToString(vault[:]))
 }

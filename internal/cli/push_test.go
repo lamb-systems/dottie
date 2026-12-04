@@ -1002,45 +1002,6 @@ func TestPushRefusesAnUnsafePositionStoreBeforeAnyAccountWork(t *testing.T) {
 	assert.Equal(t, os.FileMode(0o755), info.Mode().Perm(), "the refused store directory was repaired")
 }
 
-func TestPushProvisionsAnAbsentPositionStoreAndPublishes(t *testing.T) {
-	fixture := newPublicationPushTestFixture(t)
-	require.NoError(t, os.RemoveAll(fixture.paths.PublicationStateDir()))
-	_, statErr := os.Lstat(fixture.paths.PublicationStateDir())
-	require.ErrorIs(t, statErr, os.ErrNotExist)
-	var stdout, stderr bytes.Buffer
-	code := 0
-	sessions := func(context.Context, *urfave.Command) (pushSession, error) { return pushTestSession(t), nil }
-	sources := func(context.Context, *urfave.Command, pushSession) (publicationPushSources, error) {
-		return fixture.sources(), nil
-	}
-	prepared := newPushCommand(&stdout, &stderr, &code, sessions, sources, pushTestDIDs(pushTestDID))
-	code = runPushForTest(prepared, &code, "push", "--did", fixture.binding.AccountDID)
-	require.Equal(t, 3, code, stderr.String())
-	confirmation := confirmationFromOutput(t, stdout.String())
-	info, err := os.Stat(fixture.paths.PublicationStateDir())
-	require.NoError(t, err, "push did not provision the publication position store")
-	assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
-
-	stdout.Reset()
-	stderr.Reset()
-	code = 0
-	confirmed := newPushCommand(&stdout, &stderr, &code, sessions, sources, pushTestDIDs(pushTestDID))
-	code = runPushForTest(confirmed, &code, "push", "--did", fixture.binding.AccountDID, "--confirm", confirmation)
-	require.Equal(t, 0, code, stderr.String())
-	assert.Contains(t, stdout.String(), "push: committed")
-	assert.Contains(t, stdout.String(), "floor: revision=1 generation=1 sequence=0")
-	uploads, sends := fixture.transport.counts()
-	assert.Equal(t, 1, uploads)
-	assert.Equal(t, 1, sends)
-	inspection, err := publicationstate.Inspect(
-		context.Background(),
-		fixture.paths.PublicationStateDir(),
-		fixture.binding,
-	)
-	require.NoError(t, err)
-	assert.True(t, inspection.Present)
-}
-
 func TestPushRefusesAnUnsafeExistingPositionStoreWithoutRepairingIt(t *testing.T) {
 	fixture := newPublicationPushTestFixture(t)
 	directory := fixture.paths.PublicationStateDir()
@@ -1936,4 +1897,8 @@ func TestPushRefusesAStaleConfirmationWithoutBindingANewcomer(t *testing.T) {
 	bindings, err := publicationstate.ReadBindingDirectories(fixture.paths.PublicationStateDir())
 	require.NoError(t, err)
 	assert.Empty(t, bindings)
+}
+
+func TestPushSourceFailureNamesTheMissingInstalledBinding(t *testing.T) {
+	assert.Contains(t, pushSourceFailure(errNoInstalledBinding), "run dottie pull once")
 }

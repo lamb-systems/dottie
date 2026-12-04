@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -289,20 +290,20 @@ func runPullCommand(
 		Repository: "at://" + did.String(), Vault: vault.Vault,
 		KeyLayout: vault.KeyLayout,
 	}
-	var remote pullRemote
-	var view publicationstate.SuppliedRepositoryView
-	preflight := !vault.Bound
-	if preflight {
-		remote, err = remotes(ctx, command, session, binding)
+	workDirectory := vault.Directory
+	installDirectory := ""
+	if !vault.Bound {
+		workDirectory, err = provisionalPullDirectory(paths, binding)
 		if err != nil {
-			return urfave.Exit(pullRemoteFailure(err), 3)
+			return pullProvisionRefusal(command, err)
 		}
-		view, err = remote.Reader.ReadView(ctx)
+		installDirectory, err = pullInstallDirectory(paths, vault.Vault, vault.Directory)
 		if err != nil {
-			remote.Close()
-			return pullViewFailure(command, err)
+			return pullProvisionRefusal(command, err)
 		}
 	}
+	var remote pullRemote
+	var view publicationstate.SuppliedRepositoryView
 	var inspection publicationstate.Inspection
 	if vault.Bound {
 		store, err := openPublicationPositionStore(vault.Directory, binding)
@@ -317,15 +318,24 @@ func runPullCommand(
 			writeRebuildRequiredHint(command, err, vault.Directory)
 			return pullUnreadableExit(command, pullStoreReason(err))
 		}
-		remote, err = remotes(ctx, command, session, binding)
-		if err != nil {
-			return urfave.Exit(pullRemoteFailure(err), 3)
-		}
-		view, err = remote.Reader.ReadView(ctx)
-		if err != nil {
+	} else {
+		inspection, err = publicationstate.Inspect(ctx, workDirectory, binding)
+		if err != nil && !publicationPositionAbsent(err) {
 			remote.Close()
-			return pullViewFailure(command, err)
+			return pullUnreadableExit(command, pullStoreReason(err))
 		}
+		if err != nil {
+			inspection = publicationstate.Inspection{}
+		}
+	}
+	remote, err = remotes(ctx, command, session, binding)
+	if err != nil {
+		return urfave.Exit(pullRemoteFailure(err), 3)
+	}
+	view, err = remote.Reader.ReadView(ctx)
+	if err != nil {
+		remote.Close()
+		return pullViewFailure(command, err)
 	}
 	defer remote.Close()
 	finding := pullFinding{Kind: pullFindingFirstUse}
@@ -341,20 +351,29 @@ func runPullCommand(
 		return err
 	}
 	if finding.Kind == pullFindingAbsent {
-		if !vault.Bound {
-			store, err := openPublicationPositionStore(vault.Directory, binding)
-			if err != nil {
-				return pullProvisionRefusal(command, err)
+		return nil
+	}
+	if installDirectory != "" && inspection.Present && finding.Kind == pullFindingMatches {
+		if err := installPullBinding(pullApplyPlanRequest{
+			Binding: binding, InstallDirectory: installDirectory,
+		}, workDirectory); err != nil {
+			if errors.Is(err, publicationstate.ErrProvisionalInstalledUndurable) {
+				return urfave.Exit(
+					"pull installed the local binding but could not confirm its durability; the installed store was kept",
+					4,
+				)
 			}
-			if err := store.Close(); err != nil {
-				return pullProvisionRefusal(command, err)
-			}
+			return urfave.Exit(
+				"pull accepted the position but could not install the local binding; the provisional store was kept",
+				4,
+			)
 		}
 		return nil
 	}
 	planRequest := pullApplyPlanRequest{
-		Command: command, Binding: binding, Vault: vault.Vault, Directory: vault.Directory,
-		Floor: inspection.Floor, Present: inspection.Present, Bound: vault.Bound,
+		Command: command, Binding: binding, Vault: vault.Vault, Directory: workDirectory,
+		InstallDirectory: installDirectory,
+		Floor:            inspection.Floor, Present: inspection.Present, Bound: vault.Bound,
 		View: view, Remote: remote, Confirmation: confirmation, Confirmed: command.IsSet("confirm"),
 		NonInteractive: nonInteractive,
 		AcceptPosition: !inspection.Present || finding.Kind == pullFindingDiverges,
@@ -405,6 +424,42 @@ func pullFindingExit(command *urfave.Command, finding pullFinding) error {
 
 func pullUnreadableExit(command *urfave.Command, reason string) error {
 	return unreadablePositionExit(command, "pull", reason)
+}
+
+func provisionalPullDirectory(paths platform.Paths, binding publicationstate.Binding) (string, error) {
+	root := paths.PublicationPendingDir()
+	if err := provisionPublicationStoreDirectory(root); err != nil {
+		return "", err
+	}
+	return publicationstate.ProvisionalDirectory(root, binding)
+}
+
+func pullInstallDirectory(paths platform.Paths, vault [32]byte, directory string) (string, error) {
+	if directory == "" {
+		return "", errors.New("the publication install directory is unavailable")
+	}
+	if _, err := os.Lstat(directory); errors.Is(err, os.ErrNotExist) {
+		return directory, nil
+	} else if err != nil {
+		return "", err
+	}
+	child := paths.PublicationStateDirFor(vault)
+	if _, err := os.Lstat(child); err == nil {
+		return "", errPublicationStoreName
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	return child, nil
+}
+
+func installPullBinding(input pullApplyPlanRequest, source string) error {
+	if input.InstallDirectory == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(input.InstallDirectory), 0o700); err != nil {
+		return err
+	}
+	return publicationstate.InstallProvisional(source, input.InstallDirectory, input.Binding)
 }
 
 func pullProvisionRefusal(command *urfave.Command, err error) error {
@@ -497,22 +552,23 @@ func writePublicationApplyConflicts(command *urfave.Command, err error) {
 }
 
 type pullApplyPlanRequest struct {
-	Command        *urfave.Command
-	Binding        publicationstate.Binding
-	Vault          [32]byte
-	Directory      string
-	Floor          publicationstate.Floor
-	Present        bool
-	Bound          bool
-	View           publicationstate.SuppliedRepositoryView
-	Remote         pullRemote
-	Confirmation   [32]byte
-	Confirmed      bool
-	NonInteractive bool
-	RemoteOnly     bool
-	AcceptPosition bool
-	Label          string
-	Settings       []pullSettingsSelection
+	Command          *urfave.Command
+	Binding          publicationstate.Binding
+	Vault            [32]byte
+	Directory        string
+	Floor            publicationstate.Floor
+	Present          bool
+	Bound            bool
+	View             publicationstate.SuppliedRepositoryView
+	Remote           pullRemote
+	Confirmation     [32]byte
+	Confirmed        bool
+	NonInteractive   bool
+	InstallDirectory string
+	RemoteOnly       bool
+	AcceptPosition   bool
+	Label            string
+	Settings         []pullSettingsSelection
 }
 
 type pullSettingsSelection struct {
@@ -591,10 +647,12 @@ func preparePullApply(
 		return pullApplyPreparation{}, err
 	}
 	if !input.Bound && input.Confirmed && adoption == nil {
-		return pullApplyPreparation{}, urfave.Exit(
-			input.label()+" refused: a confirmation cannot be verified for a vault with no local binding; run it without --confirm to review and provision the vault; nothing was changed",
-			3,
-		)
+		if _, err := publicationstate.Inspect(ctx, input.Directory, input.Binding); err != nil {
+			return pullApplyPreparation{}, urfave.Exit(
+				input.label()+" refused: a confirmation cannot be verified for a vault with no local binding; run it without --confirm to review and provision the vault; nothing was changed",
+				3,
+			)
+		}
 	}
 	if err := pullSettingsApplyRefusal(input, configuration, material, sources); err != nil {
 		return pullApplyPreparation{}, err
@@ -1349,6 +1407,24 @@ func applyPullPreparation(
 		accepted.Generation,
 		accepted.Sequence,
 	)
+	if err := journal.Close(); err != nil {
+		return output, urfave.Exit(
+			input.label()+" accepted the position but the apply journal could not be closed; the provisional store was kept",
+			4,
+		)
+	}
+	if err := installPullBinding(input, preparation.Sources.stateDir()); err != nil {
+		if errors.Is(err, publicationstate.ErrProvisionalInstalledUndurable) {
+			return output, urfave.Exit(
+				input.label()+" installed the local binding but could not confirm its durability; the installed store was kept",
+				4,
+			)
+		}
+		return output, urfave.Exit(
+			input.label()+" accepted the position but could not install the local binding; the provisional store was kept",
+			4,
+		)
+	}
 	return output, nil
 }
 
@@ -1785,6 +1861,18 @@ func acceptPullPosition(
 		accepted.Generation,
 		accepted.Sequence,
 	)
+	if err := installPullBinding(input, preparation.Sources.stateDir()); err != nil {
+		if errors.Is(err, publicationstate.ErrProvisionalInstalledUndurable) {
+			return output, urfave.Exit(
+				input.label()+" installed the local binding but could not confirm its durability; the installed store was kept",
+				4,
+			)
+		}
+		return output, urfave.Exit(
+			input.label()+" accepted the position but could not install the local binding; the provisional store was kept",
+			4,
+		)
+	}
 	return output, nil
 }
 
