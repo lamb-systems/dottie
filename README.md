@@ -107,6 +107,11 @@ selector; a miss refuses rather than falling back to the sole binding. Exit code
 committed publication or a no-op, `2` for a usage error, `3` for a refusal, `4` for a partial or
 indeterminate outcome. A queued or indeterminate publication is never reported as success.
 
+A machine with no local binding stages its first pull in a private `publication-pending` workspace.
+The binding is installed only after its first floor is accepted, so a refused newcomer pull cannot
+override the registry default on the next selector-free run. `push` requires an installed binding;
+run `pull` once on a new machine before publishing from it.
+
 ## How it works
 
 A publication is two records in your repository, plus an index record once the account has one.

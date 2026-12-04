@@ -266,7 +266,11 @@ failure exits 4 and keeps the recorded selection. It creates no vault key or vau
 requires the stored account session. The first `push` is the only publication
 of that vault, through the v2 plaintext profile; Dottie chooses packed or file-set automatically. The
 reader and writer accept an additional vault only when a local binding or verified registry entry
-selects it.
+selects it. A newcomer pull stages in a private `publication-pending` workspace outside the installed
+publication state. The binding is installed only after the first floor is accepted, using a no-replace
+rename; a pull refused before installation leaves no installed binding. A failure after the rename is
+reported as installed with durability unconfirmed, not as absent. Pending stores are local plaintext
+custody and are not scanned by selector resolution.
 
 `--alias` records a label for `--vault`, stored with the account that recorded it so it cannot select a
 vault recorded under another. It defaults to the vault name when that name is already a legal alias. An

@@ -49,6 +49,14 @@ not write a registry. The client therefore does not depend on provider filtering
 collection into the required set: doing so fails sign-in wherever the authorization server declines the
 scope.
 
+## Interrupted newcomer pulls
+
+A newcomer pull uses `<state>/dottie/publication-pending/` for its private workspace. It is not an
+installed binding and does not select a vault. A plan-only pull leaves it for the confirmation; a
+refused or interrupted pull may leave it for recovery. Inspect the journal and accepted floor before
+removing it. Installation uses a no-replace directory rename, so an existing installed binding is
+never overwritten.
+
 ## Packaging
 
 `packaging/` holds the files a distribution needs: the desktop entry, the systemd user unit for

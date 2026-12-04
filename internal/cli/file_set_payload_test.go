@@ -355,12 +355,18 @@ func runPullFileSetStep(
 
 func pullFileSetFloorPresent(t *testing.T, fixture *pullTestFixture) bool {
 	t.Helper()
-	inspection, err := publicationstate.Inspect(
-		context.Background(),
-		fixture.paths.PublicationStateDir(),
+	directory, err := publicationstate.ProvisionalDirectory(
+		fixture.paths.PublicationPendingDir(),
 		fixture.binding,
 	)
 	require.NoError(t, err)
+	inspection, err := publicationstate.Inspect(context.Background(), directory, fixture.binding)
+	if err != nil {
+		if publicationPositionAbsent(err) {
+			return false
+		}
+		require.NoError(t, err)
+	}
 	return inspection.Present
 }
 

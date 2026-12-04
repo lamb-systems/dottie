@@ -511,6 +511,16 @@ func (fixture *pullTestFixture) targetPath(name string) string {
 	return filepath.Join(fixture.paths.Home, "config", name)
 }
 
+func pullTestProvisionalDirectory(t *testing.T, fixture *pullTestFixture) string {
+	t.Helper()
+	directory, err := publicationstate.ProvisionalDirectory(
+		fixture.paths.PublicationPendingDir(),
+		fixture.binding,
+	)
+	require.NoError(t, err)
+	return directory
+}
+
 func pullTestConfirmation(t *testing.T, output string) string {
 	t.Helper()
 	match := regexp.MustCompile(`(?m)^confirmation: ([0-9a-f]{64})$`).FindStringSubmatch(output)
@@ -866,12 +876,17 @@ func TestPullAdoptsThePublishedVaultWhenNoBindingIsStored(t *testing.T) {
 	assert.Contains(t, stdout.String(), "vault: "+pullTestVaultHex()+" (adopted from the published position at self)\n")
 	assert.Contains(t, stdout.String(), "pull: first-use\n")
 	assert.Contains(t, stdout.String(), "pull: plan only; nothing was applied; repeat with --confirm ")
-	info, err := os.Stat(fixture.paths.PublicationStateDir())
-	require.NoError(t, err, "the unconfirmed newcomer pull did not provision the position store")
+	assert.NoDirExists(t, fixture.paths.PublicationStateDir())
+	pending := pullTestProvisionalDirectory(t, fixture)
+	info, err := os.Stat(pending)
+	require.NoError(t, err, "the unconfirmed newcomer pull did not provision the provisional store")
 	assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
-	stored, err := publicationstate.ReadBinding(fixture.paths.PublicationStateDir())
+	stored, err := publicationstate.ReadBinding(pending)
 	require.NoError(t, err)
-	assert.Equal(t, fixture.binding, stored, "the adopted binding was not recorded")
+	assert.Equal(t, fixture.binding, stored, "the provisional binding was not recorded")
+	bindings, err := publicationstate.ReadBindingDirectories(fixture.paths.PublicationStateDir())
+	require.NoError(t, err)
+	assert.Empty(t, bindings)
 }
 
 func TestPullReportsAnUnavailableRegistryWithoutChangingTheVault(t *testing.T) {
@@ -1308,14 +1323,12 @@ func TestPullProvisionsAnAbsentPositionStoreAndAdoptsOnlyOnConfirm(t *testing.T)
 	assert.Contains(t, stdout.String(), fmt.Sprintf("apply: write init.lua size=%d\n", len(pullTestBaseContent)))
 	assert.Contains(t, stdout.String(), "pull: plan only; nothing was applied; repeat with --confirm ")
 	assert.NotContains(t, stdout.String(), "pull: applied")
-	info, err := os.Stat(fixture.paths.PublicationStateDir())
-	require.NoError(t, err, "the unconfirmed newcomer pull did not provision the position store")
+	assert.NoDirExists(t, fixture.paths.PublicationStateDir())
+	pending := pullTestProvisionalDirectory(t, fixture)
+	info, err := os.Stat(pending)
+	require.NoError(t, err, "the unconfirmed newcomer pull did not provision the provisional store")
 	assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
-	inspection, err := publicationstate.Inspect(
-		context.Background(),
-		fixture.paths.PublicationStateDir(),
-		fixture.binding,
-	)
+	inspection, err := publicationstate.Inspect(context.Background(), pending, fixture.binding)
 	require.NoError(t, err)
 	assert.False(t, inspection.Present, "the unconfirmed newcomer pull accepted a floor")
 	_, statErr := os.Lstat(fixture.targetPath("init.lua"))
@@ -1368,13 +1381,10 @@ func TestPullReportsAnEmptyProviderPositionWithoutAdoptingAnything(t *testing.T)
 	code = runPullForTest(command, &code, "--did", pullTestDID, "--vault", pullTestVaultHex())
 	require.Equal(t, 0, code, stderr.String())
 	assert.Equal(t, "pull: absent\n", stdout.String())
-	inspection, err := publicationstate.Inspect(
-		context.Background(),
-		fixture.paths.PublicationStateDir(),
-		fixture.binding,
-	)
+	bindings, err := publicationstate.ReadBindingDirectories(fixture.paths.PublicationStateDir())
 	require.NoError(t, err)
-	assert.False(t, inspection.Present)
+	assert.Empty(t, bindings)
+	assert.NoDirExists(t, fixture.paths.PublicationStateDir())
 }
 
 func TestPullReportsAHeldStoreAsUnreadableAndTouchesNothing(t *testing.T) {
@@ -1410,10 +1420,10 @@ func TestPullUsesItsOwnDirectoryWhenTheRootStoreIsBoundToAnotherVault(t *testing
 	require.NoError(t, err)
 	assert.Equal(t, rootBinding, afterBinding, "the root store was changed")
 	foreign := [32]byte{0x63}
-	assert.DirExists(
+	assert.NoDirExists(
 		t,
 		fixture.paths.PublicationStateDirFor(foreign),
-		"the foreign vault did not get its own directory",
+		"the unaccepted foreign vault was installed",
 	)
 	assert.NotZero(t, reader.count(), "the foreign vault did not contact the provider")
 }
@@ -2993,4 +3003,18 @@ func TestPullRefusesAnExactActiveCandidateBeforeWriting(t *testing.T) {
 	)
 	require.NoError(t, err)
 	assert.Equal(t, before, inspection.Floor)
+}
+
+func TestPullInstallDirectoryUsesARootWhenAbsentAndAChildWhenPresent(t *testing.T) {
+	paths := newVaultResolutionTestPaths(t)
+	vault := [32]byte{0x8c}
+	directory, err := pullInstallDirectory(paths, vault, paths.PublicationStateDir())
+	require.NoError(t, err)
+	assert.Equal(t, paths.PublicationStateDir(), directory)
+
+	require.NoError(t, os.MkdirAll(paths.PublicationStateDir(), 0o700))
+	require.NoError(t, os.Chmod(paths.PublicationStateDir(), 0o700))
+	directory, err = pullInstallDirectory(paths, vault, paths.PublicationStateDir())
+	require.NoError(t, err)
+	assert.Equal(t, paths.PublicationStateDirFor(vault), directory)
 }

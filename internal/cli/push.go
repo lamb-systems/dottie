@@ -26,6 +26,10 @@ var errExtraRegistryGrantRequired = errors.New(
 	"publishing an additional vault requires the registry grant",
 )
 
+var errNoInstalledBinding = errors.New(
+	"no installed local publication binding exists; run dottie pull once to adopt the published vault",
+)
+
 type pushSession struct {
 	Session *atproto.Session
 }
@@ -375,6 +379,9 @@ func pushSourceFailure(err error) string {
 	if errors.Is(err, errPublicationStoreUnsafe) {
 		return "push refused: " + errPublicationStoreUnsafe.Error() + "; it was left unchanged"
 	}
+	if errors.Is(err, errNoInstalledBinding) {
+		return "push refused: " + err.Error() + "; nothing was published"
+	}
 	if errors.Is(err, errContestedVault) || errors.Is(err, errPublicationStoreName) {
 		return "push refused: " + err.Error() + "; nothing was changed"
 	}
@@ -674,6 +681,10 @@ func openPublicationPushSources(
 				_ = store.Close()
 				return publicationPushSources{}, err
 			}
+		}
+		if !resolved.Bound {
+			_ = store.Close()
+			return publicationPushSources{}, errNoInstalledBinding
 		}
 		if resolved.KeyLayout != publication.KeyLayoutOriginal &&
 			!atproto.HasRegistryScope(session.Session.Scopes) {
