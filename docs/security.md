@@ -155,11 +155,12 @@ label before it can reach output.
 Discovery reads the registry record when the session holds the `repo:` grant for
 `systems.lamb.dottie.vaultRegistryV2`, and falls back to the single head at `self` when it does not.
 That grant is requested at sign-in and deliberately not required, so a session without it keeps
-publishing, pulling and syncing exactly as before. The decision is the client's alone: it consults its
-own grant before reading anything, and a session without the grant reports the registry as unavailable
-rather than absent, without asking the provider and without then treating whatever it received as
-evidence of absence. The same predicate gates the write, so a session without the grant never sends a
-registry write and says so instead. A registry record that is present but malformed, or whose entry
+publishing, pulling and syncing an original-layout vault. The client may read a signed repository
+revision to classify the vault before it consults the grant, but a session without the grant does not
+use the registry for discovery. It reports the registry as unavailable rather than absent and does not
+treat whatever it received as evidence of absence. The same predicate gates the write, so a session
+without the grant never sends a registry write and says so instead. An extra-layout `sync` refuses
+before applying its pull half when the effective session lacks that grant. A registry record that is present but malformed, or whose entry
 points at a head this build cannot verify, is refused rather than ignored, so corrupting one record
 cannot silently downgrade discovery.
 
@@ -259,9 +260,10 @@ Before recording any local state it authenticates a repository revision and refu
 retired v1 `vault*` collection, a v2 head for the minted fingerprint, or unclassifiable v2 state such as
 snapshot or registry records without a valid original head. Records from other applications do not block
 bootstrap. Bootstrap writes no repository record: it mints a 32-byte local vault seed before the
-preflight, derives the vault identity from the vault name and that seed, discards the seed, and records
-the local vault selection and the local publication binding with the chosen layout. It touches no
-keyring item, so it needs no unlocked Secret Service collection. The first `push` is the only publication
+preflight, derives the vault identity from the vault name and that seed, discards the seed, records the
+local vault selection, and then records the local publication binding with the chosen layout. A binding
+failure exits 4 and keeps the recorded selection. It creates no vault key or vault keyring item, but it
+requires the stored account session. The first `push` is the only publication
 of that vault, through the v2 plaintext profile; Dottie chooses packed or file-set automatically. The
 reader and writer accept an additional vault only when a local binding or verified registry entry
 selects it.

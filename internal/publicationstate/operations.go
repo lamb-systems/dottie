@@ -273,6 +273,9 @@ func (s *Store) PrepareMaterial(
 	if err != nil {
 		return Proposal{}, err
 	}
+	if err := s.rejectActiveCandidate(ctx, s.conn, validated.candidate, StagePrepare); err != nil {
+		return Proposal{}, err
+	}
 	return s.proposal(mode, validated, state, trace, StagePrepare)
 }
 

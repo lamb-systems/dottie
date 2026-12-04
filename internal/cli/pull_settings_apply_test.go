@@ -272,11 +272,9 @@ func TestPullRefusesAPublishedSettingsTargetWithoutASettingsBackend(t *testing.T
 	_, statErr := os.Lstat(fixture.targetPath("init.lua"))
 	require.ErrorIs(t, statErr, os.ErrNotExist, "a refused settings apply wrote local files")
 
-	inspection, err := publicationstate.Inspect(
-		context.Background(), fixture.paths.PublicationStateDir(), fixture.binding,
-	)
+	bindings, err := publicationstate.ReadBindingDirectories(fixture.paths.PublicationStateDir())
 	require.NoError(t, err)
-	assert.False(t, inspection.Present)
+	assert.Empty(t, bindings)
 }
 
 func TestPullRefusesASettingsPlanWithoutCommittingTheAdoption(t *testing.T) {
@@ -329,11 +327,9 @@ func TestPullRefusesASettingsPlanWithoutCommittingTheAdoption(t *testing.T) {
 	assert.False(t, found, "a refused settings plan committed the adopted target anyway")
 	assert.Empty(t, backend.sets, "a refused plan wrote settings")
 
-	inspection, err := publicationstate.Inspect(
-		context.Background(), fixture.paths.PublicationStateDir(), fixture.binding,
-	)
+	bindings, err := publicationstate.ReadBindingDirectories(fixture.paths.PublicationStateDir())
 	require.NoError(t, err)
-	assert.False(t, inspection.Present, "a refused settings plan advanced the floor")
+	assert.Empty(t, bindings, "a refused settings plan recorded a binding")
 }
 
 func TestPullRefusesASettingsAdoptionWithoutABackendBeforeAToken(t *testing.T) {

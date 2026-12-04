@@ -369,3 +369,44 @@ func TestAuthMethodPreservesStatusOnChallengeBodyReadError(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, authStatusFromError(err))
 	assert.NotContains(t, err.Error(), "super-secret-token")
 }
+
+func TestAuthMethodRequiresTheRegistryGrantBeforeDispatch(t *testing.T) {
+	fake, client, _ := newFakeOAuth(t)
+	identity, err := client.Discover(context.Background(), testHandle)
+	require.NoError(t, err)
+	session := testAuthSession(t, identity, "access-token-shape")
+	fake.resourceResponses = []fakeResourceResponse{{status: http.StatusNoContent}}
+	auth, err := NewAuthMethod(client, identity, testHandle, session)
+	require.NoError(t, err)
+	request, err := http.NewRequestWithContext(
+		RequireRegistryGrant(context.Background()),
+		http.MethodGet,
+		"https://shard.example/resource",
+		nil,
+	)
+	require.NoError(t, err)
+	_, err = auth.DoWithAuth(client.HTTPClient, request, syntax.NSID("com.atproto.repo.createRecord"))
+	require.ErrorIs(t, err, ErrAuthMethodSession)
+	require.ErrorIs(t, err, ErrDottieRegistryGrantRequired)
+	assert.Empty(t, fake.resourceRequests)
+}
+
+func TestATClientTransportPropagatesTheRegistryGrantRequirement(t *testing.T) {
+	fake, client, _ := newFakeOAuth(t)
+	identity, err := client.Discover(context.Background(), testHandle)
+	require.NoError(t, err)
+	session := testAuthSession(t, identity, "access-token-shape")
+	api, err := NewSessionAPIClient(client, identity, testHandle, session)
+	require.NoError(t, err)
+	transport := NewATClientTransport(api)
+	_, _, err = transport.Do(
+		RequireRegistryGrant(context.Background()),
+		http.MethodPost,
+		"com.atproto.repo.applyWrites",
+		nil,
+		[]byte(`{}`),
+		"application/json",
+	)
+	require.ErrorIs(t, err, ErrDottieRegistryGrantRequired)
+	assert.Empty(t, fake.resourceRequests)
+}

@@ -562,6 +562,9 @@ func runSyncCommand(
 			3,
 		)
 	}
+	if syncExtraRegistryGrantMissing(vault, session) {
+		return syncExtraRegistryGrantRefusal()
+	}
 	binding := publicationstate.Binding{
 		AccountDID: did.String(), Backend: publicationstate.BackendPublicRepo,
 		Repository: "at://" + did.String(), Vault: vault.Vault,
@@ -587,6 +590,9 @@ func runSyncCommand(
 	if err != nil {
 		return syncViewFailure(command, err)
 	}
+	if syncExtraRegistryGrantMissing(vault, session) {
+		return syncExtraRegistryGrantRefusal()
+	}
 	finding := comparePullPosition(inspection.Floor, view)
 	if finding.Kind == pullFindingUnreadable {
 		return syncFindingExit(command, finding)
@@ -599,13 +605,16 @@ func runSyncCommand(
 	}
 	planRequest := pullApplyPlanRequest{
 		Command: command, Binding: binding, Vault: vault.Vault, Directory: vault.Directory,
-		Floor: inspection.Floor, Present: inspection.Present,
+		Floor: inspection.Floor, Present: inspection.Present, Bound: vault.Bound,
 		View: view, Remote: remote, Confirmation: confirmation, Confirmed: command.IsSet("confirm"),
 		RemoteOnly: true, Label: "sync",
 	}
 	preparation, err := preparePullApply(ctx, planRequest, applySources)
 	if err != nil {
 		return err
+	}
+	if syncExtraRegistryGrantMissing(vault, session) {
+		return syncExtraRegistryGrantRefusal()
 	}
 	if len(drop) != 0 {
 		terminal := view.Snapshots[len(view.Snapshots)-1]
@@ -1166,6 +1175,18 @@ func syncCandidatePosition(
 	return publicationstate.Floor{
 		RecordCID: recordCID, SnapshotKey: terminal.Key, Sequence: record.PublicationSeq,
 	}, true, nil
+}
+
+func syncExtraRegistryGrantMissing(vault resolvedVault, session pushSession) bool {
+	return vault.KeyLayout == publication.KeyLayoutExtra &&
+		(session.Session == nil || !atproto.HasRegistryScope(session.Session.Scopes))
+}
+
+func syncExtraRegistryGrantRefusal() error {
+	return urfave.Exit(
+		"sync refused: publishing an additional vault requires the registry grant; nothing was changed",
+		3,
+	)
 }
 
 func prepareSyncPushIdentity(

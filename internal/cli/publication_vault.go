@@ -318,7 +318,10 @@ func resolvePublicationSelection(
 	requested.AccountDID = accountDID
 	if requested.Vault == ([32]byte{}) && requested.Alias == "" && requested.DeviceID == "" {
 		layout, layoutErr := readPublicationStateLayout(paths)
-		if layoutErr == nil && len(layout.forAccountAll(accountDID)) > 1 {
+		if layoutErr != nil {
+			return resolvedVault{}, layoutErr
+		}
+		if len(layout.forAccountAll(accountDID)) > 1 {
 			return resolvedVault{}, errAmbiguousLocalVault
 		}
 	}
@@ -340,7 +343,7 @@ func resolvePublicationSelection(
 	if !errors.Is(err, service.ErrNoVaultSelection) {
 		return resolvedVault{}, err
 	}
-	if requested.Vault != ([32]byte{}) || requested.Alias != "" {
+	if requested.Vault != ([32]byte{}) || requested.Alias != "" || requested.DeviceID != "" {
 		return resolvedVault{}, err
 	}
 	layout, layoutErr := readPublicationStateLayout(paths)
@@ -537,17 +540,24 @@ func resolvePublishedAliasVault(
 		if directoryErr != nil {
 			return resolvedVault{}, publicationStateDirectoryRefusal(command, label, directoryErr)
 		}
-		keyLayout, layoutErr := publication.RegistryEntryLayout(entry)
+		keyLayout, bound, layoutErr := publicationStateKeyLayout(directory, entry.Vault, session.Session.DID)
 		if layoutErr != nil {
-			return resolvedVault{}, urfave.Exit(
-				label+" refused: the published registry entry for the alias "+
-					escapeField(selector.Alias)+" cannot be verified; nothing was changed",
-				3,
-			)
+			return resolvedVault{}, publicationStateDirectoryRefusal(command, label, layoutErr)
+		}
+		if !bound {
+			keyLayout, layoutErr = publication.RegistryEntryLayout(entry)
+			if layoutErr != nil {
+				return resolvedVault{}, urfave.Exit(
+					label+" refused: the published registry entry for the alias "+
+						escapeField(selector.Alias)+" cannot be verified; nothing was changed",
+					3,
+				)
+			}
 		}
 		return resolvedVault{
 			Vault:     entry.Vault,
 			KeyLayout: keyLayout,
+			Bound:     bound,
 			Origin:    pullVaultFromPublishedAlias,
 			Alias:     selector.Alias,
 			Directory: directory,

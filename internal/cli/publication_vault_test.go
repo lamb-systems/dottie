@@ -561,6 +561,7 @@ func TestResolvePublicationSelectionCarriesTheBindingLayoutForARecordedSelection
 		context.Background(), coordinator, service.VaultSelection{}, paths, pushTestDID,
 	)
 	require.NoError(t, err)
+	assert.Equal(t, binding.Vault, resolved.Vault)
 	assert.Equal(t, publication.KeyLayoutExtra, resolved.KeyLayout)
 }
 
@@ -636,9 +637,10 @@ func TestResolvePublicationVaultReadsTheRegistryForAnUnboundExplicitVault(t *tes
 	assert.Equal(t, 1, calls)
 	assert.Equal(t, vault, resolved.Vault)
 	assert.Equal(t, publication.KeyLayoutExtra, resolved.KeyLayout)
+	assert.False(t, resolved.Bound)
 }
 
-func TestResolvePublicationSelectionIgnoresACorruptUnrelatedBinding(t *testing.T) {
+func TestResolvePublicationSelectionRefusesACorruptUnrelatedBinding(t *testing.T) {
 	paths := newVaultResolutionTestPaths(t)
 	store := newVaultResolutionStore(t, paths)
 	binding := publicationstate.Binding{
@@ -655,11 +657,11 @@ func TestResolvePublicationSelectionIgnoresACorruptUnrelatedBinding(t *testing.T
 	require.NoError(t, os.WriteFile(filepath.Join(corrupt, "publication.db"), []byte("not a database"), 0o600))
 	coordinator, err := service.NewCoordinator(service.Dependencies{State: store, Paths: paths})
 	require.NoError(t, err)
-	resolved, err := resolvePublicationSelection(
+	_, err = resolvePublicationSelection(
 		context.Background(), coordinator, service.VaultSelection{}, paths, pushTestDID,
 	)
-	require.NoError(t, err)
-	assert.Equal(t, publication.KeyLayoutExtra, resolved.KeyLayout)
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, errNoLocalVault)
 }
 
 func TestOpenPublicationPushSourcesAcceptsAnExtraBindingBeforeTheKeyring(t *testing.T) {
@@ -729,4 +731,45 @@ func TestResolvePublicationVaultKeepsTheOriginalFallbackForAnExplicitFingerprint
 	assert.Equal(t, vault, resolved.Vault)
 	assert.Equal(t, publication.KeyLayoutOriginal, resolved.KeyLayout)
 	assert.False(t, resolved.Bound)
+}
+
+func TestResolvePublicationSelectionRefusesAnUnmatchedExplicitDevice(t *testing.T) {
+	paths := newVaultResolutionTestPaths(t)
+	store := newVaultResolutionStore(t, paths)
+	binding := publicationstate.Binding{
+		AccountDID: pushTestDID, Backend: publicationstate.BackendPublicRepo,
+		Repository: "at://" + pushTestDID, Vault: [32]byte{0x8a},
+	}
+	require.NoError(t, store.PutVaultSelection(context.Background(), state.VaultSelection{
+		Vault: binding.Vault, DeviceID: "synthetic-device", RecordedAt: 7, AccountDID: pushTestDID,
+	}))
+	writeVaultResolutionBinding(t, paths, binding)
+	coordinator, err := service.NewCoordinator(service.Dependencies{State: store, Paths: paths})
+	require.NoError(t, err)
+	resolved, err := resolvePublicationSelection(
+		context.Background(), coordinator, service.VaultSelection{DeviceID: "other-device"}, paths, pushTestDID,
+	)
+	assert.Equal(t, resolvedVault{}, resolved)
+	require.ErrorIs(t, err, service.ErrNoVaultSelection)
+}
+
+func TestResolvePublicationSelectionAcceptsAMatchingExplicitDevice(t *testing.T) {
+	paths := newVaultResolutionTestPaths(t)
+	store := newVaultResolutionStore(t, paths)
+	binding := publicationstate.Binding{
+		AccountDID: pushTestDID, Backend: publicationstate.BackendPublicRepo,
+		Repository: "at://" + pushTestDID, Vault: [32]byte{0x8b},
+	}
+	require.NoError(t, store.PutVaultSelection(context.Background(), state.VaultSelection{
+		Vault: binding.Vault, DeviceID: "synthetic-device", RecordedAt: 7, AccountDID: pushTestDID,
+	}))
+	writeVaultResolutionBinding(t, paths, binding)
+	coordinator, err := service.NewCoordinator(service.Dependencies{State: store, Paths: paths})
+	require.NoError(t, err)
+	resolved, err := resolvePublicationSelection(
+		context.Background(), coordinator, service.VaultSelection{DeviceID: "synthetic-device"}, paths, pushTestDID,
+	)
+	require.NoError(t, err)
+	assert.Equal(t, binding.Vault, resolved.Vault)
+	assert.True(t, resolved.Bound)
 }

@@ -141,6 +141,9 @@ func (a *resourceAuthMethod) DoWithAuth(
 	if err := a.validateSession(); err != nil {
 		return nil, authMethodError(ErrAuthMethodSession, err)
 	}
+	if err := requireRegistryGrant(request.Context(), a.session); err != nil {
+		return nil, authMethodError(ErrAuthMethodSession, err)
+	}
 	if a.session.AccessToken.Reveal() == "" {
 		if err := a.refresh(request.Context()); err != nil {
 			kind := ErrAuthMethodSession
@@ -258,6 +261,9 @@ func (a *resourceAuthMethod) refresh(ctx context.Context) error {
 	*a.session = *refreshed
 	a.identity = identity
 	a.handle = identity.Handle
+	if err := requireRegistryGrant(ctx, a.session); err != nil {
+		return err
+	}
 	if a.session.AccessToken.Reveal() == "" {
 		return ErrSessionUnavailable
 	}

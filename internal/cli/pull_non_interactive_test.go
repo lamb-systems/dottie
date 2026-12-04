@@ -131,6 +131,9 @@ func TestPullNonInteractiveRefusesWhenTheReviewCannotBeWritten(t *testing.T) {
 	loaded, err := config.Load(fixture.paths)
 	require.NoError(t, err)
 	assert.Empty(t, loaded.Targets, "an unwritable review adopted a target")
+	bindings, err := publicationstate.ReadBindingDirectories(fixture.paths.PublicationStateDir())
+	require.NoError(t, err)
+	assert.Empty(t, bindings, "an unwritable review left a local binding")
 }
 
 func TestPullNonInteractiveRefusesAConfigurationThatChangedDuringTheReview(t *testing.T) {

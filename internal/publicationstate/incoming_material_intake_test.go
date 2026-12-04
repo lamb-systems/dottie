@@ -960,3 +960,48 @@ func intakeDurableMutation(t *testing.T, ctx context.Context, store *Store) uint
 	require.Len(t, value, 8)
 	return binary.BigEndian.Uint64(value)
 }
+
+func TestPrepareMaterialRefusesAnExactActiveCandidate(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, BackendPublicRepo)
+	f.appendRecord(t, 0)
+	f.appendRecord(t, 1)
+	store, _ := newStore(t, f)
+	t.Cleanup(func() { assert.NoError(t, store.Close()) })
+
+	genesis := f.observation(1)
+	firstProposal := prepareFirstUse(t, store, genesis, f.payload)
+	_, err := store.AcceptMaterial(
+		ctx,
+		ModeFirstUse,
+		firstProposal.StateToken,
+		genesis,
+		f.payload,
+		firstProposal.Confirmation,
+	)
+	require.NoError(t, err)
+
+	candidate := attemptCandidate(f, 1)
+	view := attemptView(f, genesis, false)
+	review := attemptReview()
+	attemptProposal, err := store.PrepareAttempt(ctx, candidate, view, review)
+	require.NoError(t, err)
+	_, err = store.CreateAttempt(
+		ctx,
+		attemptProposal.StateToken,
+		candidate,
+		view,
+		review,
+		attemptProposal.Confirmation,
+	)
+	require.NoError(t, err)
+
+	proposal, err := store.PrepareMaterial(
+		ctx,
+		ModeAdvance,
+		f.observation(2),
+		MaterialInput{Payload: f.payload},
+	)
+	requireErrorMetadata(t, err, ErrConsent, StagePrepare, ReasonActiveAttempt)
+	assert.Equal(t, Proposal{}, proposal)
+}

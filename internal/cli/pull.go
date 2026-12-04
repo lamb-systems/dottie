@@ -291,7 +291,7 @@ func runPullCommand(
 	}
 	var remote pullRemote
 	var view publicationstate.SuppliedRepositoryView
-	preflight := !vault.Bound && (vault.Origin == "" || vault.Origin == pullVaultFromAlias)
+	preflight := !vault.Bound
 	if preflight {
 		remote, err = remotes(ctx, command, session, binding)
 		if err != nil {
@@ -303,28 +303,20 @@ func runPullCommand(
 			return pullViewFailure(command, err)
 		}
 	}
-	store, err := openPublicationPositionStore(vault.Directory, binding)
-	if err != nil {
-		if preflight {
-			remote.Close()
+	var inspection publicationstate.Inspection
+	if vault.Bound {
+		store, err := openPublicationPositionStore(vault.Directory, binding)
+		if err != nil {
+			return pullProvisionRefusal(command, err)
 		}
-		return pullProvisionRefusal(command, err)
-	}
-	if err := store.Close(); err != nil {
-		if preflight {
-			remote.Close()
+		if err := store.Close(); err != nil {
+			return pullProvisionRefusal(command, err)
 		}
-		return pullProvisionRefusal(command, err)
-	}
-	inspection, err := publicationstate.Inspect(ctx, vault.Directory, binding)
-	if err != nil {
-		if preflight {
-			remote.Close()
+		inspection, err = publicationstate.Inspect(ctx, vault.Directory, binding)
+		if err != nil {
+			writeRebuildRequiredHint(command, err, vault.Directory)
+			return pullUnreadableExit(command, pullStoreReason(err))
 		}
-		writeRebuildRequiredHint(command, err, vault.Directory)
-		return pullUnreadableExit(command, pullStoreReason(err))
-	}
-	if !preflight {
 		remote, err = remotes(ctx, command, session, binding)
 		if err != nil {
 			return urfave.Exit(pullRemoteFailure(err), 3)
@@ -349,11 +341,20 @@ func runPullCommand(
 		return err
 	}
 	if finding.Kind == pullFindingAbsent {
+		if !vault.Bound {
+			store, err := openPublicationPositionStore(vault.Directory, binding)
+			if err != nil {
+				return pullProvisionRefusal(command, err)
+			}
+			if err := store.Close(); err != nil {
+				return pullProvisionRefusal(command, err)
+			}
+		}
 		return nil
 	}
 	planRequest := pullApplyPlanRequest{
 		Command: command, Binding: binding, Vault: vault.Vault, Directory: vault.Directory,
-		Floor: inspection.Floor, Present: inspection.Present,
+		Floor: inspection.Floor, Present: inspection.Present, Bound: vault.Bound,
 		View: view, Remote: remote, Confirmation: confirmation, Confirmed: command.IsSet("confirm"),
 		NonInteractive: nonInteractive,
 		AcceptPosition: !inspection.Present || finding.Kind == pullFindingDiverges,
@@ -502,6 +503,7 @@ type pullApplyPlanRequest struct {
 	Directory      string
 	Floor          publicationstate.Floor
 	Present        bool
+	Bound          bool
 	View           publicationstate.SuppliedRepositoryView
 	Remote         pullRemote
 	Confirmation   [32]byte
@@ -549,7 +551,13 @@ type pullApplyTargetAdoption struct {
 }
 
 func (preparation pullApplyPreparation) applies() bool {
-	return !preparation.AcceptOnly && preparation.Staged.StateToken != ([32]byte{})
+	if preparation.AcceptOnly {
+		return false
+	}
+	if preparation.Staged.StateToken != ([32]byte{}) {
+		return true
+	}
+	return preparation.Plan.Changes != 0 || preparation.SettingsPlan.Changes != 0
 }
 
 func preparePullApply(
@@ -581,6 +589,12 @@ func preparePullApply(
 	configuration, adoption, skipped, err := pullApplyAdoption(sources, material, input)
 	if err != nil {
 		return pullApplyPreparation{}, err
+	}
+	if !input.Bound && input.Confirmed && adoption == nil {
+		return pullApplyPreparation{}, urfave.Exit(
+			input.label()+" refused: a confirmation cannot be verified for a vault with no local binding; run it without --confirm to review and provision the vault; nothing was changed",
+			3,
+		)
 	}
 	if err := pullSettingsApplyRefusal(input, configuration, material, sources); err != nil {
 		return pullApplyPreparation{}, err
@@ -726,7 +740,37 @@ func preparePullApply(
 			)
 		}
 	}
+	observation := pullApplyObservation(input.View)
+	if input.NonInteractive {
+		preparation.SettingsRequest = settingsRequest
+		preparation.SettingsPlan = settingsPlan
+		preparation.Observation = observation
+		preparation.AcceptOnly = plan.Changes == 0 && settingsPlan.Changes == 0 && input.AcceptPosition
+		return preparation, nil
+	}
+	if !input.Present {
+		store, err := openPublicationPositionStore(sources.stateDir(), input.Binding)
+		if err != nil {
+			return pullApplyPreparation{}, urfave.Exit(
+				input.label()+" refused: the local publication position store cannot be created; nothing was changed",
+				3,
+			)
+		}
+		if err := store.Close(); err != nil {
+			return pullApplyPreparation{}, urfave.Exit(
+				input.label()+" refused: the local publication position store cannot be closed; nothing was changed",
+				3,
+			)
+		}
+	}
 	if preparation.Adopted {
+		if _, err := service.StagePublicationAccept(ctx, service.PublicationAcceptStageRequest{
+			Directory: sources.stateDir(), Binding: input.Binding,
+			FloorRevision: input.Floor.Revision, Observation: observation,
+			Payloads: material.Payloads, Entries: material.Entries,
+		}); err != nil {
+			return pullApplyPreparation{}, pullAcceptStagingFailure(input.label(), err)
+		}
 		committed, err := commitPullAdoption(ctx, sources.Paths, adoption)
 		if err != nil {
 			return pullApplyPreparation{}, err
@@ -740,7 +784,6 @@ func preparePullApply(
 	}
 	preparation.SettingsRequest = settingsRequest
 	preparation.SettingsPlan = settingsPlan
-	observation := pullApplyObservation(input.View)
 	if plan.Changes == 0 && settingsPlan.Changes == 0 {
 		if !input.AcceptPosition {
 			return preparation, nil
@@ -1387,6 +1430,18 @@ func runPullNonInteractive(
 		}
 		return nil
 	}
+	if input.Bound && preparation.Staged.StateToken == ([32]byte{}) {
+		staged, err := service.StagePublicationAccept(ctx, service.PublicationAcceptStageRequest{
+			Directory: preparation.Sources.stateDir(), Binding: input.Binding,
+			FloorRevision: input.Floor.Revision, Observation: pullApplyObservation(input.View),
+			Payloads: preparation.Material.Payloads, Entries: preparation.Material.Entries,
+		})
+		if err != nil {
+			return pullAcceptStagingFailure(input.label(), err)
+		}
+		preparation.Observation = pullApplyObservation(input.View)
+		preparation.Staged = staged
+	}
 	if _, err := io.WriteString(
 		input.Command.Root().ErrWriter,
 		renderPullNonInteractiveReview(preparation),
@@ -1394,7 +1449,14 @@ func runPullNonInteractive(
 		return urfave.Exit(nonInteractiveRefusal("the review could not be written"), 3)
 	}
 	current, err := publicationstate.Inspect(ctx, preparation.Sources.stateDir(), input.Binding)
-	if err != nil || current.Present != input.Present || current.Floor.Revision != input.Floor.Revision {
+	if err != nil {
+		if input.Bound || !publicationPositionAbsent(err) {
+			return urfave.Exit(
+				nonInteractiveRefusal("the accepted floor changed after the review was written"),
+				3,
+			)
+		}
+	} else if current.Present != input.Present || current.Floor.Revision != input.Floor.Revision {
 		return urfave.Exit(
 			nonInteractiveRefusal("the accepted floor changed after the review was written"),
 			3,
@@ -1424,6 +1486,30 @@ func runPullNonInteractive(
 		return err
 	}
 	defer guard.Release()
+	if preparation.Staged.StateToken == ([32]byte{}) {
+		if !input.Bound {
+			store, err := openPublicationPositionStore(preparation.Sources.stateDir(), input.Binding)
+			if err != nil {
+				return pullProvisionRefusal(input.Command, err)
+			}
+			if err := store.Close(); err != nil {
+				return pullProvisionRefusal(input.Command, err)
+			}
+		}
+		staged, err := service.StagePublicationAccept(ctx, service.PublicationAcceptStageRequest{
+			Directory: preparation.Sources.stateDir(), Binding: input.Binding,
+			FloorRevision: input.Floor.Revision, Observation: pullApplyObservation(input.View),
+			Payloads: preparation.Material.Payloads, Entries: preparation.Material.Entries,
+		})
+		if err != nil {
+			if preparation.AcceptOnly {
+				return pullAcceptPositionStagingFailure(input.label(), preparation.Adopted, err)
+			}
+			return pullAcceptStagingFailure(input.label(), err)
+		}
+		preparation.Observation = pullApplyObservation(input.View)
+		preparation.Staged = staged
+	}
 	switch {
 	case preparation.AcceptOnly:
 		if err := pullNonInteractiveAcceptFence(ctx, input, preparation); err != nil {

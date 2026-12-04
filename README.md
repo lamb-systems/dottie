@@ -102,7 +102,8 @@ removes it. `--vault` is there for installs that know several vaults, and takes 
 fingerprint or a lowercase alias. `account bootstrap --alias` records one, and `pull` and `sync` resolve
 it locally first and from the published registry second; `push` resolves local aliases only, and
 `position status` resolves local aliases too. An explicit `--vault` always has to resolve: it never falls
-back to the recorded binding, which is what an omitted `--vault` uses. Exit codes: `0` for a
+back to the recorded binding, which is what an omitted `--vault` uses. An explicit `--device-id` is also a
+selector; a miss refuses rather than falling back to the sole binding. Exit codes: `0` for a
 committed publication or a no-op, `2` for a usage error, `3` for a refusal, `4` for a partial or
 indeterminate outcome. A queued or indeterminate publication is never reported as success.
 
@@ -231,7 +232,8 @@ upside is that losing your machine's keys does not lose the data: your account c
   that publishes before its session holds the registry scope gets no registry until it signs in again and
   commits another publication, and an alias change for a vault already listed stays local rather than
   rewriting that entry. A registry-resolved alias is refused for `pull --non-interactive` and for `sync`, because
-  neither has a human reviewing which vault a stranger's record chose. Pass the fingerprint.
+  neither has a human reviewing which vault a stranger's record chose. Pass the fingerprint. `sync` on an
+  additional-layout vault refuses before applying its pull half when the session lacks the registry grant.
   `position status` resolves local aliases and lists every local binding for the selected account.
 - `account bootstrap` allows a new fingerprint when the account already publishes a different vault and
   the session holds the registry grant. It refuses a fingerprint that is already published, a legacy
