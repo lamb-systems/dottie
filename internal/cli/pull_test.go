@@ -2785,3 +2785,212 @@ func TestOriginalLayoutPullTokensRemainByteIdentical(t *testing.T) {
 		pullAdoptionConfirmationToken(extra, 3, true, []byte{1, 2, 3}, 7, &pullApplyTargetAdoption{}),
 	)
 }
+
+func TestPullDoesNotProvisionAProviderSelectedVaultAfterAViewFailure(t *testing.T) {
+	fixture := newPullTestFixture(t)
+	fixture.configure(t, "")
+	reader := &pullTestReader{err: pullTestViewFailureError{reason: "chain"}}
+	vaults := func(context.Context, *urfave.Command, pushSession) (service.PublishedVault, error) {
+		return service.PublishedVault{Vault: fixture.binding.Vault}, nil
+	}
+	var stdout, stderr bytes.Buffer
+	code := 0
+	command := newPullTestCommandWithVaults(
+		t,
+		fixture,
+		&stdout,
+		&stderr,
+		&code,
+		pullTestSession(),
+		nil,
+		reader,
+		nil,
+		pushTestDIDs(pullTestDID),
+		vaults,
+	)
+	code = runPullForTest(command, &code, "--did", pullTestDID)
+	require.Equal(t, 3, code)
+	_, err := os.Lstat(fixture.paths.PublicationStateDir())
+	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestPullDoesNotBindAProviderSelectedVaultWhenItsPayloadIsMissing(t *testing.T) {
+	fixture := newPullTestFixture(t)
+	fixture.configure(t, "")
+	reader := &pullTestReader{view: fixture.view()}
+	vaults := func(context.Context, *urfave.Command, pushSession) (service.PublishedVault, error) {
+		return service.PublishedVault{Vault: fixture.binding.Vault}, nil
+	}
+	var stdout, stderr bytes.Buffer
+	code := 0
+	command := newPullTestCommandWithVaults(
+		t,
+		fixture,
+		&stdout,
+		&stderr,
+		&code,
+		pullTestSession(),
+		nil,
+		reader,
+		nil,
+		pushTestDIDs(pullTestDID),
+		vaults,
+	)
+	code = runPullForTest(command, &code, "--did", pullTestDID)
+	assert.NotZero(t, code)
+	bindings, err := publicationstate.ReadBindingDirectories(fixture.paths.PublicationStateDir())
+	require.NoError(t, err)
+	assert.Empty(t, bindings)
+}
+
+func TestPullRefusesAStaleConfirmationWithoutBindingANewcomer(t *testing.T) {
+	fixture := newPullTestFixture(t)
+	fixture.configure(t, "")
+	reader := &pullTestReader{view: fixture.view(), payloads: fixture.payloads()}
+	vaults := func(context.Context, *urfave.Command, pushSession) (service.PublishedVault, error) {
+		return service.PublishedVault{Vault: fixture.binding.Vault}, nil
+	}
+	var stdout, stderr bytes.Buffer
+	code := 0
+	command := newPullTestCommandWithVaults(
+		t,
+		fixture,
+		&stdout,
+		&stderr,
+		&code,
+		pullTestSession(),
+		nil,
+		reader,
+		nil,
+		pushTestDIDs(pullTestDID),
+		vaults,
+	)
+	code = runPullForTest(
+		command,
+		&code,
+		"--did", pullTestDID,
+		"--confirm", strings.Repeat("00", 32),
+	)
+	require.Equal(t, 3, code)
+	assert.Contains(t, stderr.String(), "confirmation cannot be verified")
+	bindings, err := publicationstate.ReadBindingDirectories(fixture.paths.PublicationStateDir())
+	require.NoError(t, err)
+	assert.Empty(t, bindings)
+}
+
+func TestPullPublishedAliasReviewThenConfirmationUsesTheLocalBinding(t *testing.T) {
+	fixture := newPullTestFixture(t)
+	fixture.configure(t, "")
+	reader := &pullTestReader{view: fixture.view(), payloads: fixture.payloads()}
+	vaults := func(context.Context, *urfave.Command, pushSession) (service.PublishedVault, error) {
+		return service.PublishedVault{
+			Vault: fixture.binding.Vault,
+			Registry: service.PublishedRegistry{
+				Status: service.RegistryVerified,
+				Vaults: []publication.RegistryEntry{{
+					Vault: fixture.binding.Vault,
+					Head:  publication.HeadNSID + "/self",
+					Alias: "work",
+				}},
+			},
+		}, nil
+	}
+	run := func(args ...string) (int, string, string) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		code := 0
+		command := newPullTestCommandWithVaults(
+			t,
+			fixture,
+			&stdout,
+			&stderr,
+			&code,
+			pullTestSession(),
+			nil,
+			reader,
+			nil,
+			pushTestDIDs(pullTestDID),
+			vaults,
+		)
+		code = runPullForTest(command, &code, args...)
+		return code, stdout.String(), stderr.String()
+	}
+	code, stdout, stderr := run("--did", pullTestDID, "--vault", "work")
+	require.Equal(t, 0, code, stderr)
+	token := pullTestConfirmation(t, stdout)
+	code, stdout, stderr = run("--did", pullTestDID, "--vault", "work", "--confirm", token)
+	require.Equal(t, 0, code, stderr)
+	assert.NotContains(t, stderr, "confirmation cannot be verified")
+	assert.Contains(t, stdout, "pull: applied")
+}
+
+func seedPullActiveCandidate(
+	t *testing.T,
+	fixture *pullTestFixture,
+) (publicationstate.SuppliedRepositoryView, map[uint64]model.Snapshot) {
+	t.Helper()
+	fixture.accept(t)
+	view, payloads := fixture.advancedView(t, "synthetic candidate")
+	terminal := view.Snapshots[len(view.Snapshots)-1]
+	record, err := publication.DecodeSnapshot(terminal.Raw)
+	require.NoError(t, err)
+	segments := make([]publicationstate.CandidateSegment, 0, len(record.Segments))
+	for _, segment := range record.Segments {
+		blob := segment.Blob
+		segments = append(segments, publicationstate.CandidateSegment{
+			TargetID: segment.Target.ID,
+			Form:     publicationstate.PayloadFormPacked,
+			Blob:     &blob,
+		})
+	}
+	packed, err := publication.Pack(payloads[record.PublicationSeq])
+	require.NoError(t, err)
+	candidate := publicationstate.CandidateInput{
+		SnapshotKey:    terminal.Key,
+		SnapshotRecord: terminal.Raw,
+		HeadRecord:     view.Head,
+		Segments:       segments,
+		Payloads:       [][]byte{packed.Payload},
+	}
+	review := publicationstate.LocalReviewContext{
+		SelectionDigest: [32]byte{0x01}, SelectionRevision: 1,
+		ApprovalDigest: [32]byte{0x02}, ApprovalRevision: 1,
+	}
+	store := fixture.openStore(t)
+	baseView := fixture.view()
+	proposal, err := store.PrepareAttempt(context.Background(), candidate, baseView, review)
+	require.NoError(t, err)
+	_, err = store.CreateAttempt(
+		context.Background(),
+		proposal.StateToken,
+		candidate,
+		baseView,
+		review,
+		proposal.Confirmation,
+	)
+	require.NoError(t, err)
+	require.NoError(t, store.Close())
+	return view, payloads
+}
+
+func TestPullRefusesAnExactActiveCandidateBeforeWriting(t *testing.T) {
+	fixture := newPullTestFixture(t)
+	fixture.configure(t, "")
+	view, payloads := seedPullActiveCandidate(t, fixture)
+	before := fixture.acceptedFloor(t)
+	reader := &pullTestReader{view: view, payloads: payloads}
+	var stdout, stderr bytes.Buffer
+	code := 0
+	command := newPullTestCommand(t, fixture, &stdout, &stderr, &code, pullTestSession(), nil, reader, nil)
+	code = runPullForTest(command, &code, "--did", pullTestDID, "--vault", pullTestVaultHex(), "--non-interactive")
+	require.Equal(t, 3, code, stderr.String())
+	_, err := os.Lstat(fixture.targetPath("init.lua"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+	inspection, err := publicationstate.Inspect(
+		context.Background(),
+		fixture.paths.PublicationStateDir(),
+		fixture.binding,
+	)
+	require.NoError(t, err)
+	assert.Equal(t, before, inspection.Floor)
+}

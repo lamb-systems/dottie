@@ -185,12 +185,9 @@ func runPushCommand(
 	if err := writeResolvedVault(command, ports.Vault); err != nil {
 		return err
 	}
-	store, err := openPublicationPositionStore(ports.stateDir(), ports.Binding)
-	if err != nil {
-		writeRebuildRequiredHint(command, err, ports.stateDir())
+	if err := provisionPublicationStoreDirectory(ports.stateDir()); err != nil {
 		return urfave.Exit(escapeErrorMessage(pushStoreFailure(err)), 3)
 	}
-	defer func() { _ = store.Close() }()
 	records, err := ports.Records.List(ctx)
 	if err != nil {
 		return urfave.Exit(escapeErrorMessage(err.Error()), 3)
@@ -215,6 +212,12 @@ func runPushCommand(
 			return urfave.Exit("push refused: a fresh publication identity is unavailable", 3)
 		}
 	}
+	store, err := openPublicationPositionStore(ports.stateDir(), ports.Binding)
+	if err != nil {
+		writeRebuildRequiredHint(command, err, ports.stateDir())
+		return urfave.Exit(escapeErrorMessage(pushStoreFailure(err)), 3)
+	}
+	defer func() { _ = store.Close() }()
 	request := service.PublicationPushRequest{
 		Store: store, Transport: ports.Transport, Reader: ports.Reader, Records: ports.Records,
 		Binding: ports.Binding, Configuration: ports.Configuration, Reviews: ports.Reviews,
@@ -459,6 +462,7 @@ func pushMaterialStatus(err error) service.StatusState {
 		errors.Is(err, service.ErrPublicationProposalActive),
 		errors.Is(err, service.ErrReviewMismatch),
 		errors.Is(err, service.ErrConfigChangedSincePrepare),
+		errors.Is(err, atproto.ErrDottieRegistryGrantRequired),
 		errors.Is(err, atproto.ErrInsufficientPublicationScope):
 		return service.StatusRejected
 	case errors.Is(err, atproto.ErrBatchRejected), errors.Is(err, atproto.ErrPublicationQueued):
@@ -592,7 +596,8 @@ func openPublicationPushSources(
 			return publicationPushSources{}, err
 		}
 		preChecked := selection.Vault != ([32]byte{})
-		preResolved := false
+		preBound := false
+		preFound := false
 		var preLayout publication.KeyLayout
 		var preDirectory string
 		if preChecked {
@@ -601,7 +606,7 @@ func openPublicationPushSources(
 				return publicationPushSources{}, resolveErr
 			}
 			preDirectory = selectedDirectory
-			preLayout, preResolved, resolveErr = publicationStateKeyLayout(
+			preLayout, preBound, resolveErr = publicationStateKeyLayout(
 				selectedDirectory,
 				selection.Vault,
 				session.Session.DID,
@@ -609,8 +614,8 @@ func openPublicationPushSources(
 			if resolveErr != nil {
 				return publicationPushSources{}, resolveErr
 			}
-			if !preResolved {
-				preLayout, preResolved, resolveErr = publishedKeyLayoutForVault(
+			if !preBound {
+				preLayout, preFound, resolveErr = publishedKeyLayoutForVault(
 					ctx,
 					command,
 					"push",
@@ -635,11 +640,11 @@ func openPublicationPushSources(
 			_ = store.Close()
 			return publicationPushSources{}, err
 		}
-		preShortcut := preChecked && preResolved && selection.DeviceID == ""
+		preShortcut := preChecked && (preBound || preFound) && selection.DeviceID == ""
 		var resolved resolvedVault
 		if preShortcut {
 			resolved = resolvedVault{
-				Vault: selection.Vault, KeyLayout: preLayout, Bound: preResolved, Directory: preDirectory,
+				Vault: selection.Vault, KeyLayout: preLayout, Bound: preBound, Directory: preDirectory,
 			}
 		} else {
 			resolved, err = resolvePublicationSelection(ctx, coordinator, selection, paths, session.Session.DID)
@@ -655,7 +660,7 @@ func openPublicationPushSources(
 		}
 		if preChecked {
 			resolved.KeyLayout = preLayout
-			resolved.Bound = preResolved
+			resolved.Bound = preBound
 		} else if !resolved.Bound {
 			resolved.KeyLayout, _, err = publishedKeyLayoutForVault(
 				ctx,
@@ -731,9 +736,9 @@ func openPublicationPushSources(
 				DIDDocumentID:       identity.DIDDocumentID,
 				VerificationMethods: append([]atproto.VerificationMethod(nil), identity.VerificationMethods...),
 			},
-			Transport:       transport,
-			BlobUploadLimit: limit,
-			RegistryGranted: atproto.HasRegistryScope(session.Session.Scopes),
+			Transport:          transport,
+			BlobUploadLimit:    limit,
+			RegistryGrantCheck: func() bool { return atproto.HasRegistryScope(session.Session.Scopes) },
 		})
 		if err != nil {
 			closeResources()

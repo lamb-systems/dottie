@@ -763,6 +763,55 @@ func TestMaterialATProtoSkipsTheRegistryWithoutTheGrant(t *testing.T) {
 	)
 }
 
+func TestMaterialATProtoRegistryGrantCheckUsesTheCurrentGrant(t *testing.T) {
+	ctx := context.Background()
+	binding := atprotoMaterialBinding(atprotoMaterialDID)
+	repository := newATProtoMaterialRepository(t, atprotoMaterialDID)
+	repository.setRecords(t, atprotoMaterialGenesisRecords(t, binding))
+	granted := false
+	transport, err := NewATProtoMaterialTransport(ATProtoMaterialConfig{
+		Binding: binding, DID: atprotoMaterialDID, Reader: repository.readerFor(atprotoMaterialDID),
+		Transport: repository, BlobUploadLimit: atprotoMaterialUploadCap,
+		RegistryGrantCheck: func() bool { return granted },
+	})
+	require.NoError(t, err)
+	revision, err := repository.reader().Read(ctx, atprotoMaterialDID)
+	require.NoError(t, err)
+	expected := publicationstate.SuppliedContext{
+		RepositoryRevision: revision.Rev(), RepositoryDigest: []byte(revision.CommitCID()),
+	}
+	doBefore := repository.doCount()
+
+	outcome, err := transport.CreateRegistry(ctx, expected, MaterialRegistryRequest{Vault: binding.Vault})
+	require.NoError(t, err)
+	assert.Equal(t, MaterialRegistryNotGranted, outcome.Status)
+	assert.Equal(t, doBefore, repository.doCount())
+
+	granted = true
+	outcome, err = transport.CreateRegistry(ctx, expected, MaterialRegistryRequest{Vault: binding.Vault})
+	require.NoError(t, err)
+	assert.Equal(t, MaterialRegistryCreated, outcome.Status)
+	assert.Greater(t, repository.doCount(), doBefore)
+	assert.Equal(t, 1, repository.applyCount())
+
+	checks := 0
+	appliesBefore := repository.applyCount()
+	stale, err := NewATProtoMaterialTransport(ATProtoMaterialConfig{
+		Binding: binding, DID: atprotoMaterialDID, Reader: repository.readerFor(atprotoMaterialDID),
+		Transport: repository, BlobUploadLimit: atprotoMaterialUploadCap,
+		RegistryGrantCheck: func() bool {
+			checks++
+			return checks == 1
+		},
+	})
+	require.NoError(t, err)
+	outcome, err = stale.CreateRegistry(ctx, expected, MaterialRegistryRequest{Vault: binding.Vault})
+	require.NoError(t, err)
+	assert.Equal(t, MaterialRegistryNotGranted, outcome.Status)
+	assert.Equal(t, 2, checks)
+	assert.Equal(t, appliesBefore, repository.applyCount())
+}
+
 func TestMaterialATProtoSuccessorFencesPreviousCommit(t *testing.T) {
 	ctx := context.Background()
 	fixture := newATProtoMaterialFixture(t)
@@ -2118,13 +2167,26 @@ func TestMaterialATProtoRegistryAppendsTheExtraVault(t *testing.T) {
 	third.Vault = [32]byte{0x33, 0x93}
 	third.KeyLayout = publication.KeyLayoutExtra
 	thirdFixture := newATProtoMaterialFixtureWithBinding(t, third, original.repository)
-	thirdFixture.publish(t)
+	_, thirdResult := thirdFixture.publish(t)
+	assert.Equal(t, MaterialRegistryUpdated, thirdResult.Registry.Status)
 	revision, err = original.repository.reader().Read(context.Background(), atprotoMaterialDID)
 	require.NoError(t, err)
 	registry, present, err = atprotoMaterialRegistry(revision)
 	require.NoError(t, err)
 	require.True(t, present)
+	require.Len(t, registry.Vaults, 3)
 	assert.Equal(t, extra.Vault, registry.Default)
+	assert.Contains(t, registry.Vaults, publication.RegistryEntry{
+		Vault: original.binding.Vault, Head: publication.HeadNSID + "/" + publication.HeadRKeySelf,
+	})
+	assert.Contains(t, registry.Vaults, publication.RegistryEntry{
+		Vault: extra.Vault, Head: publication.HeadNSID + "/" + extraHead,
+	})
+	thirdHead, err := third.KeyLayout.HeadRKey(third.Vault)
+	require.NoError(t, err)
+	assert.Contains(t, registry.Vaults, publication.RegistryEntry{
+		Vault: third.Vault, Head: publication.HeadNSID + "/" + thirdHead,
+	})
 }
 
 func TestMaterialATProtoRefusesAnExtraViewOverAHeadlessOriginalSnapshot(t *testing.T) {

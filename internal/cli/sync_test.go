@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1877,4 +1878,84 @@ func TestSyncViewDigestBindsTheKeyLayout(t *testing.T) {
 	extraView := view
 	extraView.Origin.KeyLayout = publication.KeyLayoutExtra
 	assert.NotEqual(t, syncViewDigest(view), syncViewDigest(extraView))
+}
+
+func TestSyncRefusesAnExtraVaultWithoutTheRegistryGrantBeforeThePullHalf(t *testing.T) {
+	root := t.TempDir()
+	paths := platform.Paths{
+		Home:       filepath.Join(root, "home"),
+		ConfigHome: filepath.Join(root, "config"),
+		StateHome:  filepath.Join(root, "state"),
+		CacheHome:  filepath.Join(root, "cache"),
+		DataHome:   filepath.Join(root, "data"),
+	}
+	for _, directory := range []string{paths.Home, paths.ConfigHome, paths.StateHome, paths.CacheHome, paths.DataHome} {
+		require.NoError(t, os.MkdirAll(directory, 0o700))
+		require.NoError(t, os.Chmod(directory, 0o700))
+	}
+	t.Setenv("HOME", paths.Home)
+	t.Setenv("XDG_CONFIG_HOME", paths.ConfigHome)
+	t.Setenv("XDG_STATE_HOME", paths.StateHome)
+	t.Setenv("XDG_CACHE_HOME", paths.CacheHome)
+	t.Setenv("XDG_DATA_HOME", paths.DataHome)
+
+	vault := [32]byte{0x8b}
+	head, err := publication.KeyLayoutExtra.HeadRKey(vault)
+	require.NoError(t, err)
+	var stdout, stderr bytes.Buffer
+	exitCode := 0
+	vaults := func(context.Context, *urfave.Command, pushSession) (service.PublishedVault, error) {
+		return service.PublishedVault{
+			Vault: vault, KeyLayout: publication.KeyLayoutExtra,
+			Registry: service.PublishedRegistry{
+				Status: service.RegistryVerified,
+				Vaults: []publication.RegistryEntry{{
+					Vault: vault, Head: publication.HeadNSID + "/" + head,
+				}},
+			},
+		}, nil
+	}
+	sessions := func(context.Context, *urfave.Command) (pushSession, error) {
+		return pushSession{Session: &atproto.Session{DID: pullTestDID, Scopes: atproto.VaultScopes()}}, nil
+	}
+	remotes := 0
+	remoteSource := func(context.Context, *urfave.Command, pushSession, publicationstate.Binding) (pullRemote, error) {
+		remotes++
+		return pullRemote{}, errors.New("the provider reader must not be constructed")
+	}
+	pushes := 0
+	pushSource := func(context.Context, *urfave.Command, pushSession) (publicationPushSources, error) {
+		pushes++
+		return publicationPushSources{}, errors.New("the push sources must not be constructed")
+	}
+	previews := func(context.Context, *urfave.Command, publicationstate.Binding) (syncPushPreviewSources, error) {
+		return syncPushPreviewSources{}, errors.New("the preview must not be constructed")
+	}
+	command := newSyncCommand(
+		&stdout,
+		&stderr,
+		&exitCode,
+		sessions,
+		remoteSource,
+		vaults,
+		productionPullApplySourcesFactory(os.Getenv, manualGNOMESettings()),
+		previews,
+		pushSource,
+		pushTestDIDs(pullTestDID),
+	)
+	ctx := context.Background()
+	if err := command.Run(
+		ctx,
+		[]string{"dottie", "sync", "--did", pullTestDID, "--vault", hex.EncodeToString(vault[:])},
+	); err != nil &&
+		exitCode == 0 {
+		command.ExitErrHandler(ctx, command, err)
+	}
+	require.Equal(t, 3, exitCode)
+	assert.Contains(t, stderr.String(), "requires the registry grant")
+	assert.Contains(t, stderr.String(), "nothing was changed")
+	assert.Zero(t, remotes)
+	assert.Zero(t, pushes)
+	_, err = os.Lstat(paths.PublicationStateDir())
+	require.ErrorIs(t, err, os.ErrNotExist)
 }

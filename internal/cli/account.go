@@ -371,8 +371,7 @@ func productionBootstrapFactory(openKeyring accountKeyringFactory, env func(stri
 		}
 		transport := atproto.NewATClientTransport(api)
 		port := sessionGenesisPreflight{
-			identity: identity, transport: transport,
-			registryGranted: atproto.HasRegistryScope(session.Scopes),
+			identity: identity, transport: transport, session: session,
 		}
 		coordinator, err := service.NewCoordinator(service.Dependencies{
 			State: store, GenesisPreflight: port, Paths: paths,
@@ -387,9 +386,9 @@ func productionBootstrapFactory(openKeyring accountKeyringFactory, env func(stri
 }
 
 type sessionGenesisPreflight struct {
-	identity        atproto.Identity
-	transport       atproto.Transport
-	registryGranted bool
+	identity  atproto.Identity
+	transport atproto.Transport
+	session   *atproto.Session
 }
 
 func (port sessionGenesisPreflight) Preflight(
@@ -406,10 +405,14 @@ func (port sessionGenesisPreflight) Preflight(
 	if err != nil {
 		return "", err
 	}
-	if layout == publication.KeyLayoutExtra && !port.registryGranted {
+	if layout == publication.KeyLayoutExtra && !port.registryGranted() {
 		return "", atproto.ErrDottieRegistryGrantRequired
 	}
 	return layout, nil
+}
+
+func (port sessionGenesisPreflight) registryGranted() bool {
+	return port.session != nil && atproto.HasRegistryScope(port.session.Scopes)
 }
 
 func renderBootstrapOutcome(result service.BootstrapResult) string {

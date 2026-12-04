@@ -570,3 +570,13 @@ func TestAccountBootstrapRecordsTheExtraLayoutBinding(t *testing.T) {
 	assert.Equal(t, selections[0].Vault, binding.Vault)
 	assert.Equal(t, publication.KeyLayoutExtra, binding.KeyLayout)
 }
+
+func TestSessionGenesisPreflightReadsTheCurrentRegistryGrant(t *testing.T) {
+	session := &atproto.Session{Scopes: atproto.VaultScopes()}
+	port := sessionGenesisPreflight{session: session}
+	assert.False(t, port.registryGranted())
+	session.Scopes = atproto.RequestedLoginScopes()
+	assert.True(t, port.registryGranted())
+	port.session = nil
+	assert.False(t, port.registryGranted())
+}

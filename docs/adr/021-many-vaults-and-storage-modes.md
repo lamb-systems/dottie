@@ -33,9 +33,10 @@ own local state directory, and **its own storage mode: `public` or `spaces`**.
 
 `systems.lamb.dottie.vaultRegistryV2` is a single record at key `self` listing the vaults an account
 publishes: for each, the vault fingerprint, the location of its head record, and optionally an alias.
-It also carries an optional default marker; this build sets it to the original vault when the registry
-lists one, otherwise to the vault that created the registry, and preserves it across appends. A storage
-mode for each vault is added when a second mode exists.
+It also carries an optional default marker; this build omits it for a singleton registry and sets it
+when a second entry makes discovery ambiguous: the listed original vault when present, otherwise the
+vault that created the registry. Appends preserve it. A storage mode for each vault is added when a
+second mode exists.
 
 The head location is written **inside the repository** — `collection/rkey`, the same form a record URI uses
 after its authority — rather than as an absolute at-uri. Two reasons, and neither is brevity. Published v2
@@ -178,7 +179,8 @@ Resolution order, unchanged in shape and extended at one point:
 3. the registry's default, **only when the machine holds no binding**;
 4. otherwise refuse as ambiguous, naming `--vault` and the aliases this machine knows.
 
-The default marker is part of the registry record and must name a listed vault. A fresh machine uses it
+An explicit `--device-id` is a selector too: a miss refuses rather than falling through to the sole
+binding. The default marker is part of the registry record and must name a listed vault. A fresh machine uses it
 only for no-selector discovery; a local binding always wins. A registry with one verified entry and one
 verified head remains selectable without a marker for compatibility; the marker is added when a second
 entry makes discovery ambiguous.

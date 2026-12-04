@@ -1202,6 +1202,11 @@ func TestPushMaterialStatusSeparatesRefusalsFromIndeterminateOutcomes(t *testing
 	assert.Equal(
 		t,
 		service.StatusRejected,
+		pushMaterialStatus(fmt.Errorf("wrapped: %w", atproto.ErrDottieRegistryGrantRequired)),
+	)
+	assert.Equal(
+		t,
+		service.StatusRejected,
 		pushMaterialStatus(syntheticStoreFailureError{reason: publicationstate.ReasonConfirmation}),
 	)
 	assert.Equal(
@@ -1908,4 +1913,27 @@ func (transport *pushTestTransport) snapshotRecord() []byte {
 		return bytes.Clone(record)
 	}
 	return nil
+}
+
+func TestPushRefusesAStaleConfirmationWithoutBindingANewcomer(t *testing.T) {
+	fixture := newPublicationPushTestFixture(t)
+	require.NoError(t, os.RemoveAll(fixture.paths.PublicationStateDir()))
+	var stdout, stderr bytes.Buffer
+	code := 0
+	sessions := func(context.Context, *urfave.Command) (pushSession, error) { return pushTestSession(t), nil }
+	sources := func(context.Context, *urfave.Command, pushSession) (publicationPushSources, error) {
+		return fixture.sources(), nil
+	}
+	command := newPushCommand(&stdout, &stderr, &code, sessions, sources, pushTestDIDs(pushTestDID))
+	code = runPushForTest(
+		command,
+		&code,
+		"push",
+		"--did", fixture.binding.AccountDID,
+		"--confirm", strings.Repeat("00", 32),
+	)
+	require.Equal(t, 3, code)
+	bindings, err := publicationstate.ReadBindingDirectories(fixture.paths.PublicationStateDir())
+	require.NoError(t, err)
+	assert.Empty(t, bindings)
 }

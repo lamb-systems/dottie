@@ -103,30 +103,33 @@ func (prepared *atprotoMaterialPreparedWrites) take(secret string) ([]byte, bool
 }
 
 type ATProtoMaterialConfig struct {
-	Binding         publicationstate.Binding
-	DID             string
-	Reader          atproto.RevisionReader
-	Transport       atproto.Transport
-	BlobUploadLimit int64
-	RegistryGranted bool
+	Binding            publicationstate.Binding
+	DID                string
+	Reader             atproto.RevisionReader
+	Transport          atproto.Transport
+	BlobUploadLimit    int64
+	RegistryGranted    bool
+	RegistryGrantCheck func() bool
 }
 
 type ATProtoMaterialTransport struct {
-	binding         publicationstate.Binding
-	did             string
-	reader          atproto.RevisionReader
-	transport       atproto.Transport
-	blobUploadLimit int64
-	registryGranted bool
-	prepared        *atprotoMaterialPreparedWrites
+	binding            publicationstate.Binding
+	did                string
+	reader             atproto.RevisionReader
+	transport          atproto.Transport
+	blobUploadLimit    int64
+	registryGranted    bool
+	registryGrantCheck func() bool
+	prepared           *atprotoMaterialPreparedWrites
 }
 
 func NewATProtoMaterialTransport(config ATProtoMaterialConfig) (*ATProtoMaterialTransport, error) {
 	transport := &ATProtoMaterialTransport{
 		binding: config.Binding, did: config.DID, reader: config.Reader,
 		transport: config.Transport, blobUploadLimit: config.BlobUploadLimit,
-		registryGranted: config.RegistryGranted,
-		prepared:        &atprotoMaterialPreparedWrites{writes: make(map[string][]byte)},
+		registryGranted:    config.RegistryGranted,
+		registryGrantCheck: config.RegistryGrantCheck,
+		prepared:           &atprotoMaterialPreparedWrites{writes: make(map[string][]byte)},
 	}
 	if err := transport.join(); err != nil {
 		return nil, err
@@ -180,6 +183,9 @@ func (transport *ATProtoMaterialTransport) UploadPayload(
 	payloadCID, err := publication.RawPayloadCID(payload)
 	if err != nil {
 		return publication.BlobReference{}, atprotoMaterialRefusal(ErrATProtoMaterialPayload, "payload_cid", err)
+	}
+	if transport.binding.KeyLayout == publication.KeyLayoutExtra {
+		ctx = atproto.RequireRegistryGrant(ctx)
 	}
 	status, response, err := transport.transport.Do(
 		ctx,
@@ -293,6 +299,9 @@ func (transport *ATProtoMaterialTransport) SendWrites(
 	if !retained {
 		return MaterialWriteOutcome{}, atprotoMaterialRefusal(ErrATProtoMaterialPrepared, "consumed", nil)
 	}
+	if transport.binding.KeyLayout == publication.KeyLayoutExtra {
+		ctx = atproto.RequireRegistryGrant(ctx)
+	}
 	status, response, err := transport.transport.Do(
 		ctx,
 		"POST",
@@ -302,6 +311,9 @@ func (transport *ATProtoMaterialTransport) SendWrites(
 		"application/json",
 	)
 	if err != nil {
+		if errors.Is(err, atproto.ErrDottieRegistryGrantRequired) {
+			return MaterialWriteOutcome{}, atprotoMaterialRefusal(ErrATProtoMaterialPrepared, "registry_grant", err)
+		}
 		if status >= 400 && status < 500 {
 			return MaterialWriteOutcome{}, atprotoMaterialRefusal(
 				ErrATProtoMaterialProvider,
@@ -329,6 +341,13 @@ func (transport *ATProtoMaterialTransport) SendWrites(
 	return MaterialWriteOutcome{Committed: true}, nil
 }
 
+func (transport *ATProtoMaterialTransport) registryGrantedNow() bool {
+	if transport.registryGrantCheck != nil {
+		return transport.registryGrantCheck()
+	}
+	return transport.registryGranted
+}
+
 func (transport *ATProtoMaterialTransport) CreateRegistry(
 	ctx context.Context,
 	expected publicationstate.SuppliedContext,
@@ -343,7 +362,7 @@ func (transport *ATProtoMaterialTransport) CreateRegistry(
 	if request.Vault != transport.binding.Vault {
 		return MaterialRegistryOutcome{}, atprotoMaterialRefusal(ErrATProtoMaterialRegistry, "vault", nil)
 	}
-	if !transport.registryGranted {
+	if !transport.registryGrantedNow() {
 		return MaterialRegistryOutcome{Status: MaterialRegistryNotGranted}, nil
 	}
 	digest, err := atprotoMaterialCommitDigest(expected)
@@ -353,6 +372,9 @@ func (transport *ATProtoMaterialTransport) CreateRegistry(
 	revision, err := transport.reader.Read(ctx, transport.did)
 	if err != nil {
 		return MaterialRegistryOutcome{}, err
+	}
+	if !transport.registryGrantedNow() {
+		return MaterialRegistryOutcome{Status: MaterialRegistryNotGranted}, nil
 	}
 	if revision.Rev() != expected.RepositoryRevision || revision.CommitCID() != digest {
 		return MaterialRegistryOutcome{Status: MaterialRegistryMoved}, nil
@@ -452,6 +474,10 @@ func (transport *ATProtoMaterialTransport) CreateRegistry(
 	if err != nil {
 		return MaterialRegistryOutcome{}, atprotoMaterialRefusal(ErrATProtoMaterialRegistry, "request", err)
 	}
+	if !transport.registryGrantedNow() {
+		return MaterialRegistryOutcome{Status: MaterialRegistryNotGranted}, nil
+	}
+	ctx = atproto.RequireRegistryGrant(ctx)
 	status, response, err := transport.transport.Do(
 		ctx,
 		"POST",
@@ -461,6 +487,9 @@ func (transport *ATProtoMaterialTransport) CreateRegistry(
 		"application/json",
 	)
 	if err != nil {
+		if errors.Is(err, atproto.ErrDottieRegistryGrantRequired) {
+			return MaterialRegistryOutcome{Status: MaterialRegistryNotGranted}, nil
+		}
 		return MaterialRegistryOutcome{Status: MaterialRegistryUnknown}, err
 	}
 	if status == 408 || status == 429 || status >= 500 {
@@ -1091,8 +1120,8 @@ func (transport *ATProtoMaterialTransport) validateGenesis(
 		}
 		return nil
 	}
-	if !transport.registryGranted {
-		return atprotoMaterialRefusal(ErrATProtoMaterialBatch, "grant", nil)
+	if !transport.registryGrantedNow() {
+		return atprotoMaterialRefusal(ErrATProtoMaterialBatch, "registry_grant", nil)
 	}
 	self, present := heads[publication.HeadRKeySelf]
 	if !present || self.Vault == transport.binding.Vault {

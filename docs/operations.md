@@ -42,10 +42,12 @@ account uses a non-`self` head. The `vaultSnapshotV2` description changes for th
 
 The registry collection is requested at sign-in but not required: `client-metadata.json` and the
 sign-in request ask for it, and only the v2 publication profile is required. A grant without it is a
-valid session that does not read a registry and does not attempt to write one, so it never reports a
-filtered response as absence. The session's own grant decides that before any request, which is why the
-client does not depend on provider filtering. Do not move the collection into the required set: doing so
-fails sign-in wherever the authorization server declines the scope.
+valid session that does not use registry data for discovery and does not attempt to write one, so it
+never reports a filtered response as absence. The session's own grant decides whether the registry is used; a signed
+revision read may come first, but an ungranted session does not use registry data for discovery and does
+not write a registry. The client therefore does not depend on provider filtering. Do not move the
+collection into the required set: doing so fails sign-in wherever the authorization server declines the
+scope.
 
 ## Packaging
 
