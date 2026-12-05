@@ -31,12 +31,12 @@ own local state directory, and **its own storage mode: `public` or `spaces`**.
 
 ### Discovery is a registry, and it is opt-in
 
-`systems.lamb.dottie.vaultRegistryV2` is a single record at key `self` listing the vaults an account
+`systems.lamb.dottie.vaultRegistryV2` is a single record at key `self` listing the public vaults an account
 publishes: for each, the vault fingerprint, the location of its head record, and optionally an alias.
 It also carries an optional default marker; this build omits it for a singleton registry and sets it
 when a second entry makes discovery ambiguous: the listed original vault when present, otherwise the
-vault that created the registry. Appends preserve it. A storage mode for each vault is added when a
-second mode exists.
+vault that created the registry. Appends preserve it. Storage mode belongs to the local binding; the
+public registry never lists a Spaces vault or identifies its storage location.
 
 The head location is written **inside the repository** — `collection/rkey`, the same form a record URI uses
 after its authority — rather than as an absolute at-uri. Two reasons, and neither is brevity. Published v2
@@ -122,6 +122,9 @@ learn the two layouts before an additional vault can be published.
 
 ### Spaces is a storage mode, not a second product
 
+[ADR 022](022-personal-spaces-on-the-beta.md) narrows the publication guarantee described here to what
+the Spaces beta can enforce. The prototype has not shipped.
+
 A vault whose mode is `spaces` publishes into a space it owns: the account as space authority, one space
 key per vault, the personal-space policy so only the authority reads it. Nothing else about the vault
 changes — the same record types, the same payloads, the same targets, the same review and confirmation
@@ -134,8 +137,9 @@ What a spaces vault is, and is not:
   encryption, and Dottie adds none.
 - **No transferable authorship proof.** Space records are authenticated by a MAC keyed from a KEM key the
   PDS holds, not by a signature over the account's signing key. A syncer can verify what it receives; it
-  cannot prove it to a third party, and a malicious or compelled PDS can forge a record attributed to the
-  account. On the public path it cannot.
+  cannot prove it to a third party. The PDS can produce that MAC, and other apps with the account's
+  write grant can author records attributed to the same account. Public mode instead verifies repository
+  signatures; neither mode identifies a particular Dottie device or proves global freshness.
 - **No relay.** Space data syncs by per-writer pull after a notification, so nothing about a spaces vault
   appears on the firehose, and a fresh machine discovers it through `listSpaces` rather than by crawling
   the repository.
