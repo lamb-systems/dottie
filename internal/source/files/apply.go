@@ -187,11 +187,11 @@ func ObserveFileBounded(filesystem ApplyFileSystem, targetRoot, key string, limi
 		return ApplyObservation{}, err
 	}
 	defer location.close()
-	return observeApplyLocation(location, key, limit)
+	return location.observe(key, limit)
 }
 
-func observeApplyLocation(location applyLocation, key string, limit int64) (ApplyObservation, error) {
-	info, err := location.root.Lstat(location.name)
+func (l applyLocation) observe(key string, limit int64) (ApplyObservation, error) {
+	info, err := l.root.Lstat(l.name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return ApplyObservation{}, nil
 	}
@@ -204,8 +204,8 @@ func observeApplyLocation(location applyLocation, key string, limit int64) (Appl
 	if !info.Mode().IsRegular() {
 		return ApplyObservation{}, &UnsupportedPathError{Path: key, Reason: "only regular files are applied"}
 	}
-	file, err := location.root.OpenFile(
-		location.name,
+	file, err := l.root.OpenFile(
+		l.name,
 		os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK,
 		0,
 	)
@@ -229,7 +229,7 @@ func observeApplyLocation(location applyLocation, key string, limit int64) (Appl
 		}
 	}
 	fdAfter, fdErr := file.Stat()
-	pathAfter, pathErr := location.root.Lstat(location.name)
+	pathAfter, pathErr := l.root.Lstat(l.name)
 	closeErr := file.Close()
 	if readErr != nil {
 		return ApplyObservation{}, &ApplyError{Stage: ApplyStageObserve, Err: readErr}
@@ -270,18 +270,14 @@ func ReplaceFile(
 	if err != nil {
 		return &ApplyError{Stage: ApplyStageCreateTemp, Err: err}
 	}
-	file, err := location.root.OpenFile(
-		temporary,
-		os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC,
-		0o600,
-	)
+	file, err := location.createTemporary(temporary)
 	if err != nil {
 		return &ApplyError{Stage: ApplyStageCreateTemp, Err: err}
 	}
 	committed := false
 	defer func() {
 		if !committed {
-			_ = location.root.Remove(temporary)
+			_ = location.remove(temporary)
 		}
 	}()
 	if err := file.Chmod(mode); err != nil {
@@ -299,14 +295,14 @@ func ReplaceFile(
 	if err := file.Close(); err != nil {
 		return &ApplyError{Stage: ApplyStageClose, Err: err}
 	}
-	if err := verifyExpectedPreimage(location, key, expected); err != nil {
+	if err := location.verifyExpectedPreimage(key, expected); err != nil {
 		return err
 	}
-	if err := location.root.Rename(temporary, location.name); err != nil {
+	if err := location.rename(temporary, location.name); err != nil {
 		return &ApplyError{Stage: ApplyStageRename, Err: err}
 	}
 	committed = true
-	return syncApplyDirectory(location)
+	return location.syncDirectory()
 }
 
 func DeleteFile(filesystem ApplyFileSystem, targetRoot, key string, expected ExpectedPreimage) error {
@@ -315,23 +311,23 @@ func DeleteFile(filesystem ApplyFileSystem, targetRoot, key string, expected Exp
 		return err
 	}
 	defer location.close()
-	if err := verifyExpectedPreimage(location, key, expected); err != nil {
+	if err := location.verifyExpectedPreimage(key, expected); err != nil {
 		return err
 	}
-	if err := location.root.Remove(location.name); err != nil {
+	if err := location.remove(location.name); err != nil {
 		return &ApplyError{Stage: ApplyStageDelete, Err: err}
 	}
-	return syncApplyDirectory(location)
+	return location.syncDirectory()
 }
 
-func verifyExpectedPreimage(location applyLocation, key string, expected ExpectedPreimage) error {
+func (l applyLocation) verifyExpectedPreimage(key string, expected ExpectedPreimage) error {
 	limit := int64(0)
 	if !expected.Exists {
 		limit = 1
 	} else if expected.Size > 0 {
 		limit = int64(min(expected.Size, math.MaxInt64))
 	}
-	observed, err := observeApplyLocation(location, key, limit)
+	observed, err := l.observe(key, limit)
 	if err != nil {
 		return &PreconditionError{Path: key, Expected: expected}
 	}
@@ -343,9 +339,9 @@ func verifyExpectedPreimage(location applyLocation, key string, expected Expecte
 	return nil
 }
 
-func syncApplyDirectory(location applyLocation) error {
-	directory, err := location.root.OpenFile(
-		location.directory,
+func (l applyLocation) syncDirectory() error {
+	directory, err := l.root.OpenFile(
+		l.directory,
 		os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC,
 		0,
 	)
@@ -374,6 +370,22 @@ func (l applyLocation) close() {
 	if l.closeRoot != nil {
 		_ = l.closeRoot()
 	}
+}
+
+func (l applyLocation) createTemporary(name string) (ApplyFile, error) {
+	return l.root.OpenFile(
+		name,
+		os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC,
+		0o600,
+	)
+}
+
+func (l applyLocation) rename(oldname, newname string) error {
+	return l.root.Rename(oldname, newname)
+}
+
+func (l applyLocation) remove(name string) error {
+	return l.root.Remove(name)
 }
 
 func openApplyLocation(filesystem ApplyFileSystem, targetRoot, key string) (applyLocation, error) {

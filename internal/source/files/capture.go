@@ -161,7 +161,7 @@ func Capture(selection Root) (Result, error) {
 		return state.finish()
 	}
 	if !info.IsDir() && !info.Mode().IsRegular() {
-		state.result.Skipped = append(state.result.Skipped, Skip{Path: ".", Reason: SkipSpecialFile})
+		state.addSkipped(".", SkipSpecialFile)
 		return state.finish()
 	}
 
@@ -265,10 +265,7 @@ func (s *captureState) captureDirectory(name, relative string, inspected os.File
 			return err
 		}
 		if pattern, excluded := s.matcher.Exclude(childRelative); excluded {
-			s.result.Skipped = append(
-				s.result.Skipped,
-				Skip{Path: childRelative, Reason: SkipExcluded, Detail: safeDetail(pattern)},
-			)
+			s.addSkippedDetail(childRelative, SkipExcluded, safeDetail(pattern))
 			continue
 		}
 		childInfo, statErr := statPath(s.handle, childName)
@@ -294,7 +291,7 @@ func (s *captureState) captureDirectory(name, relative string, inspected os.File
 				return err
 			}
 		default:
-			s.result.Skipped = append(s.result.Skipped, Skip{Path: childRelative, Reason: SkipSpecialFile})
+			s.addSkipped(childRelative, SkipSpecialFile)
 		}
 	}
 	if !root {
@@ -403,6 +400,14 @@ func (s *captureState) addUnknown(path string) error {
 	}
 	s.result.Observations = append(s.result.Observations, observation)
 	return nil
+}
+
+func (s *captureState) addSkipped(path string, reason SkipReason) {
+	s.result.Skipped = append(s.result.Skipped, Skip{Path: path, Reason: reason})
+}
+
+func (s *captureState) addSkippedDetail(path string, reason SkipReason, detail string) {
+	s.result.Skipped = append(s.result.Skipped, Skip{Path: path, Reason: reason, Detail: detail})
 }
 
 func (s *captureState) addPresent(_ string, file model.FileEntry) error {
