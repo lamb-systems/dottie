@@ -1300,6 +1300,24 @@ func TestApplyPublicationRefusesUnsupportedDeclaredModes(t *testing.T) {
 	}
 }
 
+func TestPublicationApplyUnsupportedModeSuppressesDetailOnCancellation(t *testing.T) {
+	const mode = 0o755
+	ordinary := requirePublicationApplyRefusal(
+		t, publicationApplyUnsupportedMode(context.Background(), mode), "apply-plan", "mode_unsupported",
+	)
+	assert.Equal(t, "mode 0755", ordinary.detail)
+	assert.Contains(t, ordinary.Error(), "mode 0755")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := publicationApplyUnsupportedMode(ctx, mode)
+	refused := requirePublicationApplyRefusal(t, err, "apply-plan", "canceled")
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Empty(t, refused.detail)
+	assert.Empty(t, refused.Conflicts())
+	assert.EqualError(t, err, "publication apply: apply-plan/canceled")
+}
+
 func TestApplyPublicationRefusesUnsupportedLocalModeOnlyChange(t *testing.T) {
 	for _, local := range []os.FileMode{0o755, 0o640, 0o660} {
 		t.Run(fmt.Sprintf("%04o", local), func(t *testing.T) {
@@ -1616,6 +1634,25 @@ func TestPlanPublicationApplyCarriesTheConflictingEntries(t *testing.T) {
 	assert.Equal(t, "local a", fixture.read(t, "a.ini"), "a conflicting plan changed a file")
 	assert.Equal(t, "local b", fixture.read(t, "b.ini"), "a conflicting plan changed a file")
 	fixture.assertNoJournalRows(t)
+}
+
+func TestPublicationApplyConflictFailureSuppressesConflictsOnCancellation(t *testing.T) {
+	conflicts := []PublicationApplyConflict{
+		{TargetID: "files", Path: "note.ini", Shape: publicationApplyConflictBothModified},
+	}
+	ordinary := requirePublicationApplyRefusal(
+		t, publicationApplyConflictFailure(context.Background(), conflicts), "apply-plan", "plan_conflict",
+	)
+	assert.Equal(t, conflicts, ordinary.Conflicts())
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := publicationApplyConflictFailure(ctx, conflicts)
+	refused := requirePublicationApplyRefusal(t, err, "apply-plan", "canceled")
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Empty(t, refused.detail)
+	assert.Empty(t, refused.Conflicts())
+	assert.EqualError(t, err, "publication apply: apply-plan/canceled")
 }
 
 func TestPublicationApplyNonConflictRefusalCarriesNoConflictingEntries(t *testing.T) {

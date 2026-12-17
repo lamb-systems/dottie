@@ -863,7 +863,18 @@ func TestPullOffersAcceptanceForANewcomerWhoseFilesAlreadyMatch(t *testing.T) {
 	assert.Equal(t, "pull: matches\n", stdout.String())
 }
 
-func TestPullAdvancesAStrandedFloorWhenThePublicationOnlyChangesUnselectedTargets(t *testing.T) {
+type pullAcceptanceObservationContext struct {
+	context.Context
+
+	observe func()
+}
+
+func (ctx pullAcceptanceObservationContext) Err() error {
+	ctx.observe()
+	return ctx.Context.Err()
+}
+
+func TestPullAcceptanceOnlyHoldsTheApplyLeaseDuringTheFloorTransaction(t *testing.T) {
 	fixture := newPullTestFixture(t)
 	fixture.accept(t)
 	fixture.configure(t, "")
@@ -881,14 +892,55 @@ func TestPullAdvancesAStrandedFloorWhenThePublicationOnlyChangesUnselectedTarget
 	token := pullTestConfirmation(t, stdout.String())
 	assert.Equal(t, before.Revision, fixture.acceptedFloor(t).Revision, "the unconfirmed acceptance advanced the floor")
 
+	directory := fixture.paths.PublicationStateDir()
+	leasePath := filepath.Join(directory, "journal.db.apply.lock")
+	payload, err := packed.PackTarget(payloads[before.Sequence+1], "other")
+	require.NoError(t, err)
+	nextPayload := filepath.Join(directory, "payloads", fmt.Sprintf("%x.payload", sha256.Sum256(payload.Payload)))
+	_, err = os.Stat(nextPayload)
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	// The transaction checks ctx.Err before commit, after writing the floor rows and linking new custody material.
+	leaseAttempt := make(chan error, 1)
+	observeLease := sync.OnceFunc(func() {
+		lease, err := platform.LockFile(leasePath)
+		if lease != nil {
+			assert.NoError(t, lease.Close())
+		}
+		leaseAttempt <- err
+	})
+	ctx := pullAcceptanceObservationContext{Context: t.Context(), observe: func() {
+		if _, err := os.Stat(nextPayload); !errors.Is(err, os.ErrNotExist) && assert.NoError(t, err) {
+			observeLease()
+		}
+	}}
+
 	stdout.Reset()
 	stderr.Reset()
 	code = 0
 	command = newPullTestCommand(t, fixture, &stdout, &stderr, &code, pullTestSession(), nil, reader, nil)
-	code = runPullForTest(command, &code, "--did", pullTestDID, "--vault", pullTestVaultHex(), "--confirm", token)
+	err = command.Run(ctx, []string{
+		"dottie", "pull", "--did", pullTestDID, "--vault", pullTestVaultHex(), "--confirm", token,
+	})
+	require.NoError(t, err, stderr.String())
 	require.Equal(t, 0, code, stderr.String())
+	select {
+	case err := <-leaseAttempt:
+		require.ErrorIs(t, err, syscall.EWOULDBLOCK, "the apply lease was not held during acceptance")
+	default:
+		require.FailNow(t, "acceptance did not reach the lease observation")
+	}
+	lease, err := platform.LockFile(leasePath)
+	require.NoError(t, err, "acceptance did not release the apply lease")
+	assert.NoError(t, lease.Close())
+
 	accepted := fixture.acceptedFloor(t)
+	expectedCID, err := publication.RecordCID(view.Snapshots[1].Raw)
+	require.NoError(t, err)
+	assert.Equal(t, expectedCID, accepted.RecordCID)
+	assert.Equal(t, view.Snapshots[1].Key, accepted.SnapshotKey)
 	assert.Equal(t, before.Revision+1, accepted.Revision)
+	assert.Equal(t, before.Generation, accepted.Generation)
 	assert.Equal(t, before.Sequence+1, accepted.Sequence)
 	assert.Contains(
 		t,

@@ -245,12 +245,14 @@ func TestPullApplyJournalGuardRefusesARowSeenAheadOfTheFloor(t *testing.T) {
 	assert.Contains(t, err.Error(), "unresolved")
 }
 
-func TestPullApplyJournalGuardHoldsTheLeaseWhileTheFloorAdvances(t *testing.T) {
+func TestPullApplyJournalGuardRefusesASecondOpenUntilClose(t *testing.T) {
 	directory := publicationJournalDirectory(t)
 	first, err := openPullApplyJournalGuard(context.Background(), nil, directory, "pull")
 	require.NoError(t, err)
+	defer first.Close()
 	_, err = openPullApplyJournalGuard(context.Background(), nil, directory, "pull")
 	require.Error(t, err, "a second run acquired the apply journal while the first held it")
+	assert.Contains(t, err.Error(), "the apply journal cannot be opened (locked)")
 	first.Close()
 
 	second, err := openPullApplyJournalGuard(context.Background(), nil, directory, "pull")
