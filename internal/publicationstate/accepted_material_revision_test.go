@@ -100,14 +100,14 @@ func TestPublicationReadAcceptedMaterialRepinSameBytesRequiresCurrentRevisionOwn
 	var retainedRevision int64
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT accepted_revision FROM retained_publications WHERE attempt_id=?", attempt.ID[:]).
+		store.db.QueryRowContext(ctx, "SELECT accepted_revision FROM retained_publications WHERE attempt_id=?", attempt.ID[:]).
 			Scan(&retainedRevision),
 	)
 	assert.Equal(t, int64(initialFloor.Revision), retainedRevision)
 	var currentOwnerCount int64
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM retained_publications WHERE accepted_revision=?", int64(loadedFloor.Revision)).
+		store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM retained_publications WHERE accepted_revision=?", int64(loadedFloor.Revision)).
 			Scan(&currentOwnerCount),
 	)
 	assert.Zero(t, currentOwnerCount)
@@ -225,7 +225,7 @@ func TestPublicationReadAcceptedMaterialIgnoresAbandonedCandidateBytes(t *testin
 	var attemptReferences int
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_payload_refs WHERE attempt_id=?", attempt.ID[:]).
+		store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_payload_refs WHERE attempt_id=?", attempt.ID[:]).
 			Scan(&attemptReferences),
 	)
 	assert.Zero(t, attemptReferences)
@@ -293,7 +293,7 @@ func TestPublicationReadAcceptedMaterialIgnoresAbandonedCandidateBytes(t *testin
 	var currentOwners int
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM retained_publications WHERE accepted_revision=?", int64(loadedFloor.Revision)).
+		store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM retained_publications WHERE accepted_revision=?", int64(loadedFloor.Revision)).
 			Scan(&currentOwners),
 	)
 	assert.Zero(t, currentOwners)
@@ -442,7 +442,7 @@ func readAcceptedMaterialAbandonedObject(
 	var basename string
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT blob_cid,size,basename FROM payload_objects WHERE blob_cid=?", testBlob(snapshot).CID).
+		store.db.QueryRowContext(ctx, "SELECT blob_cid,size,basename FROM payload_objects WHERE blob_cid=?", testBlob(snapshot).CID).
 			Scan(&catalogCID, &catalogSize, &basename),
 	)
 	assert.Equal(t, testBlob(snapshot).CID, catalogCID)
@@ -462,13 +462,13 @@ func readAcceptedMaterialAbandonedObject(
 	var attemptRefs int64
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_payload_refs WHERE attempt_id=?", attemptID[:]).
+		store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_payload_refs WHERE attempt_id=?", attemptID[:]).
 			Scan(&attemptRefs),
 	)
 	var retainedByBlob int64
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM retained_publications WHERE segments IS NOT NULL").
+		store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM retained_publications WHERE segments IS NOT NULL").
 			Scan(&retainedByBlob),
 	)
 	return acceptedMaterialAbandonedObject{

@@ -81,7 +81,7 @@ func TestFirstConflictResolveRefreshReopenRepinRetireAndPayloadLoss(t *testing.T
 	var latestOutcome []byte
 	require.NoError(
 		t,
-		reopened.conn.QueryRowContext(ctx, "SELECT body FROM attempt_evidence WHERE attempt_id=? AND role='outcome'", attempt.ID[:]).
+		reopened.db.QueryRowContext(ctx, "SELECT body FROM attempt_evidence WHERE attempt_id=? AND role='outcome'", attempt.ID[:]).
 			Scan(&latestOutcome),
 	)
 	var latestWire attemptEvidenceWire
@@ -105,12 +105,12 @@ func TestFirstConflictResolveRefreshReopenRepinRetireAndPayloadLoss(t *testing.T
 	var refs, reservations int
 	require.NoError(
 		t,
-		reopened.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_payload_refs WHERE attempt_id=?", attempt.ID[:]).
+		reopened.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_payload_refs WHERE attempt_id=?", attempt.ID[:]).
 			Scan(&refs),
 	)
 	require.NoError(
 		t,
-		reopened.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_reservations WHERE attempt_id=?", attempt.ID[:]).
+		reopened.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_reservations WHERE attempt_id=?", attempt.ID[:]).
 			Scan(&reservations),
 	)
 	assert.Zero(t, refs)
@@ -176,7 +176,7 @@ func TestFirstConflictDirectAbandonAndThreeRoleAdmission(t *testing.T) {
 	var roles int
 	require.NoError(
 		t,
-		exact.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_evidence WHERE attempt_id=?", attempt.ID[:]).
+		exact.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_evidence WHERE attempt_id=?", attempt.ID[:]).
 			Scan(&roles),
 	)
 	assert.Equal(t, 3, roles)
@@ -223,7 +223,7 @@ func TestFirstConflictInsertionAndEventFailuresRollbackTogether(t *testing.T) {
 			payloadPath := filepath.Join(directory, payloadDirectoryName, payloadBasename(acceptedPayload(candidate)))
 			beforePayload, err := os.ReadFile(payloadPath)
 			require.NoError(t, err)
-			_, err = store.conn.ExecContext(ctx, fault.ddl)
+			_, err = store.db.ExecContext(ctx, fault.ddl)
 			require.NoError(t, err)
 			result, err := store.ResolveAttempt(ctx, attempt.ID, stateDigestForAttempt(t, store, attempt.ID), conflict)
 			requireErrorMetadata(t, err, ErrStorage, StageResolve, ReasonIO)
@@ -236,7 +236,7 @@ func TestFirstConflictInsertionAndEventFailuresRollbackTogether(t *testing.T) {
 			loaded, err := store.LoadAttempt(ctx, attempt.ID)
 			require.NoError(t, err)
 			assert.Equal(t, OutcomeUnresolved, loaded.Outcome)
-			_, err = store.conn.ExecContext(
+			_, err = store.db.ExecContext(
 				ctx,
 				"DROP TRIGGER "+map[string]string{"first-conflict-insert": "fail_first_conflict", "lost-event-insert": "fail_lost_event"}[fault.name],
 			)
@@ -275,7 +275,7 @@ func TestFirstConflictDirectAbandonRetirementFailureRollsBackAllRecords(t *testi
 	payloadPath := filepath.Join(directory, payloadDirectoryName, payloadBasename(acceptedPayload(candidate)))
 	beforePayload, err := os.ReadFile(payloadPath)
 	require.NoError(t, err)
-	_, err = store.conn.ExecContext(
+	_, err = store.db.ExecContext(
 		ctx,
 		"CREATE TEMP TRIGGER fail_first_conflict_retirement BEFORE INSERT ON main.attempt_evidence WHEN NEW.role='retirement' BEGIN SELECT RAISE(ABORT,'first-conflict-retirement-canary'); END",
 	)
@@ -294,7 +294,7 @@ func TestFirstConflictDirectAbandonRetirementFailureRollsBackAllRecords(t *testi
 	_, found, err := store.ReadFirstConflict(ctx, attempt.ID)
 	require.NoError(t, err)
 	assert.False(t, found)
-	_, err = store.conn.ExecContext(ctx, "DROP TRIGGER fail_first_conflict_retirement")
+	_, err = store.db.ExecContext(ctx, "DROP TRIGGER fail_first_conflict_retirement")
 	require.NoError(t, err)
 	require.NoError(t, store.Close())
 	reopened, err := Open(directory, f.binding)
@@ -329,17 +329,17 @@ func TestFirstConflictReadbackRejectsMissingAndMisjoinedRows(t *testing.T) {
 			var report, event []byte
 			require.NoError(
 				t,
-				store.conn.QueryRowContext(ctx, "SELECT body FROM attempt_evidence WHERE attempt_id=? AND role='first-conflict'", attempt.ID[:]).
+				store.db.QueryRowContext(ctx, "SELECT body FROM attempt_evidence WHERE attempt_id=? AND role='first-conflict'", attempt.ID[:]).
 					Scan(&report),
 			)
 			require.NoError(
 				t,
-				store.conn.QueryRowContext(ctx, "SELECT body FROM attempt_events WHERE attempt_id=? AND kind='outcome-lost-fence'", attempt.ID[:]).
+				store.db.QueryRowContext(ctx, "SELECT body FROM attempt_events WHERE attempt_id=? AND kind='outcome-lost-fence'", attempt.ID[:]).
 					Scan(&event),
 			)
 			switch damage {
 			case "missing-role":
-				_, err = store.conn.ExecContext(
+				_, err = store.db.ExecContext(
 					ctx,
 					"DELETE FROM attempt_evidence WHERE attempt_id=? AND role='first-conflict'",
 					attempt.ID[:],
@@ -352,7 +352,7 @@ func TestFirstConflictReadbackRejectsMissingAndMisjoinedRows(t *testing.T) {
 				report, err = canonicalJSON(wire)
 				require.NoError(t, err)
 				digest := domainHash("systems.lamb.dottie.publication-attempt-evidence.v1", report)
-				_, err = store.conn.ExecContext(
+				_, err = store.db.ExecContext(
 					ctx,
 					"UPDATE attempt_evidence SET body=?,digest=? WHERE attempt_id=? AND role='first-conflict'",
 					report,
@@ -367,7 +367,7 @@ func TestFirstConflictReadbackRejectsMissingAndMisjoinedRows(t *testing.T) {
 				event, err = encodeAttemptEvent(wire)
 				require.NoError(t, err)
 				digest := domainHash("systems.lamb.dottie.publication-attempt-event.v1", event)
-				_, err = store.conn.ExecContext(
+				_, err = store.db.ExecContext(
 					ctx,
 					"UPDATE attempt_events SET body=?,digest=? WHERE attempt_id=? AND kind='outcome-lost-fence'",
 					event,
@@ -383,7 +383,7 @@ func TestFirstConflictReadbackRejectsMissingAndMisjoinedRows(t *testing.T) {
 				require.NoError(t, err)
 				reportDigest := domainHash("systems.lamb.dottie.publication-attempt-evidence.v1", report)
 				reportID := domainHash("systems.lamb.dottie.publication-attempt-first-conflict.v1", report)
-				_, err = store.conn.ExecContext(
+				_, err = store.db.ExecContext(
 					ctx,
 					"UPDATE attempt_evidence SET body=?,digest=? WHERE attempt_id=? AND role='first-conflict'",
 					report,
@@ -397,7 +397,7 @@ func TestFirstConflictReadbackRejectsMissingAndMisjoinedRows(t *testing.T) {
 				event, err = encodeAttemptEvent(eventWire)
 				require.NoError(t, err)
 				eventDigest := domainHash("systems.lamb.dottie.publication-attempt-event.v1", event)
-				_, err = store.conn.ExecContext(
+				_, err = store.db.ExecContext(
 					ctx,
 					"UPDATE attempt_events SET body=?,digest=? WHERE attempt_id=? AND kind='outcome-lost-fence'",
 					event,
@@ -431,7 +431,7 @@ func TestFirstConflictCannotBeCopiedToAnotherAttempt(t *testing.T) {
 	var body, digest []byte
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT body,digest FROM attempt_evidence WHERE attempt_id=? AND role='first-conflict'", first.ID[:]).
+		store.db.QueryRowContext(ctx, "SELECT body,digest FROM attempt_evidence WHERE attempt_id=? AND role='first-conflict'", first.ID[:]).
 			Scan(&body, &digest),
 	)
 
@@ -447,7 +447,7 @@ func TestFirstConflictCannotBeCopiedToAnotherAttempt(t *testing.T) {
 		secondProposal.Confirmation,
 	)
 	require.NoError(t, err)
-	_, err = store.conn.ExecContext(
+	_, err = store.db.ExecContext(
 		ctx,
 		"INSERT INTO attempt_evidence(attempt_id,role,body,digest) VALUES(?,'first-conflict',?,?)",
 		second.ID[:],

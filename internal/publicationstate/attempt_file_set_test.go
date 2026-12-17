@@ -193,8 +193,8 @@ func TestFileSetAttemptStagesUploadsSubmitsAndReadsBack(t *testing.T) {
 		assert.Equal(t, int64(len(entry.Content)), info.Size())
 	}
 	var objects, refs int
-	require.NoError(t, store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM payload_objects").Scan(&objects))
-	require.NoError(t, store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_payload_refs").Scan(&refs))
+	require.NoError(t, store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM payload_objects").Scan(&objects))
+	require.NoError(t, store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_payload_refs").Scan(&refs))
 	assert.Equal(t, 3, objects)
 	assert.Equal(t, 0, refs)
 
@@ -434,7 +434,7 @@ func TestFileSetAttemptRejectionRetiresAfterSuccessfulUploads(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, present)
 	var retained int
-	require.NoError(t, store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM retained_publications").Scan(&retained))
+	require.NoError(t, store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM retained_publications").Scan(&retained))
 	assert.Equal(t, 0, retained)
 }
 
@@ -569,7 +569,7 @@ func TestFileSetAttemptFinalizesAndReopensRetainedPosition(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, present)
 	assert.Equal(t, finalized.Floor, loaded)
-	state, err := reopened.readState(ctx, reopened.conn, StageLoad)
+	state, err := reopened.readState(ctx, reopened.db, StageLoad)
 	require.NoError(t, err)
 	require.NotNil(t, state.floor)
 	assert.Equal(t, finalized.Floor, *state.floor)
@@ -651,7 +651,7 @@ func assertFileSetRetainedPosition(
 	assert.Equal(t, uint64(0), testBlobSize(floor))
 
 	var segmentsValue any
-	require.NoError(t, store.conn.QueryRowContext(
+	require.NoError(t, store.db.QueryRowContext(
 		ctx,
 		"SELECT segments FROM retained_publications WHERE attempt_id=?",
 		id[:],
@@ -669,7 +669,7 @@ func assertFileSetRetainedPosition(
 		"SELECT COUNT(*) FROM pending_genesis",
 	} {
 		var count int
-		require.NoError(t, store.conn.QueryRowContext(ctx, query).Scan(&count))
+		require.NoError(t, store.db.QueryRowContext(ctx, query).Scan(&count))
 		assert.Equal(t, 0, count, query)
 	}
 	for _, query := range []string{
@@ -677,11 +677,11 @@ func assertFileSetRetainedPosition(
 		"SELECT COUNT(*) FROM attempt_reservations WHERE attempt_id=?",
 	} {
 		var count int
-		require.NoError(t, store.conn.QueryRowContext(ctx, query, id[:]).Scan(&count))
+		require.NoError(t, store.db.QueryRowContext(ctx, query, id[:]).Scan(&count))
 		assert.Equal(t, 0, count, query)
 	}
 	var objects int
-	require.NoError(t, store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM payload_objects").Scan(&objects))
+	require.NoError(t, store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM payload_objects").Scan(&objects))
 	assert.Equal(t, len(f.entries), objects)
 	for _, entry := range f.entries {
 		_, err := os.Stat(filepath.Join(directory, payloadDirectoryName, payloadBasename(entry.Content)))
@@ -752,7 +752,7 @@ func fileSetCompletionHistoryBytes(t *testing.T, store *Store, f fileSetAttemptF
 	t.Helper()
 	var bodyValue any
 	require.NoError(t,
-		store.conn.QueryRowContext(context.Background(), "SELECT body FROM accepted_events WHERE revision=1").
+		store.db.QueryRowContext(context.Background(), "SELECT body FROM accepted_events WHERE revision=1").
 			Scan(&bodyValue))
 	body, bodyOK := rawBytes(bodyValue)
 	require.True(t, bodyOK)
@@ -786,21 +786,21 @@ func TestAcceptedFloorRefusesOversizedEncodedFileSetFloor(t *testing.T) {
 	f := newFileSetAttemptFixture(t, oversizedFloorFileSetPaths())
 	require.Greater(t, len(f.raw), publication.MaxRecordBytes)
 	store, directory := newStore(t, fixture{t: t, binding: f.binding})
-	state, err := store.readState(ctx, store.conn, StageFinalize)
+	state, err := store.readState(ctx, store.db, StageFinalize)
 	require.NoError(t, err)
 	require.Nil(t, state.floor)
 	view, err := validateSuppliedRepositoryView(f.currentView(), store.binding, store.limits, false)
 	require.NoError(t, err)
 	validated, err := validateFinalizationObservation(repositoryViewToObservation(view), store.binding, store.limits)
 	require.NoError(t, err)
-	trace, err := store.resolveTrace(ctx, store.conn, validated, state.floor, StageFinalize)
+	trace, err := store.resolveTrace(ctx, store.db, validated, state.floor, StageFinalize)
 	require.NoError(t, err)
 	prospective := buildFloor(store.databaseID, store.binding, validated, state, trace, ModeFirstUse)
 	encodedFloor, err := encodeFloor(prospective)
 	require.NoError(t, err)
 	require.Greater(t, len(encodedFloor), 65536)
 
-	tx, err := store.conn.BeginTx(ctx, nil)
+	tx, err := store.db.testConn().BeginTx(ctx, nil)
 	require.NoError(t, err)
 	_, err = store.acceptFloorTx(ctx, tx, ModeFirstUse, state, validated, trace, StageFinalize, nil)
 	requireErrorMetadata(t, err, ErrLimit, StageFinalize, ReasonCapacity)
@@ -820,10 +820,10 @@ func assertEmptyPublicationFloorState(t *testing.T, store *Store) {
 	ctx := context.Background()
 	for _, table := range []string{"accepted_records", "accepted_events", "active_floor", "retained_publications"} {
 		var count int
-		require.NoError(t, store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table).Scan(&count))
+		require.NoError(t, store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table).Scan(&count))
 		assert.Equal(t, 0, count, table)
 	}
-	state, err := store.readState(ctx, store.conn, StageLoad)
+	state, err := store.readState(ctx, store.db, StageLoad)
 	require.NoError(t, err)
 	assert.Equal(t, uint64(0), state.revision)
 	assert.Equal(t, uint64(0), state.generation)

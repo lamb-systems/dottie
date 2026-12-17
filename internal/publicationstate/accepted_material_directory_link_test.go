@@ -18,20 +18,20 @@ import (
 func TestPublicationReadAcceptedMaterialRefusesReplacedPayloadDirectory(t *testing.T) {
 	ctx := context.Background()
 	fixture := newAcceptedMaterialDirectoryLinkCase(t)
-	require.Equal(t, fixture.rootFD, fixture.store.rootFD)
+	require.Equal(t, fixture.rootFD, fixture.store.db.RootFD())
 	require.Equal(t, fixture.payloadFD, fixture.store.payloadFD)
 
 	const heldName = "payloads-held"
 	const sentinelName = "replacement.sentinel"
 	sentinelBytes := []byte("replacement sentinel")
-	requireNoEntryAt(t, fixture.store.rootFD, heldName)
-	require.NoError(t, unix.Renameat(fixture.store.rootFD, payloadDirectoryName, fixture.store.rootFD, heldName))
-	require.NoError(t, unix.Mkdirat(fixture.store.rootFD, payloadDirectoryName, 0o700))
+	requireNoEntryAt(t, fixture.store.db.RootFD(), heldName)
+	require.NoError(t, unix.Renameat(fixture.store.db.RootFD(), payloadDirectoryName, fixture.store.db.RootFD(), heldName))
+	require.NoError(t, unix.Mkdirat(fixture.store.db.RootFD(), payloadDirectoryName, 0o700))
 	require.NoError(t, installAcceptedMaterialReplacementDirectory(fixture, sentinelName, sentinelBytes))
 
 	before, err := observeAcceptedMaterialReplacedDirectory(fixture, heldName, sentinelName, len(sentinelBytes))
 	require.NoError(t, err)
-	require.Equal(t, fixture.rootIdentity, mustAcceptedMaterialDirectoryIdentity(t, fixture.store.rootFD))
+	require.Equal(t, fixture.rootIdentity, mustAcceptedMaterialDirectoryIdentity(t, fixture.store.db.RootFD()))
 	require.Equal(t, fixture.payloadDirectoryIdentity, before.HeldDescriptor)
 	require.Equal(t, fixture.payloadDirectoryIdentity, before.HeldName)
 	require.Equal(t, fixture.payloadDirectoryIdentity, before.HeldNameFD)
@@ -82,7 +82,7 @@ func TestPublicationReadAcceptedMaterialRefusesReplacedPayloadDirectory(t *testi
 func TestPublicationReadAcceptedMaterialRefusesPayloadSymlink(t *testing.T) {
 	ctx := context.Background()
 	fixture := newAcceptedMaterialDirectoryLinkCase(t)
-	require.Equal(t, fixture.rootFD, fixture.store.rootFD)
+	require.Equal(t, fixture.rootFD, fixture.store.db.RootFD())
 	require.Equal(t, fixture.payloadFD, fixture.store.payloadFD)
 
 	const heldName = "payload-held"
@@ -123,7 +123,7 @@ func TestPublicationReadAcceptedMaterialRefusesPayloadSymlink(t *testing.T) {
 func TestPublicationReadAcceptedMaterialRefusesPayloadHardLink(t *testing.T) {
 	ctx := context.Background()
 	fixture := newAcceptedMaterialDirectoryLinkCase(t)
-	require.Equal(t, fixture.rootFD, fixture.store.rootFD)
+	require.Equal(t, fixture.rootFD, fixture.store.db.RootFD())
 	require.Equal(t, fixture.payloadFD, fixture.store.payloadFD)
 
 	const aliasName = "payload.alias"
@@ -217,15 +217,15 @@ func newAcceptedMaterialDirectoryLinkCase(t *testing.T) *acceptedMaterialDirecto
 	require.Equal(t, payload, acceptedPayload(publicState.Candidate))
 	logicalRows := readAttemptLogicalRows(t, store)
 
-	require.GreaterOrEqual(t, store.rootFD, 0)
+	require.GreaterOrEqual(t, store.db.RootFD(), 0)
 	require.GreaterOrEqual(t, store.payloadFD, 0)
-	rootIdentity, err := acceptedMaterialDirectoryIdentityFromFD(store.rootFD)
+	rootIdentity, err := acceptedMaterialDirectoryIdentityFromFD(store.db.RootFD())
 	require.NoError(t, err)
 	requireAcceptedMaterialPrivateDirectory(t, rootIdentity)
 	payloadDirectoryIdentity, err := acceptedMaterialDirectoryIdentityFromFD(store.payloadFD)
 	require.NoError(t, err)
 	requireAcceptedMaterialPrivateDirectory(t, payloadDirectoryIdentity)
-	namedDirectoryIdentity, err := acceptedMaterialDirectoryIdentityAt(store.rootFD, payloadDirectoryName)
+	namedDirectoryIdentity, err := acceptedMaterialDirectoryIdentityAt(store.db.RootFD(), payloadDirectoryName)
 	require.NoError(t, err)
 	requireAcceptedMaterialPrivateDirectory(t, namedDirectoryIdentity)
 	require.Equal(t, payloadDirectoryIdentity, namedDirectoryIdentity)
@@ -236,7 +236,7 @@ func newAcceptedMaterialDirectoryLinkCase(t *testing.T) *acceptedMaterialDirecto
 	return &acceptedMaterialDirectoryLinkCase{
 		fixture: fixture, store: store, directory: directory, attemptID: attempt.ID, candidate: candidate,
 		expectedFloor: expectedFloor, record: record, payload: payload, basename: basename,
-		rootFD: store.rootFD, payloadFD: store.payloadFD, rootIdentity: rootIdentity,
+		rootFD: store.db.RootFD(), payloadFD: store.payloadFD, rootIdentity: rootIdentity,
 		payloadDirectoryIdentity: payloadDirectoryIdentity, publicState: publicState, logicalRows: logicalRows,
 		healthyPayload: physicalPayload,
 	}
@@ -244,9 +244,9 @@ func newAcceptedMaterialDirectoryLinkCase(t *testing.T) *acceptedMaterialDirecto
 
 func assertAcceptedMaterialDirectoryLinkPublicState(t *testing.T, fixture *acceptedMaterialDirectoryLinkCase) {
 	t.Helper()
-	assert.Equal(t, fixture.rootFD, fixture.store.rootFD)
+	assert.Equal(t, fixture.rootFD, fixture.store.db.RootFD())
 	assert.Equal(t, fixture.payloadFD, fixture.store.payloadFD)
-	rootIdentity, err := acceptedMaterialDirectoryIdentityFromFD(fixture.store.rootFD)
+	rootIdentity, err := acceptedMaterialDirectoryIdentityFromFD(fixture.store.db.RootFD())
 	require.NoError(t, err)
 	assert.Equal(t, fixture.rootIdentity, rootIdentity)
 	payloadIdentity, err := acceptedMaterialDirectoryIdentityFromFD(fixture.store.payloadFD)
@@ -328,7 +328,7 @@ func installAcceptedMaterialReplacementDirectory(
 	sentinelBytes []byte,
 ) (resultErr error) {
 	directoryFD, err := unix.Openat(
-		fixture.store.rootFD,
+		fixture.store.db.RootFD(),
 		payloadDirectoryName,
 		unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK,
 		0,
@@ -405,16 +405,16 @@ func observeAcceptedMaterialReplacedDirectory(
 	if resultErr != nil {
 		return state, resultErr
 	}
-	state.HeldName, resultErr = acceptedMaterialDirectoryIdentityAt(fixture.store.rootFD, heldName)
+	state.HeldName, resultErr = acceptedMaterialDirectoryIdentityAt(fixture.store.db.RootFD(), heldName)
 	if resultErr != nil {
 		return state, resultErr
 	}
-	state.NamedPath, resultErr = acceptedMaterialDirectoryIdentityAt(fixture.store.rootFD, payloadDirectoryName)
+	state.NamedPath, resultErr = acceptedMaterialDirectoryIdentityAt(fixture.store.db.RootFD(), payloadDirectoryName)
 	if resultErr != nil {
 		return state, resultErr
 	}
 	heldNameFD, err := unix.Openat(
-		fixture.store.rootFD,
+		fixture.store.db.RootFD(),
 		heldName,
 		unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK,
 		0,
@@ -433,7 +433,7 @@ func observeAcceptedMaterialReplacedDirectory(
 		return state, resultErr
 	}
 	namedFD, err := unix.Openat(
-		fixture.store.rootFD,
+		fixture.store.db.RootFD(),
 		payloadDirectoryName,
 		unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK,
 		0,
@@ -529,7 +529,7 @@ func observeAcceptedMaterialDirectoryPair(
 	if err != nil {
 		return acceptedMaterialDirectoryPairState{}, err
 	}
-	named, err := acceptedMaterialDirectoryIdentityAt(fixture.store.rootFD, payloadDirectoryName)
+	named, err := acceptedMaterialDirectoryIdentityAt(fixture.store.db.RootFD(), payloadDirectoryName)
 	if err != nil {
 		return acceptedMaterialDirectoryPairState{}, err
 	}

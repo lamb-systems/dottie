@@ -73,7 +73,7 @@ func TestPublicationAttemptDeferredCommitErrorRollsBackAndAllowsSubsequentWrite(
 		"CREATE TEMP TABLE attempt_commit_child(id INTEGER REFERENCES attempt_commit_parent(id) DEFERRABLE INITIALLY DEFERRED)",
 		"CREATE TEMP TRIGGER attempt_commit_failure AFTER UPDATE ON main.publication_attempts BEGIN INSERT INTO attempt_commit_child(id) VALUES(NEW.mutation_revision); END",
 	} {
-		_, err := store.conn.ExecContext(ctx, statement)
+		_, err := store.db.ExecContext(ctx, statement)
 		require.NoError(t, err)
 	}
 	material, err := store.BeginUpload(ctx, attempt.ID, dispatch.StateToken, view, review, dispatch.Confirmation)
@@ -89,7 +89,7 @@ func TestPublicationAttemptDeferredCommitErrorRollsBackAndAllowsSubsequentWrite(
 	require.NoError(t, err)
 	assert.Equal(t, AttemptPrepared, attemptAfter.Lifecycle)
 	for _, statement := range []string{"DROP TRIGGER attempt_commit_failure", "DROP TABLE attempt_commit_child", "DROP TABLE attempt_commit_parent"} {
-		_, err := store.conn.ExecContext(ctx, statement)
+		_, err := store.db.ExecContext(ctx, statement)
 		require.NoError(t, err)
 	}
 	freshDispatch, err := store.PrepareDispatch(ctx, attempt.ID, DispatchUpload, view, review)
@@ -180,7 +180,7 @@ func TestPublicationAttemptFinalizeCommitUnknownRequiresCompleteReadback(t *test
 	require.NoError(t, err)
 	assert.Equal(t, AttemptRetiredSuccess, retired.Lifecycle)
 	var retained int
-	require.NoError(t, store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM retained_publications").Scan(&retained))
+	require.NoError(t, store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM retained_publications").Scan(&retained))
 	assert.Equal(t, 1, retained)
 	require.NoError(t, store.Close())
 	reopened, err := Open(directory, f.binding)
@@ -218,7 +218,7 @@ func TestPublicationAttemptAbandonCommitUnknownRequiresCompleteReadback(t *testi
 	require.NoError(t, err)
 	assert.Equal(t, AttemptRetiredAbandoned, retired.Lifecycle)
 	var refs int
-	require.NoError(t, store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_payload_refs").Scan(&refs))
+	require.NoError(t, store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_payload_refs").Scan(&refs))
 	assert.Equal(t, 0, refs)
 }
 
@@ -256,9 +256,9 @@ func TestPublicationAttemptAdmissionCommitRollbackAllowsRealRetryAfterReadback(t
 	assert.False(t, store.needsReadback)
 	assert.Equal(t, before, readAttemptLogicalRows(t, store))
 	var attempts, objects, refs int
-	require.NoError(t, store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM publication_attempts").Scan(&attempts))
-	require.NoError(t, store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM payload_objects").Scan(&objects))
-	require.NoError(t, store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_payload_refs").Scan(&refs))
+	require.NoError(t, store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM publication_attempts").Scan(&attempts))
+	require.NoError(t, store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM payload_objects").Scan(&objects))
+	require.NoError(t, store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_payload_refs").Scan(&refs))
 	assert.Zero(t, attempts)
 	assert.Zero(t, objects)
 	assert.Zero(t, refs)
@@ -452,7 +452,7 @@ func installDeferredAttemptCommitFailure(t *testing.T, store *Store, trigger str
 		"CREATE TEMP TABLE attempt_commit_child(id INTEGER REFERENCES attempt_commit_parent(id) DEFERRABLE INITIALLY DEFERRED)",
 		trigger,
 	} {
-		_, err := store.conn.ExecContext(context.Background(), statement)
+		_, err := store.db.ExecContext(context.Background(), statement)
 		require.NoError(t, err)
 	}
 }
@@ -460,7 +460,7 @@ func installDeferredAttemptCommitFailure(t *testing.T, store *Store, trigger str
 func removeDeferredAttemptCommitFailure(t *testing.T, store *Store, triggerName string) {
 	t.Helper()
 	for _, statement := range []string{"DROP TRIGGER " + triggerName, "DROP TABLE attempt_commit_child", "DROP TABLE attempt_commit_parent"} {
-		_, err := store.conn.ExecContext(context.Background(), statement)
+		_, err := store.db.ExecContext(context.Background(), statement)
 		require.NoError(t, err)
 	}
 }
@@ -520,7 +520,7 @@ func TestSubmittedTerminalAbandonEvidenceWritesRollbackTogether(t *testing.T) {
 			proposal, err := store.PrepareAbandon(ctx, attempt.ID, &current)
 			require.NoError(t, err)
 			before := readAttemptLogicalRows(t, store)
-			_, err = store.conn.ExecContext(ctx, fault.ddl)
+			_, err = store.db.ExecContext(ctx, fault.ddl)
 			require.NoError(t, err)
 			result, err := store.AbandonAttempt(ctx, attempt.ID, proposal.StateToken, &current, proposal.Confirmation)
 			requireErrorMetadata(t, err, ErrStorage, StageAbandon, ReasonIO)
@@ -532,7 +532,7 @@ func TestSubmittedTerminalAbandonEvidenceWritesRollbackTogether(t *testing.T) {
 			assert.Equal(t, AttemptMayHaveSubmitted, loaded.Lifecycle)
 			assert.Equal(t, OutcomeUnresolved, loaded.Outcome)
 			triggerName := "fail_abandon_" + fault.role
-			_, err = store.conn.ExecContext(ctx, "DROP TRIGGER "+triggerName)
+			_, err = store.db.ExecContext(ctx, "DROP TRIGGER "+triggerName)
 			require.NoError(t, err)
 			require.NoError(t, store.Close())
 			reopened, err := Open(directory, f.binding)
@@ -632,7 +632,7 @@ func TestPublicationAttemptFinalizeStatementFailuresRollbackAllRows(t *testing.T
 			candidateBefore, err := store.ReadCandidate(ctx, attempt.ID)
 			require.NoError(t, err)
 			before := readAttemptLogicalRows(t, store)
-			_, err = store.conn.ExecContext(ctx, test.ddl)
+			_, err = store.db.ExecContext(ctx, test.ddl)
 			require.NoError(t, err)
 			finalization, err := store.FinalizeAttempt(ctx, attempt.ID, resolution.Attempt.StateDigest, current)
 			expectedStage := StageFinalize
@@ -646,7 +646,7 @@ func TestPublicationAttemptFinalizeStatementFailuresRollbackAllRows(t *testing.T
 			candidateAfter, err := store.ReadCandidate(ctx, attempt.ID)
 			require.NoError(t, err)
 			assert.Equal(t, candidateBefore, candidateAfter)
-			_, err = store.conn.ExecContext(ctx, "DROP TRIGGER abort_final_"+triggerSuffix(test.name))
+			_, err = store.db.ExecContext(ctx, "DROP TRIGGER abort_final_"+triggerSuffix(test.name))
 			require.NoError(t, err)
 			require.NoError(t, store.Close())
 			reopened, err := Open(directory, f.binding)
@@ -708,9 +708,9 @@ func triggerSuffix(name string) string {
 
 func readAttemptLogicalRows(t *testing.T, store *Store) map[string]string {
 	t.Helper()
-	rows := readLogicalRows(t, store.conn)
+	rows := readLogicalRows(t, store.db)
 	for _, table := range []string{"publication_attempts", "active_publication_attempt", "pending_genesis", "attempt_events", "attempt_evidence", "payload_objects", "attempt_payload_refs", "retained_publications", "attempt_reservations"} {
-		query, err := store.conn.QueryContext(context.Background(), "SELECT * FROM "+table+" ORDER BY 1")
+		query, err := store.db.QueryContext(context.Background(), "SELECT * FROM "+table+" ORDER BY 1")
 		require.NoError(t, err)
 		columns, err := query.Columns()
 		require.NoError(t, err)

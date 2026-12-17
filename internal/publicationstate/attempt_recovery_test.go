@@ -37,7 +37,7 @@ func TestNeverSubmittedAttemptCanBeAbandonedWithoutRepositoryView(t *testing.T) 
 	assert.False(t, present)
 	assert.Equal(t, Attempt{}, active)
 	var refs int
-	require.NoError(t, store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_payload_refs").Scan(&refs))
+	require.NoError(t, store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_payload_refs").Scan(&refs))
 	assert.Equal(t, 0, refs)
 }
 
@@ -377,12 +377,12 @@ func TestDirectTerminalAbandonmentPersistsOutcomeAndRetirementAcrossReopen(t *te
 			var attemptRefs, reservations int
 			require.NoError(
 				t,
-				store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_payload_refs WHERE attempt_id=?", attempt.ID[:]).
+				store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_payload_refs WHERE attempt_id=?", attempt.ID[:]).
 					Scan(&attemptRefs),
 			)
 			require.NoError(
 				t,
-				store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_reservations WHERE attempt_id=?", attempt.ID[:]).
+				store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_reservations WHERE attempt_id=?", attempt.ID[:]).
 					Scan(&reservations),
 			)
 			assert.Equal(t, 0, attemptRefs)
@@ -453,7 +453,7 @@ func competingGenesisView(t *testing.T, f fixture) SuppliedRepositoryView {
 
 func assertOutcomeRetirementProofs(t *testing.T, store *Store, id [16]byte, outcome AttemptOutcome) {
 	t.Helper()
-	rows, err := store.conn.QueryContext(
+	rows, err := store.db.QueryContext(
 		context.Background(),
 		"SELECT role,body FROM attempt_evidence WHERE attempt_id=? ORDER BY role",
 		id[:],

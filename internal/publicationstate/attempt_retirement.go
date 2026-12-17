@@ -34,11 +34,11 @@ func (s *Store) PrepareAbandon(
 	if err := s.requireReadback(StageAbandon); err != nil {
 		return AbandonProposal{}, err
 	}
-	state, err := s.readState(ctx, s.conn, StageAbandon)
+	state, err := s.readState(ctx, s.db, StageAbandon)
 	if err != nil {
 		return AbandonProposal{}, err
 	}
-	stored, err := s.loadStoredAttempt(ctx, s.conn, id, StageAbandon)
+	stored, err := s.loadStoredAttempt(ctx, s.db, id, StageAbandon)
 	if err != nil {
 		return AbandonProposal{}, err
 	}
@@ -49,7 +49,7 @@ func (s *Store) PrepareAbandon(
 	if err != nil {
 		return AbandonProposal{}, err
 	}
-	token, err := s.currentToken(ctx, s.conn, state, StageAbandon)
+	token, err := s.currentToken(ctx, s.db, state, StageAbandon)
 	if err != nil {
 		return AbandonProposal{}, err
 	}
@@ -75,11 +75,11 @@ func (s *Store) AbandonAttempt(
 	if err := s.requireReadback(StageAbandon); err != nil {
 		return Attempt{}, err
 	}
-	state, err := s.readState(ctx, s.conn, StageAbandon)
+	state, err := s.readState(ctx, s.db, StageAbandon)
 	if err != nil {
 		return Attempt{}, err
 	}
-	stored, err := s.loadStoredAttempt(ctx, s.conn, id, StageAbandon)
+	stored, err := s.loadStoredAttempt(ctx, s.db, id, StageAbandon)
 	if err != nil {
 		return Attempt{}, err
 	}
@@ -90,7 +90,7 @@ func (s *Store) AbandonAttempt(
 	if err != nil {
 		return Attempt{}, err
 	}
-	token, err := s.currentToken(ctx, s.conn, state, StageAbandon)
+	token, err := s.currentToken(ctx, s.db, state, StageAbandon)
 	if err != nil || !bytes.Equal(token[:], expectedToken[:]) {
 		return Attempt{}, classified(ErrConsent, StageAbandon, ReasonStale)
 	}
@@ -337,11 +337,11 @@ func (s *Store) FinalizeAttempt(
 	if err := s.requireReadback(StageFinalize); err != nil {
 		return Finalization{}, err
 	}
-	state, err := s.readState(ctx, s.conn, StageFinalize)
+	state, err := s.readState(ctx, s.db, StageFinalize)
 	if err != nil {
 		return Finalization{}, err
 	}
-	stored, err := s.loadStoredAttempt(ctx, s.conn, id, StageFinalize)
+	stored, err := s.loadStoredAttempt(ctx, s.db, id, StageFinalize)
 	if err != nil {
 		return Finalization{}, err
 	}
@@ -393,7 +393,7 @@ func (s *Store) FinalizeAttempt(
 	if err != nil {
 		return Finalization{}, classified(ErrSchema, StageFinalize, ReasonCorrupt)
 	}
-	trace, err := s.resolveTrace(ctx, s.conn, validated, state.floor, StageFinalize)
+	trace, err := s.resolveTrace(ctx, s.db, validated, state.floor, StageFinalize)
 	if err != nil {
 		return Finalization{}, err
 	}

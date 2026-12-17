@@ -16,7 +16,7 @@ import (
 
 func v4TableColumns(t *testing.T, store *Store, table string) map[string]string {
 	t.Helper()
-	rows, err := store.conn.QueryContext(context.Background(), "PRAGMA table_info("+table+")")
+	rows, err := store.db.QueryContext(context.Background(), "PRAGMA table_info("+table+")")
 	require.NoError(t, err)
 	defer func() { assert.NoError(t, rows.Close()) }()
 	columns := make(map[string]string)
@@ -38,7 +38,7 @@ func TestV4StoreSchemaShape(t *testing.T) {
 	ctx := context.Background()
 
 	var version int
-	require.NoError(t, store.conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version))
+	require.NoError(t, store.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version))
 	assert.Equal(t, 4, version)
 
 	assert.Equal(t,

@@ -64,7 +64,7 @@ func (s *Store) ReadAcceptedMaterial(
 	if validateBinding(binding) != nil || !sameBinding(binding, s.binding) {
 		return AcceptedMaterial{}, classified(ErrInvalid, StageReadAcceptedMaterial, ReasonBinding)
 	}
-	state, err := s.readState(ctx, s.conn, StageReadAcceptedMaterial)
+	state, err := s.readState(ctx, s.db, StageReadAcceptedMaterial)
 	if err != nil {
 		return AcceptedMaterial{}, err
 	}
@@ -77,7 +77,7 @@ func (s *Store) ReadAcceptedMaterial(
 	if !sameAcceptedFloor(*state.floor, expectedFloor) {
 		return AcceptedMaterial{}, classified(ErrContinuity, StageReadAcceptedMaterial, ReasonStale)
 	}
-	owner, err := s.acceptedMaterialOwner(ctx, s.conn, *state.floor, StageReadAcceptedMaterial)
+	owner, err := s.acceptedMaterialOwner(ctx, s.db, *state.floor, StageReadAcceptedMaterial)
 	if err != nil {
 		return AcceptedMaterial{}, err
 	}

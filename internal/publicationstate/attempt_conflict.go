@@ -152,15 +152,15 @@ func (s *Store) ReadFirstConflict(ctx context.Context, id [16]byte) (FirstConfli
 	if err := s.requireReadback(StageHistory); err != nil {
 		return FirstConflictEvidence{}, false, err
 	}
-	if _, err := s.readState(ctx, s.conn, StageHistory); err != nil {
+	if _, err := s.readState(ctx, s.db, StageHistory); err != nil {
 		return FirstConflictEvidence{}, false, err
 	}
-	attempt, err := s.loadStoredAttempt(ctx, s.conn, id, StageHistory)
+	attempt, err := s.loadStoredAttempt(ctx, s.db, id, StageHistory)
 	if err != nil {
 		return FirstConflictEvidence{}, false, err
 	}
 	var bodyValue any
-	err = s.conn.QueryRowContext(ctx, "SELECT body FROM attempt_evidence WHERE attempt_id=? AND role='first-conflict'", id[:]).
+	err = s.db.QueryRowContext(ctx, "SELECT body FROM attempt_evidence WHERE attempt_id=? AND role='first-conflict'", id[:]).
 		Scan(&bodyValue)
 	if errors.Is(err, sql.ErrNoRows) {
 		return FirstConflictEvidence{}, false, nil
@@ -173,11 +173,11 @@ func (s *Store) ReadFirstConflict(ctx context.Context, id [16]byte) (FirstConfli
 		return FirstConflictEvidence{}, false, classified(ErrSchema, StageHistory, ReasonCorrupt)
 	}
 	var digestValue, eventValue any
-	if err := s.conn.QueryRowContext(ctx, "SELECT digest FROM attempt_evidence WHERE attempt_id=? AND role='first-conflict'", id[:]).
+	if err := s.db.QueryRowContext(ctx, "SELECT digest FROM attempt_evidence WHERE attempt_id=? AND role='first-conflict'", id[:]).
 		Scan(&digestValue); err != nil {
 		return FirstConflictEvidence{}, false, storageFailure(ctx, StageHistory, err)
 	}
-	if err := s.conn.QueryRowContext(ctx, "SELECT body FROM attempt_events WHERE attempt_id=? AND kind='outcome-lost-fence'", id[:]).
+	if err := s.db.QueryRowContext(ctx, "SELECT body FROM attempt_events WHERE attempt_id=? AND kind='outcome-lost-fence'", id[:]).
 		Scan(&eventValue); err != nil {
 		return FirstConflictEvidence{}, false, classified(ErrSchema, StageHistory, ReasonCorrupt)
 	}

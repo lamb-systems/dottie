@@ -267,7 +267,7 @@ func (s *Store) validateAttemptInput(
 		}
 		predecessor, err := s.loadRecordByCID(
 			ctx,
-			s.conn,
+			s.db,
 			state.floor.RecordCID,
 			state.floor.SnapshotKey,
 			state.floor.Sequence,
@@ -578,7 +578,7 @@ func (s *Store) checkFinalizationFeasibility(
 		if _, ok := seen[string(state.floor.RecordCID)]; !ok {
 			anchor, loadErr := s.loadRecordByCID(
 				ctx,
-				s.conn,
+				s.db,
 				state.floor.RecordCID,
 				state.floor.SnapshotKey,
 				state.floor.Sequence,
@@ -599,7 +599,7 @@ func (s *Store) checkFinalizationFeasibility(
 	if reservedHistoryBytes > s.limits.HistoryEvidenceBytes || reservedPrivateBytes > 65536 {
 		return classified(ErrLimit, stage, ReasonCapacity)
 	}
-	return s.checkAttemptCompletionCapacity(ctx, s.conn, records, reservedEventLogicalBytes, stage)
+	return s.checkAttemptCompletionCapacity(ctx, s.db, records, reservedEventLogicalBytes, stage)
 }
 
 func candidateSnapshotRaw(candidate validatedCandidate) []byte {

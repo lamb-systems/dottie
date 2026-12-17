@@ -13,11 +13,11 @@ func (s *Store) Load(ctx context.Context) (Floor, bool, error) {
 	if err := s.checkContext(ctx, StageLoad); err != nil {
 		return zeroFloor(), false, err
 	}
-	state, err := s.readState(ctx, s.conn, StageLoad)
+	state, err := s.readState(ctx, s.db, StageLoad)
 	if err != nil {
 		return zeroFloor(), false, err
 	}
-	mutationRevision, err := s.reconcileAttemptMutationRevision(ctx, s.conn, StageLoad)
+	mutationRevision, err := s.reconcileAttemptMutationRevision(ctx, s.db, StageLoad)
 	if err != nil {
 		return zeroFloor(), false, err
 	}
@@ -41,10 +41,10 @@ func (s *Store) History(ctx context.Context, afterRevision uint64, limit uint32)
 	if limit == 0 || limit > 100 || limit > s.limits.HistoryPageEvents || afterRevision > publication.MaxSequence {
 		return HistoryPage{}, classified(ErrInvalid, StageInput, ReasonLimits)
 	}
-	if _, err := s.readState(ctx, s.conn, StageHistory); err != nil {
+	if _, err := s.readState(ctx, s.db, StageHistory); err != nil {
 		return HistoryPage{}, err
 	}
-	rows, err := s.conn.QueryContext(
+	rows, err := s.db.QueryContext(
 		ctx,
 		"SELECT revision,mode,reason,stop,old_floor,new_floor,body,digest FROM accepted_events WHERE revision>? ORDER BY revision LIMIT ?",
 		afterRevision,
@@ -119,7 +119,7 @@ func (s *Store) History(ctx context.Context, afterRevision uint64, limit uint32)
 			if seenRecords[string(ref.CID)] || pendingRecords[string(ref.CID)] {
 				continue
 			}
-			record, err := s.loadRecordByCID(ctx, s.conn, ref.CID, ref.Key, ref.Sequence, StageHistory)
+			record, err := s.loadRecordByCID(ctx, s.db, ref.CID, ref.Key, ref.Sequence, StageHistory)
 			if err != nil {
 				return HistoryPage{}, err
 			}
@@ -136,7 +136,7 @@ func (s *Store) History(ctx context.Context, afterRevision uint64, limit uint32)
 			if !seenRecords[string(anchorRef.CID)] && !pendingRecords[string(anchorRef.CID)] {
 				anchor, err := s.loadRecordByCID(
 					ctx,
-					s.conn,
+					s.db,
 					anchorRef.CID,
 					anchorRef.Key,
 					anchorRef.Sequence,
@@ -189,7 +189,7 @@ func (s *Store) History(ctx context.Context, afterRevision uint64, limit uint32)
 	if len(page.Events) == int(limit) {
 		var more int
 		var moreValue any
-		if err := s.conn.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM accepted_events WHERE revision>?)", page.NextRevision).
+		if err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM accepted_events WHERE revision>?)", page.NextRevision).
 			Scan(&moreValue); err != nil {
 			return HistoryPage{}, storageFailure(ctx, StageHistory, err)
 		}

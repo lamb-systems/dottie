@@ -64,7 +64,7 @@ func newRetainedValidationFixture(t *testing.T, form PayloadForm) retainedValida
 		store, _ = newStore(t, fixture{t: t, binding: fixtureValue.binding})
 		t.Cleanup(func() { assert.NoError(t, store.Close()) })
 		attempt := stageFileSetAttempt(t, store, fixtureValue, fixtureValue.view(), attemptReview())
-		loaded, err := store.loadStoredAttempt(ctx, store.conn, attempt.ID, StageOpen)
+		loaded, err := store.loadStoredAttempt(ctx, store.db, attempt.ID, StageOpen)
 		require.NoError(t, err)
 		stored = loaded
 		snapshot, err = publication.DecodeSnapshot(fixtureValue.raw)
@@ -84,7 +84,7 @@ func newRetainedValidationFixture(t *testing.T, form PayloadForm) retainedValida
 		require.NoError(t, err)
 		created, err := store.CreateAttempt(ctx, proposal.StateToken, candidate, view, review, proposal.Confirmation)
 		require.NoError(t, err)
-		loaded, err := store.loadStoredAttempt(ctx, store.conn, created.ID, StageOpen)
+		loaded, err := store.loadStoredAttempt(ctx, store.db, created.ID, StageOpen)
 		require.NoError(t, err)
 		stored = loaded
 		snapshot, err = publication.DecodeSnapshot(candidate.SnapshotRecord)
@@ -99,14 +99,14 @@ func newRetainedValidationFixture(t *testing.T, form PayloadForm) retainedValida
 	floor := retainedValidationFloor(t, store, stored, snapshot, head, key, 1, digest)
 	encodedFloor, err := encodeFloor(floor)
 	require.NoError(t, err)
-	_, err = store.conn.ExecContext(
+	_, err = store.db.ExecContext(
 		ctx,
 		"INSERT INTO accepted_events(revision,mode,reason,stop,old_floor,new_floor,body,digest,logical_bytes) VALUES(1,'first-use','','first_use',NULL,?,'body',?,9)",
 		encodedFloor,
 		digest,
 	)
 	require.NoError(t, err)
-	_, err = store.conn.ExecContext(
+	_, err = store.db.ExecContext(
 		ctx,
 		"INSERT INTO accepted_records(cid,record_key,sequence,raw,logical_bytes) VALUES(?,?,?,?,?)",
 		stored.core.SnapshotCID,
@@ -144,7 +144,7 @@ func (f retainedValidationFixture) insertFileSet(t *testing.T, summaries []Segme
 
 func (f retainedValidationFixture) insertSegments(t *testing.T, encoded []byte) {
 	t.Helper()
-	_, err := f.store.conn.ExecContext(
+	_, err := f.store.db.ExecContext(
 		context.Background(),
 		"INSERT INTO retained_publications(record_cid,attempt_id,sequence,segments,accepted_revision) VALUES(?,?,?,?,1)",
 		f.stored.core.SnapshotCID,
@@ -158,7 +158,7 @@ func (f retainedValidationFixture) insertSegments(t *testing.T, encoded []byte) 
 func retainedValidationColumnType(t *testing.T, store *Store, column string) string {
 	t.Helper()
 	var columnType string
-	require.NoError(t, store.conn.QueryRowContext(
+	require.NoError(t, store.db.QueryRowContext(
 		context.Background(),
 		"SELECT typeof("+column+") FROM retained_publications",
 	).Scan(&columnType))
@@ -167,7 +167,7 @@ func retainedValidationColumnType(t *testing.T, store *Store, column string) str
 
 func (f retainedValidationFixture) validate(t *testing.T) error {
 	t.Helper()
-	return f.store.validateRetainedPublication(context.Background(), f.store.conn, f.stored, StageOpen)
+	return f.store.validateRetainedPublication(context.Background(), f.store.db, f.stored, StageOpen)
 }
 
 func TestRetainedPublicationValidatorAcceptsBothPayloadForms(t *testing.T) {
@@ -284,7 +284,7 @@ func TestRetainedPublicationValidatorRefusesCorruptPackedPositions(t *testing.T)
 			name: "packed acceptance revision has no event",
 			mutate: func(t *testing.T, f retainedValidationFixture) {
 				f.insertPacked(t)
-				_, err := f.store.conn.ExecContext(
+				_, err := f.store.db.ExecContext(
 					context.Background(),
 					"UPDATE retained_publications SET accepted_revision=2",
 				)
@@ -294,7 +294,7 @@ func TestRetainedPublicationValidatorRefusesCorruptPackedPositions(t *testing.T)
 		{
 			name: "packed segments are stored as text",
 			mutate: func(t *testing.T, f retainedValidationFixture) {
-				_, err := f.store.conn.ExecContext(
+				_, err := f.store.db.ExecContext(
 					context.Background(),
 					"INSERT INTO retained_publications(record_cid,attempt_id,sequence,segments,accepted_revision) VALUES(?,?,?,?,1)",
 					f.stored.core.SnapshotCID,

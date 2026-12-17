@@ -220,7 +220,7 @@ func b8IncomingRows(t *testing.T, ctx context.Context, q queryer) [][]any {
 
 func requireIncomingMaterialRowsAbsent(t *testing.T, ctx context.Context, store *Store) {
 	t.Helper()
-	require.Zero(t, b8Count(t, ctx, store.conn, "SELECT COUNT(*) FROM accepted_material_refs"))
+	require.Zero(t, b8Count(t, ctx, store.db, "SELECT COUNT(*) FROM accepted_material_refs"))
 }
 
 func requireIncomingMaterialLoadAbsent(t *testing.T, ctx context.Context, store *Store) {

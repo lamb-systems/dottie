@@ -43,7 +43,7 @@ func TestLogicalBudgetAccountingExactBoundaries(t *testing.T) {
 	var actualCacheBytes int64
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT (SELECT COALESCE(SUM(logical_bytes),0) FROM cache_records)+(SELECT COALESCE(SUM(logical_bytes),0) FROM cache_observations)").
+		store.db.QueryRowContext(ctx, "SELECT (SELECT COALESCE(SUM(logical_bytes),0) FROM cache_records)+(SELECT COALESCE(SUM(logical_bytes),0) FROM cache_observations)").
 			Scan(&actualCacheBytes),
 	)
 	assert.Equal(t, int64(cacheBytes), actualCacheBytes)
@@ -100,7 +100,7 @@ func TestLogicalBudgetAccountingExactBoundaries(t *testing.T) {
 	var actualAcceptedBytes int64
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT (SELECT COALESCE(SUM(logical_bytes),0) FROM accepted_records)+(SELECT COALESCE(SUM(logical_bytes),0) FROM accepted_events)").
+		store.db.QueryRowContext(ctx, "SELECT (SELECT COALESCE(SUM(logical_bytes),0) FROM accepted_records)+(SELECT COALESCE(SUM(logical_bytes),0) FROM accepted_events)").
 			Scan(&actualAcceptedBytes),
 	)
 	assert.Equal(t, int64(acceptedBytes), actualAcceptedBytes)

@@ -15,6 +15,7 @@ const maxEncodedFloorBytes = 65536
 type queryer interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 	QueryRowContext(context.Context, string, ...any) *sql.Row
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }
 
 func queryInt64(ctx context.Context, q queryer, query string, args ...any) (int64, error) {
@@ -230,11 +231,11 @@ func (s *Store) Prepare(ctx context.Context, mode Mode, observation Observation,
 	if _, err := publication.DecodePayload(payload, blobReference(validated.candidate.raw)); err != nil {
 		return Proposal{}, err
 	}
-	state, err := s.readState(ctx, s.conn, StagePrepare)
+	state, err := s.readState(ctx, s.db, StagePrepare)
 	if err != nil {
 		return Proposal{}, err
 	}
-	trace, err := s.resolveTrace(ctx, s.conn, validated, state.floor, StagePrepare)
+	trace, err := s.resolveTrace(ctx, s.db, validated, state.floor, StagePrepare)
 	if err != nil {
 		return Proposal{}, err
 	}
@@ -265,15 +266,15 @@ func (s *Store) PrepareMaterial(
 	if _, err := validateMaterialInput(input, validated, s.attemptLimits); err != nil {
 		return Proposal{}, err
 	}
-	state, err := s.readState(ctx, s.conn, StagePrepare)
+	state, err := s.readState(ctx, s.db, StagePrepare)
 	if err != nil {
 		return Proposal{}, err
 	}
-	trace, err := s.resolveTrace(ctx, s.conn, validated, state.floor, StagePrepare)
+	trace, err := s.resolveTrace(ctx, s.db, validated, state.floor, StagePrepare)
 	if err != nil {
 		return Proposal{}, err
 	}
-	if err := s.rejectActiveCandidate(ctx, s.conn, validated.candidate, StagePrepare); err != nil {
+	if err := s.rejectActiveCandidate(ctx, s.db, validated.candidate, StagePrepare); err != nil {
 		return Proposal{}, err
 	}
 	return s.proposal(mode, validated, state, trace, StagePrepare)

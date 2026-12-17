@@ -44,7 +44,7 @@ func TestPublicationAttemptMetadataCorruptionRefusesReadback(t *testing.T) {
 					attempt.ID,
 				) + "'"
 			}
-			_, err = store.conn.ExecContext(ctx, statement)
+			_, err = store.db.ExecContext(ctx, statement)
 			require.NoError(t, err)
 			_, _, err = store.Load(ctx)
 			requireErrorMetadata(t, err, ErrSchema, StageLoad, ReasonCorrupt)
@@ -67,7 +67,7 @@ func readAttemptProjectionSnapshot(t *testing.T, store *Store, id [16]byte) atte
 	var snapshot attemptProjectionSnapshot
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(context.Background(), "SELECT lifecycle,outcome,blocked,state_digest,mutation_revision,terminal_evidence,retirement_evidence FROM publication_attempts WHERE attempt_id=?", id[:]).
+		store.db.QueryRowContext(context.Background(), "SELECT lifecycle,outcome,blocked,state_digest,mutation_revision,terminal_evidence,retirement_evidence FROM publication_attempts WHERE attempt_id=?", id[:]).
 			Scan(&snapshot.lifecycle, &snapshot.outcome, &snapshot.blocked, &snapshot.stateDigest, &snapshot.mutationRevision, &snapshot.terminalEvidence, &snapshot.retirementEvidence),
 	)
 	return snapshot
@@ -75,7 +75,7 @@ func readAttemptProjectionSnapshot(t *testing.T, store *Store, id [16]byte) atte
 
 func restoreAttemptProjectionSnapshot(t *testing.T, store *Store, id [16]byte, snapshot attemptProjectionSnapshot) {
 	t.Helper()
-	result, err := store.conn.ExecContext(
+	result, err := store.db.ExecContext(
 		context.Background(),
 		"UPDATE publication_attempts SET lifecycle=?,outcome=?,blocked=?,state_digest=?,mutation_revision=?,terminal_evidence=?,retirement_evidence=? WHERE attempt_id=?",
 		snapshot.lifecycle,
@@ -128,7 +128,7 @@ func TestPublicationAttemptReadbackRejectsPreSubmissionProjectionWithSubmissionJ
 	var submissionEvents int
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_events WHERE attempt_id=? AND kind='may-have-submitted'", attempt.ID[:]).
+		store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_events WHERE attempt_id=? AND kind='may-have-submitted'", attempt.ID[:]).
 			Scan(&submissionEvents),
 	)
 	assert.Equal(t, 1, submissionEvents)
@@ -201,12 +201,12 @@ func TestPublicationAttemptJournalRejectsSubmissionBeforeUpload(t *testing.T) {
 	var uploadDigest, submissionDigest []byte
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT body,digest FROM attempt_events WHERE attempt_id=? AND ordinal=2", attempt.ID[:]).
+		store.db.QueryRowContext(ctx, "SELECT body,digest FROM attempt_events WHERE attempt_id=? AND ordinal=2", attempt.ID[:]).
 			Scan(&uploadBody, &uploadDigest),
 	)
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT body,digest FROM attempt_events WHERE attempt_id=? AND ordinal=3", attempt.ID[:]).
+		store.db.QueryRowContext(ctx, "SELECT body,digest FROM attempt_events WHERE attempt_id=? AND ordinal=3", attempt.ID[:]).
 			Scan(&submissionBody, &submissionDigest),
 	)
 	var uploadEvent, submissionEvent attemptEventWire
@@ -226,7 +226,7 @@ func TestPublicationAttemptJournalRejectsSubmissionBeforeUpload(t *testing.T) {
 	misorderedSubmission, err := encodeAttemptEvent(submissionEvent)
 	require.NoError(t, err)
 	misorderedSubmissionDigest := domainHash("systems.lamb.dottie.publication-attempt-event.v1", misorderedSubmission)
-	_, err = store.conn.ExecContext(
+	_, err = store.db.ExecContext(
 		ctx,
 		"UPDATE attempt_events SET body=?,digest=? WHERE attempt_id=? AND ordinal=2",
 		misorderedUpload,
@@ -234,7 +234,7 @@ func TestPublicationAttemptJournalRejectsSubmissionBeforeUpload(t *testing.T) {
 		attempt.ID[:],
 	)
 	require.NoError(t, err)
-	_, err = store.conn.ExecContext(
+	_, err = store.db.ExecContext(
 		ctx,
 		"UPDATE attempt_events SET body=?,digest=? WHERE attempt_id=? AND ordinal=3",
 		misorderedSubmission,
@@ -250,7 +250,7 @@ func TestPublicationAttemptJournalRejectsSubmissionBeforeUpload(t *testing.T) {
 	var attemptEvents int
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_events WHERE attempt_id=?", attempt.ID[:]).
+		store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_events WHERE attempt_id=?", attempt.ID[:]).
 			Scan(&attemptEvents),
 	)
 	assert.Equal(t, 3, attemptEvents)
@@ -269,7 +269,7 @@ func TestPublicationAttemptJournalAcceptsRepeatedUploadAndRolledBackSubmission(t
 	var eventCount int
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_events WHERE attempt_id=?", attempt.ID[:]).
+		store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_events WHERE attempt_id=?", attempt.ID[:]).
 			Scan(&eventCount),
 	)
 	assert.Equal(t, 2, eventCount)
@@ -279,7 +279,7 @@ func TestPublicationAttemptJournalAcceptsRepeatedUploadAndRolledBackSubmission(t
 	require.NoError(t, err)
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_events WHERE attempt_id=?", attempt.ID[:]).
+		store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_events WHERE attempt_id=?", attempt.ID[:]).
 			Scan(&eventCount),
 	)
 	assert.Equal(t, 2, eventCount)
@@ -355,7 +355,7 @@ func TestPublicationAttemptCorruptTerminalEvidenceRefusesReadback(t *testing.T) 
 	require.NoError(t, err)
 	_, err = store.ResolveAttempt(ctx, attempt.ID, loaded.StateDigest, current)
 	require.NoError(t, err)
-	_, err = store.conn.ExecContext(
+	_, err = store.db.ExecContext(
 		ctx,
 		"UPDATE attempt_evidence SET digest=zeroblob(32) WHERE attempt_id=? AND role='outcome'",
 		attempt.ID[:],

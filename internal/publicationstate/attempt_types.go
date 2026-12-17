@@ -40,7 +40,7 @@ func DefaultAttemptLimits() AttemptLimits {
 type OpenOptions struct {
 	PositionLimits       Limits
 	AttemptLimits        AttemptLimits
-	openFault            func(int, *Store) error
+	openFault            func(int, *sqliteFile) error
 	createdDatabaseChmod func(string) error
 }
 

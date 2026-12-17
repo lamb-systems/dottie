@@ -114,28 +114,28 @@ func readAcceptedMaterialUnownedCounts(t *testing.T, store *Store) acceptedMater
 	var counts acceptedMaterialUnownedCounts
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM publication_attempts").Scan(&counts.Attempts),
+		store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM publication_attempts").Scan(&counts.Attempts),
 	)
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM active_publication_attempt").Scan(&counts.Active),
+		store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM active_publication_attempt").Scan(&counts.Active),
 	)
-	require.NoError(t, store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM payload_objects").Scan(&counts.Objects))
+	require.NoError(t, store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM payload_objects").Scan(&counts.Objects))
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_payload_refs").Scan(&counts.AttemptRefs),
-	)
-	require.NoError(
-		t,
-		store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM retained_publications").Scan(&counts.Retained),
+		store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_payload_refs").Scan(&counts.AttemptRefs),
 	)
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_reservations").Scan(&counts.Reservations),
+		store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM retained_publications").Scan(&counts.Retained),
 	)
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM pending_genesis").Scan(&counts.PendingGenesis),
+		store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_reservations").Scan(&counts.Reservations),
+	)
+	require.NoError(
+		t,
+		store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM pending_genesis").Scan(&counts.PendingGenesis),
 	)
 	return counts
 }
@@ -216,7 +216,7 @@ func observeAcceptedMaterialActiveCandidate(
 	var attemptReference []byte
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT blob_cid FROM attempt_payload_refs WHERE attempt_id=?", attemptID[:]).
+		store.db.QueryRowContext(ctx, "SELECT blob_cid FROM attempt_payload_refs WHERE attempt_id=?", attemptID[:]).
 			Scan(&attemptReference),
 	)
 	require.Equal(t, candidateBlob.CID, attemptReference)
@@ -482,7 +482,7 @@ func TestPublicationReadAcceptedMaterialRejectsCorruptAuditBeforeOwnerAndPayload
 	require.NotEqual(t, []byte("{}"), healthyEvent.Body)
 
 	corruptBody := []byte("{}")
-	result, err := reopened.conn.ExecContext(
+	result, err := reopened.db.ExecContext(
 		ctx,
 		"UPDATE accepted_events SET body=? WHERE revision=?",
 		corruptBody,
@@ -576,7 +576,7 @@ type acceptedMaterialAuditEvent struct {
 func readAcceptedMaterialAuditEvent(t *testing.T, store *Store, revision int64) acceptedMaterialAuditEvent {
 	t.Helper()
 	var event acceptedMaterialAuditEvent
-	err := store.conn.QueryRowContext(context.Background(), "SELECT revision,mode,reason,stop,old_floor,new_floor,body,digest,logical_bytes FROM accepted_events WHERE revision=?", revision).
+	err := store.db.QueryRowContext(context.Background(), "SELECT revision,mode,reason,stop,old_floor,new_floor,body,digest,logical_bytes FROM accepted_events WHERE revision=?", revision).
 		Scan(
 			&event.Revision, &event.Mode, &event.Reason, &event.Stop, &event.OldFloor, &event.NewFloor, &event.Body, &event.Digest, &event.LogicalBytes,
 		)

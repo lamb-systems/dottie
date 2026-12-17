@@ -45,7 +45,7 @@ func TestOpenRejectsSQLitePrefixLookalikeAsForeignSchema(t *testing.T) {
 func TestOpenRejectsLookalikeObjectInRecognizedSchema(t *testing.T) {
 	f := newFixture(t, BackendPublicRepo)
 	store, dir := newStore(t, f)
-	_, err := store.conn.ExecContext(context.Background(), "CREATE TABLE SQLiteX(value TEXT)")
+	_, err := store.db.ExecContext(context.Background(), "CREATE TABLE SQLiteX(value TEXT)")
 	require.NoError(t, err)
 	require.NoError(t, store.Close())
 	_, err = Open(dir, f.binding)

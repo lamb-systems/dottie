@@ -22,8 +22,8 @@ func TestAcceptRollsBackOnFloorAndMetadataAbort(t *testing.T) {
 			proposal := prepareFirstUse(t, store, observation, f.payload)
 			_, err := store.RecordObservation(ctx, observation)
 			require.NoError(t, err)
-			before := readLogicalRows(t, store.conn)
-			_, err = store.conn.ExecContext(ctx, test.create)
+			before := readLogicalRows(t, store.db)
+			_, err = store.db.ExecContext(ctx, test.create)
 			require.NoError(t, err)
 			floor, err := store.Accept(
 				ctx,
@@ -36,8 +36,8 @@ func TestAcceptRollsBackOnFloorAndMetadataAbort(t *testing.T) {
 			requireErrorMetadata(t, err, ErrStorage, StageAccept, ReasonIO)
 			assert.Equal(t, Floor{}, floor)
 			assertErrorRedacted(t, err, test.canary)
-			assert.Equal(t, before, readLogicalRows(t, store.conn))
-			_, err = store.conn.ExecContext(ctx, test.drop)
+			assert.Equal(t, before, readLogicalRows(t, store.db))
+			_, err = store.db.ExecContext(ctx, test.drop)
 			require.NoError(t, err)
 			require.NoError(t, store.Close())
 			reopened, err := Open(dir, f.binding)

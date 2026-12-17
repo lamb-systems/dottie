@@ -22,10 +22,10 @@ func (s *Store) ResolveAttempt(
 	if err := s.requireReadback(StageResolve); err != nil {
 		return AttemptResolution{}, err
 	}
-	if _, err := s.readState(ctx, s.conn, StageResolve); err != nil {
+	if _, err := s.readState(ctx, s.db, StageResolve); err != nil {
 		return AttemptResolution{}, err
 	}
-	stored, err := s.loadStoredAttempt(ctx, s.conn, id, StageResolve)
+	stored, err := s.loadStoredAttempt(ctx, s.db, id, StageResolve)
 	if err != nil {
 		return AttemptResolution{}, err
 	}

@@ -23,18 +23,18 @@ func (s *Store) PrepareDispatch(
 	if err := s.requireReadback(StageDispatch); err != nil {
 		return DispatchProposal{}, err
 	}
-	state, err := s.readState(ctx, s.conn, StageDispatch)
+	state, err := s.readState(ctx, s.db, StageDispatch)
 	if err != nil {
 		return DispatchProposal{}, err
 	}
-	stored, err := s.loadStoredAttempt(ctx, s.conn, id, StageDispatch)
+	stored, err := s.loadStoredAttempt(ctx, s.db, id, StageDispatch)
 	if err != nil {
 		return DispatchProposal{}, err
 	}
-	if err := s.validateDispatchReview(ctx, s.conn, stored, kind, view, review, state, StageDispatch); err != nil {
+	if err := s.validateDispatchReview(ctx, s.db, stored, kind, view, review, state, StageDispatch); err != nil {
 		return DispatchProposal{}, err
 	}
-	token, err := s.currentToken(ctx, s.conn, state, StageDispatch)
+	token, err := s.currentToken(ctx, s.db, state, StageDispatch)
 	if err != nil {
 		return DispatchProposal{}, err
 	}
@@ -73,17 +73,17 @@ func (s *Store) BeginUpload(
 	if err := s.requireReadback(StageDispatch); err != nil {
 		return UploadMaterial{}, err
 	}
-	state, err := s.readState(ctx, s.conn, StageDispatch)
+	state, err := s.readState(ctx, s.db, StageDispatch)
 	if err != nil {
 		return UploadMaterial{}, err
 	}
-	stored, err := s.loadStoredAttempt(ctx, s.conn, id, StageDispatch)
+	stored, err := s.loadStoredAttempt(ctx, s.db, id, StageDispatch)
 	if err != nil {
 		return UploadMaterial{}, err
 	}
 	if err := s.validateDispatchReview(
 		ctx,
-		s.conn,
+		s.db,
 		stored,
 		DispatchUpload,
 		view,
@@ -102,7 +102,7 @@ func (s *Store) BeginUpload(
 	if err != nil {
 		return UploadMaterial{}, err
 	}
-	token, err := s.currentToken(ctx, s.conn, state, StageDispatch)
+	token, err := s.currentToken(ctx, s.db, state, StageDispatch)
 	if err != nil || !bytes.Equal(token[:], expectedToken[:]) {
 		return UploadMaterial{}, classified(ErrConsent, StageDispatch, ReasonStale)
 	}
@@ -228,11 +228,11 @@ func (s *Store) beginSubmission(
 	if err := s.requireReadback(StageDispatch); err != nil {
 		return SubmissionMaterial{}, err
 	}
-	state, err := s.readState(ctx, s.conn, StageDispatch)
+	state, err := s.readState(ctx, s.db, StageDispatch)
 	if err != nil {
 		return SubmissionMaterial{}, err
 	}
-	stored, err := s.loadStoredAttempt(ctx, s.conn, id, StageDispatch)
+	stored, err := s.loadStoredAttempt(ctx, s.db, id, StageDispatch)
 	if err != nil {
 		return SubmissionMaterial{}, err
 	}
@@ -242,7 +242,7 @@ func (s *Store) beginSubmission(
 	}
 	if err := s.validateDispatchReview(
 		ctx,
-		s.conn,
+		s.db,
 		stored,
 		DispatchSubmission,
 		view,
@@ -261,7 +261,7 @@ func (s *Store) beginSubmission(
 	if err != nil {
 		return SubmissionMaterial{}, err
 	}
-	token, err := s.currentToken(ctx, s.conn, state, StageDispatch)
+	token, err := s.currentToken(ctx, s.db, state, StageDispatch)
 	if err != nil || !bytes.Equal(token[:], expectedToken[:]) {
 		return SubmissionMaterial{}, classified(ErrConsent, StageDispatch, ReasonStale)
 	}
@@ -525,7 +525,7 @@ func (s *Store) readCandidateUnlocked(
 	}
 	if packed > 0 {
 		var references, retained int
-		if err := s.conn.QueryRowContext(
+		if err := s.db.QueryRowContext(
 			ctx,
 			"SELECT (SELECT COUNT(*) FROM attempt_payload_refs WHERE attempt_id=?),(SELECT COUNT(*) FROM retained_publications WHERE attempt_id=?)",
 			stored.core.AttemptID,
