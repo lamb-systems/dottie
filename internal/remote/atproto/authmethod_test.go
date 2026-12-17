@@ -45,7 +45,7 @@ func TestAuthMethodRejectsSessionBindingChangeAfterConstruction(t *testing.T) {
 	require.NoError(t, err)
 	session.Issuer = "https://other.example"
 	_, err = auth.DoWithAuth(
-		client.HTTPClient,
+		client.http,
 		mustAuthRequest(t, "https://shard.example/resource"),
 		syntax.NSID("com.atproto.sync.getBlob"),
 	)
@@ -63,7 +63,7 @@ func TestAuthMethodRejectsHostBeforeRefreshingOrSending(t *testing.T) {
 	for _, endpoint := range []string{"https://other.example/resource", "http://shard.example/resource"} {
 		request, err := http.NewRequest(http.MethodGet, endpoint, nil)
 		require.NoError(t, err)
-		_, err = auth.DoWithAuth(client.HTTPClient, request, syntax.NSID("com.atproto.sync.getBlob"))
+		_, err = auth.DoWithAuth(client.http, request, syntax.NSID("com.atproto.sync.getBlob"))
 		require.ErrorIs(t, err, ErrAuthMethodHost)
 	}
 	assert.Empty(t, fake.resourceRequests)
@@ -84,7 +84,7 @@ func TestAuthMethodNonceChallengeRetriesWithoutRefresh(t *testing.T) {
 	session := testAuthSession(t, identity, "access-token-shape")
 	auth, err := NewAuthMethod(client, identity, testHandle, session)
 	require.NoError(t, err)
-	response := doAuthMethodRequest(t, auth, client.HTTPClient, "https://shard.example/resource?cid=abc")
+	response := doAuthMethodRequest(t, auth, client.http, "https://shard.example/resource?cid=abc")
 	_ = response.Body.Close()
 	assert.Equal(t, 0, fake.tokenRequests)
 	require.Len(t, fake.resourceRequests, 2)
@@ -113,7 +113,7 @@ func TestAuthMethodInvalidTokenRefreshesOnceAndRetries(t *testing.T) {
 	require.NoError(t, client.saveSession(context.Background(), session))
 	auth, err := NewAuthMethod(client, identity, testHandle, session)
 	require.NoError(t, err)
-	response := doAuthMethodRequest(t, auth, client.HTTPClient, "https://shard.example/resource")
+	response := doAuthMethodRequest(t, auth, client.http, "https://shard.example/resource")
 	_ = response.Body.Close()
 	assert.Equal(t, 1, fake.tokenRequests)
 	require.Len(t, fake.resourceRequests, 2)
@@ -134,7 +134,7 @@ func TestAuthMethodRefreshesBeforeRequestWhenAccessTokenIsAbsent(t *testing.T) {
 	require.NoError(t, client.saveSession(context.Background(), session))
 	auth, err := NewAuthMethod(client, identity, testHandle, session)
 	require.NoError(t, err)
-	response := doAuthMethodRequest(t, auth, client.HTTPClient, "https://shard.example/resource")
+	response := doAuthMethodRequest(t, auth, client.http, "https://shard.example/resource")
 	_ = response.Body.Close()
 	assert.Equal(t, 1, fake.tokenRequests)
 	require.Len(t, fake.resourceRequests, 1)
@@ -162,7 +162,7 @@ func TestAuthMethodDoesNotRetryNonReplayableBody(t *testing.T) {
 	)
 	require.NoError(t, err)
 	request.GetBody = nil
-	_, err = auth.DoWithAuth(client.HTTPClient, request, syntax.NSID("com.atproto.repo.createRecord"))
+	_, err = auth.DoWithAuth(client.http, request, syntax.NSID("com.atproto.repo.createRecord"))
 	require.ErrorIs(t, err, ErrAuthMethodNonReplayable)
 	assert.Len(t, fake.resourceRequests, 1)
 	assert.Equal(t, 0, fake.tokenRequests)
@@ -180,7 +180,7 @@ func TestAuthMethodNeverExceedsTwoAttempts(t *testing.T) {
 	auth, err := NewAuthMethod(client, identity, testHandle, testAuthSession(t, identity, "access-token-shape"))
 	require.NoError(t, err)
 	_, err = auth.DoWithAuth(
-		client.HTTPClient,
+		client.http,
 		mustAuthRequest(t, "https://shard.example/resource"),
 		syntax.NSID("com.atproto.sync.getBlob"),
 	)
@@ -202,7 +202,7 @@ func TestAuthMethodRefusesPDSRelocationBeforeRefreshRequest(t *testing.T) {
 	fake.resource = fake.pds
 	fake.tokenAccess = "relocated-access-token"
 	_, err = auth.DoWithAuth(
-		client.HTTPClient,
+		client.http,
 		mustAuthRequest(t, "https://shard.example/resource"),
 		syntax.NSID("com.atproto.sync.getBlob"),
 	)
@@ -233,7 +233,7 @@ func TestAuthMethodRefusesPDSRelocationAfterInvalidTokenBeforeRetry(t *testing.T
 		}
 	}
 	_, err = auth.DoWithAuth(
-		client.HTTPClient,
+		client.http,
 		mustAuthRequest(t, "https://shard.example/resource"),
 		syntax.NSID("com.atproto.sync.getBlob"),
 	)
@@ -385,7 +385,7 @@ func TestAuthMethodRequiresTheRegistryGrantBeforeDispatch(t *testing.T) {
 		nil,
 	)
 	require.NoError(t, err)
-	_, err = auth.DoWithAuth(client.HTTPClient, request, syntax.NSID("com.atproto.repo.createRecord"))
+	_, err = auth.DoWithAuth(client.http, request, syntax.NSID("com.atproto.repo.createRecord"))
 	require.ErrorIs(t, err, ErrAuthMethodSession)
 	require.ErrorIs(t, err, ErrDottieRegistryGrantRequired)
 	assert.Empty(t, fake.resourceRequests)

@@ -108,15 +108,15 @@ func TestRefreshConsumedTokenWithLostResponseLeavesPending(t *testing.T) {
 	session := storedRefreshSession(t, client)
 	fake.rejectRefreshReuse = true
 	fake.tokenRefresh = "unreachable-rotated-token"
-	base := client.HTTPClient.Transport
-	client.HTTPClient.Transport = loseResponseTransport{base: base, path: "/token"}
+	base := client.http.Transport
+	client.http.Transport = loseResponseTransport{base: base, path: "/token"}
 	_, _, err := client.Refresh(context.Background(), testHandle, session)
 	require.Error(t, err)
 	assert.Equal(t, []string{"original-refresh-token"}, fake.presentedRefreshTokens)
 	status, statusErr := client.LoadSessionStatus(context.Background(), testDID)
 	require.NoError(t, statusErr)
 	assert.Equal(t, SessionStateRefreshPending, status.State)
-	client.HTTPClient.Transport = base
+	client.http.Transport = base
 	_, _, err = client.Refresh(context.Background(), testHandle, session)
 	require.ErrorIs(t, err, ErrSessionRefreshPending)
 	assert.Equal(t, []string{"original-refresh-token"}, fake.presentedRefreshTokens)
@@ -146,8 +146,8 @@ func TestRefreshReloadsEnvelopeAfterAcquiringLock(t *testing.T) {
 	continueRefresh := make(chan struct{})
 	var once sync.Once
 	client, err := NewClient(originalClient.ClientID, store,
-		WithHTTPClient(originalClient.HTTPClient),
-		WithClock(originalClient.Clock),
+		WithHTTPClient(originalClient.http),
+		WithClock(originalClient.clock),
 		WithRandom(&counterReader{}),
 		WithTXTLookup(func(context.Context, string) ([]string, error) { return nil, errors.New("unused") }),
 		WithSessionLock(func(ctx context.Context, _ string) (func() error, error) {
@@ -184,7 +184,7 @@ func TestRefreshBusyLockDoesNotWriteOrSend(t *testing.T) {
 	session := storedRefreshSession(t, baseClient)
 	original := store.raw(sessionItemName(baseClient.ClientID, testDID))
 	client, err := NewClient(baseClient.ClientID, store,
-		WithHTTPClient(baseClient.HTTPClient), WithClock(baseClient.Clock), WithRandom(&counterReader{}),
+		WithHTTPClient(baseClient.http), WithClock(baseClient.clock), WithRandom(&counterReader{}),
 		WithSessionLock(func(context.Context, string) (func() error, error) { return nil, ErrSessionBusy }))
 	require.NoError(t, err)
 	_, _, err = client.Refresh(context.Background(), testHandle, session)
@@ -210,8 +210,8 @@ func TestRefreshComposesWithRealFileLockAndReload(t *testing.T) {
 	client, err := NewClient(
 		baseClient.ClientID,
 		store,
-		WithHTTPClient(baseClient.HTTPClient),
-		WithClock(baseClient.Clock),
+		WithHTTPClient(baseClient.http),
+		WithClock(baseClient.clock),
 		WithRandom(&counterReader{}),
 		WithSessionLock(lockFunc),
 	)
@@ -273,8 +273,8 @@ func TestFlowCancellationAfterTokenResponseStoresNothing(t *testing.T) {
 	defer flow.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	flow.callback <- callbackResult{code: NewSecret("single-use-code")}
-	client.HTTPClient.Transport = cancelAfterResponseTransport{
-		base:   client.HTTPClient.Transport,
+	client.http.Transport = cancelAfterResponseTransport{
+		base:   client.http.Transport,
 		cancel: cancel,
 		path:   "/token",
 	}
@@ -382,8 +382,8 @@ func TestRefreshCancellationAfterTokenResponseLeavesPending(t *testing.T) {
 	fake, client, store := newFakeOAuth(t)
 	session := storedRefreshSession(t, client)
 	ctx, cancel := context.WithCancel(context.Background())
-	client.HTTPClient.Transport = cancelAfterResponseTransport{
-		base:   client.HTTPClient.Transport,
+	client.http.Transport = cancelAfterResponseTransport{
+		base:   client.http.Transport,
 		cancel: cancel,
 		path:   "/token",
 	}
@@ -451,7 +451,7 @@ func TestRefreshFinalSaveUncertaintyLeavesNewUsableEnvelope(t *testing.T) {
 			return json.Unmarshal(payload, &envelope) == nil && envelope.State == SessionStateUsable &&
 				envelope.RefreshToken == "rotated-refresh-token"
 		},
-	}, WithHTTPClient(baseClient.HTTPClient), WithClock(baseClient.Clock), WithRandom(&counterReader{}),
+	}, WithHTTPClient(baseClient.http), WithClock(baseClient.clock), WithRandom(&counterReader{}),
 		WithTXTLookup(func(context.Context, string) ([]string, error) { return nil, errors.New("unused") }))
 	require.NoError(t, err)
 	session := storedRefreshSession(t, client)

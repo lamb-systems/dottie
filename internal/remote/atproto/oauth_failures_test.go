@@ -120,8 +120,8 @@ func TestLoginPersistenceErrorIsUncertainAndLeavesItem(t *testing.T) {
 	client, err := NewClient(
 		baseClient.ClientID,
 		appliedThenFailStore{memoryStore: store, err: errors.New("synthetic lost reply")},
-		WithHTTPClient(baseClient.HTTPClient),
-		WithClock(baseClient.Clock),
+		WithHTTPClient(baseClient.http),
+		WithClock(baseClient.clock),
 		WithRandom(&counterReader{}),
 		WithTXTLookup(func(context.Context, string) ([]string, error) { return nil, errors.New("unused") }),
 	)

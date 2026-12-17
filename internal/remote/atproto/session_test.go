@@ -37,7 +37,7 @@ func TestSessionEnvelopeReloadAndRefreshPersistsRotatedRefreshToken(t *testing.T
 	}
 	clientID := client.ClientID
 	restarted, err := NewClient(clientID, store,
-		WithHTTPClient(client.HTTPClient),
+		WithHTTPClient(client.http),
 		WithClock(func() time.Time { return time.Unix(1_700_000_123, 0) }),
 		WithRandom(&counterReader{}),
 	)

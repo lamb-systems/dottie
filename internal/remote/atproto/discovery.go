@@ -235,7 +235,7 @@ func (c *Client) getResponseBody(ctx context.Context, endpoint string) ([]byte, 
 	if err != nil {
 		return nil, errors.New("invalid discovery request")
 	}
-	response, err := c.httpClient().Do(request)
+	response, err := c.http.Do(request)
 	if err != nil {
 		return nil, errors.New("discovery request failed")
 	}
