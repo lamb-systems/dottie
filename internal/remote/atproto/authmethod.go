@@ -167,15 +167,7 @@ func (a *resourceAuthMethod) DoWithAuth(
 			return nil, authMethodError(ErrAuthMethodSession, err)
 		}
 		token := a.session.AccessToken
-		proof, err := makeDPoPProof(
-			key,
-			attemptRequest.Method,
-			attemptRequest.URL.String(),
-			a.client.Clock(),
-			a.client.Random,
-			token,
-			a.client.getNonce(a.origin),
-		)
+		proof, err := a.client.dpopProof(key, attemptRequest.Method, attemptRequest.URL.String(), a.origin, token)
 		if err != nil {
 			return nil, authMethodError(ErrAuthMethodSession, err)
 		}

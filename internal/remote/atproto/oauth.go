@@ -67,10 +67,10 @@ type TXTLookup func(context.Context, string) ([]string, error)
 
 type Client struct {
 	ClientID         string
-	HTTPClient       *http.Client
-	Clock            func() time.Time
-	Random           io.Reader
 	Store            SessionStore
+	http             *http.Client
+	clock            func() time.Time
+	random           io.Reader
 	lookupTXT        TXTLookup
 	callbackAttempts int
 	sessionLock      SessionLockFunc
@@ -78,53 +78,68 @@ type Client struct {
 	nonces           map[string]string
 }
 
-type ClientOption func(*Client)
+type clientOptions struct {
+	http             *http.Client
+	clock            func() time.Time
+	random           io.Reader
+	lookupTXT        TXTLookup
+	callbackAttempts int
+	sessionLock      SessionLockFunc
+}
+
+type ClientOption func(*clientOptions)
 
 func WithHTTPClient(client *http.Client) ClientOption {
-	return func(c *Client) { c.HTTPClient = client }
+	return func(o *clientOptions) { o.http = client }
 }
 
 func WithClock(clock func() time.Time) ClientOption {
-	return func(c *Client) { c.Clock = clock }
+	return func(o *clientOptions) { o.clock = clock }
 }
 
 func WithRandom(random io.Reader) ClientOption {
-	return func(c *Client) { c.Random = random }
+	return func(o *clientOptions) { o.random = random }
 }
 
 func WithTXTLookup(lookup TXTLookup) ClientOption {
-	return func(c *Client) { c.lookupTXT = lookup }
+	return func(o *clientOptions) { o.lookupTXT = lookup }
 }
 
 func WithCallbackAttemptLimit(limit int) ClientOption {
-	return func(c *Client) { c.callbackAttempts = limit }
+	return func(o *clientOptions) { o.callbackAttempts = limit }
 }
 
 func WithSessionLock(lock SessionLockFunc) ClientOption {
-	return func(c *Client) { c.sessionLock = lock }
+	return func(o *clientOptions) { o.sessionLock = lock }
 }
 
 func NewClient(clientID string, store SessionStore, options ...ClientOption) (*Client, error) {
 	if _, err := validateHTTPSURL(clientID); err != nil {
 		return nil, errors.New("client id must be an absolute HTTPS URL")
 	}
-	client := &Client{
-		ClientID:         clientID,
-		HTTPClient:       &http.Client{Timeout: 15 * time.Second},
-		Clock:            time.Now,
-		Random:           rand.Reader,
-		Store:            store,
+	opts := clientOptions{
+		http:             &http.Client{Timeout: 15 * time.Second},
+		clock:            time.Now,
+		random:           rand.Reader,
 		callbackAttempts: 8,
-		nonces:           make(map[string]string),
 	}
 	for _, option := range options {
-		option(client)
+		option(&opts)
 	}
-	if client.Clock == nil || client.Random == nil || client.callbackAttempts < 1 {
+	if opts.clock == nil || opts.random == nil || opts.callbackAttempts < 1 {
 		return nil, errors.New("invalid OAuth client options")
 	}
-	client.HTTPClient = noRedirectClient(client.HTTPClient)
-	return client, nil
+	return &Client{
+		ClientID:         clientID,
+		Store:            store,
+		http:             noRedirectClient(opts.http),
+		clock:            opts.clock,
+		random:           opts.random,
+		lookupTXT:        opts.lookupTXT,
+		callbackAttempts: opts.callbackAttempts,
+		sessionLock:      opts.sessionLock,
+		nonces:           make(map[string]string),
+	}, nil
 }
 
 func noRedirectClient(client *http.Client) *http.Client {
@@ -136,13 +151,6 @@ func noRedirectClient(client *http.Client) *http.Client {
 	}
 	client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
 	return client
-}
-
-func (c *Client) httpClient() *http.Client {
-	if c.HTTPClient == nil {
-		return noRedirectClient(nil)
-	}
-	return noRedirectClient(c.HTTPClient)
 }
 
 type Flow struct {
@@ -202,15 +210,15 @@ func (c *Client) Begin(ctx context.Context, handle string, requestedScopes, requ
 	}
 	verifierBytes := make([]byte, 32)
 	stateBytes := make([]byte, 32)
-	if _, err := io.ReadFull(c.Random, verifierBytes); err != nil {
+	if _, err := io.ReadFull(c.random, verifierBytes); err != nil {
 		return nil, errors.New("cannot generate PKCE verifier")
 	}
-	if _, err := io.ReadFull(c.Random, stateBytes); err != nil {
+	if _, err := io.ReadFull(c.random, stateBytes); err != nil {
 		return nil, errors.New("cannot generate OAuth state")
 	}
 	verifier := base64.RawURLEncoding.EncodeToString(verifierBytes)
 	state := base64.RawURLEncoding.EncodeToString(stateBytes)
-	key, err := ecdsa.GenerateKey(elliptic.P256(), c.Random)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), c.random)
 	if err != nil {
 		return nil, errors.New("cannot generate DPoP key")
 	}
@@ -537,8 +545,7 @@ func (c *Client) doDPoP(
 	}
 	origin := urlOrigin(validated)
 	for attempt := range 2 {
-		nonce := c.getNonce(origin)
-		proof, err := makeDPoPProof(key, method, validated, c.Clock(), c.Random, accessToken, nonce)
+		proof, err := c.dpopProof(key, method, validated, origin, accessToken)
 		if err != nil {
 			return nil, err
 		}
@@ -558,7 +565,7 @@ func (c *Client) doDPoP(
 		if accessToken.Reveal() != "" {
 			request.Header.Set("Authorization", "DPoP "+accessToken.Reveal())
 		}
-		response, err := c.httpClient().Do(request)
+		response, err := c.http.Do(request)
 		if err != nil {
 			if contextErr := ctx.Err(); contextErr != nil {
 				return nil, authorizationContextError(contextErr)
@@ -583,6 +590,10 @@ func (c *Client) doDPoP(
 		return response, nil
 	}
 	return nil, errors.New("OAuth nonce retry failed")
+}
+
+func (c *Client) dpopProof(key *ecdsa.PrivateKey, method, endpoint, origin string, accessToken Secret) (string, error) {
+	return makeDPoPProof(key, method, endpoint, c.clock(), c.random, accessToken, c.getNonce(origin))
 }
 
 func (c *Client) getNonce(origin string) string {
