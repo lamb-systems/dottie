@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
@@ -18,6 +19,9 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/ipfs/go-cid"
 	"github.com/ipld/go-car"
+	"github.com/multiformats/go-multihash"
+
+	"github.com/lamb-systems/dottie/internal/publication"
 )
 
 var (
@@ -553,4 +557,248 @@ func verifiedMembership(
 		return nil, nil, fmt.Errorf("%w: MST membership traversal failed", ErrUntrustedCar)
 	}
 	return membership, records, nil
+}
+
+var (
+	ErrReadRecordMissing    = errors.New("required vault record is missing")
+	ErrReadBlobMissing      = errors.New("published blob is missing")
+	ErrReadBlobTransport    = errors.New("published blob transport failed")
+	ErrReadBlobTooLarge     = errors.New("published blob exceeds the read limit")
+	ErrReadBlobTruncated    = errors.New("published blob is truncated")
+	ErrReadBlobSizeMismatch = errors.New("published blob size differs from its record")
+	ErrReadBlobCIDMismatch  = errors.New("published blob CID mismatch")
+)
+
+type BlobReader struct {
+	Transport    Transport
+	Budgets      Budgets
+	MaxBlobBytes int64
+}
+
+func (r BlobReader) FetchBlob(ctx context.Context, did string, blobCID []byte, declaredSize int64) ([]byte, error) {
+	if r.Transport == nil {
+		return nil, fmt.Errorf("%w: transport is required", ErrReadBlobTransport)
+	}
+	parsed, err := cid.Cast(blobCID)
+	if err != nil {
+		return nil, ErrReadBlobCIDMismatch
+	}
+	blob, err := r.fetchBlob(ctx, did, parsed, declaredSize)
+	if err != nil {
+		return nil, err
+	}
+	actual, err := rawBlobCID(blob)
+	if err != nil || !bytes.Equal(actual, blobCID) {
+		return nil, ErrReadBlobCIDMismatch
+	}
+	return bytes.Clone(blob), nil
+}
+
+func (r BlobReader) fetchBlob(ctx context.Context, did string, blobCID cid.Cid, declaredSize int64) ([]byte, error) {
+	maximum := r.MaxBlobBytes
+	if maximum <= 0 || maximum > int64(publication.MaxBlobBytes) {
+		maximum = int64(publication.MaxBlobBytes)
+	}
+	if declaredSize <= 0 || declaredSize > maximum {
+		return nil, ErrReadBlobTooLarge
+	}
+	status, stream, err := r.Transport.OpenStream(
+		ctx,
+		"com.atproto.sync.getBlob",
+		url.Values{"did": {did}, "cid": {blobCID.String()}},
+	)
+	if stream != nil {
+		defer stream.Close()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrReadBlobTransport, err)
+	}
+	if status == http.StatusNotFound {
+		return nil, ErrReadBlobMissing
+	}
+	if status < 200 || status >= 300 || stream == nil {
+		return nil, ErrReadBlobTransport
+	}
+	blob, err := io.ReadAll(io.LimitReader(stream, declaredSize+1))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrReadBlobTransport, err)
+	}
+	if int64(len(blob)) < declaredSize {
+		return nil, ErrReadBlobTruncated
+	}
+	if int64(len(blob)) > maximum {
+		return nil, ErrReadBlobTooLarge
+	}
+	if int64(len(blob)) > declaredSize {
+		return nil, ErrReadBlobSizeMismatch
+	}
+	return blob, nil
+}
+
+func rawBlobCID(data []byte) ([]byte, error) {
+	digest, err := multihash.Sum(data, multihash.SHA2_256, -1)
+	if err != nil {
+		return nil, fmt.Errorf("%w: CID digest", ErrReadBlobCIDMismatch)
+	}
+	return cid.NewCidV1(cid.Raw, digest).Bytes(), nil
+}
+
+var (
+	ErrBlobUploadLimitUnavailable = errors.New("provider blob upload limit is unavailable")
+)
+
+type BlobUploadLimitError struct {
+	Kind error
+}
+
+func (e *BlobUploadLimitError) Error() string {
+	if e == nil || e.Kind == nil {
+		return ErrBlobUploadLimitUnavailable.Error()
+	}
+	return e.Kind.Error()
+}
+
+func (e *BlobUploadLimitError) Unwrap() error {
+	if e == nil || e.Kind == nil {
+		return ErrBlobUploadLimitUnavailable
+	}
+	return e.Kind
+}
+
+func DescribeBlobUploadLimit(ctx context.Context, transport Transport) (int64, error) {
+	if transport == nil {
+		return 0, &BlobUploadLimitError{Kind: ErrBlobUploadLimitUnavailable}
+	}
+	status, body, err := transport.Do(ctx, "GET", "com.atproto.server.describeServer", nil, nil, "")
+	if err != nil || status < 200 || status >= 300 {
+		return 0, &BlobUploadLimitError{Kind: ErrBlobUploadLimitUnavailable}
+	}
+	var description struct {
+		BlobUploadLimit json.RawMessage `json:"blobUploadLimit"`
+	}
+	if err := json.Unmarshal(body, &description); err != nil {
+		return 0, &BlobUploadLimitError{Kind: ErrBlobUploadLimitUnavailable}
+	}
+	value := strings.TrimSpace(string(description.BlobUploadLimit))
+	if value == "" || value == "null" {
+		return 0, &BlobUploadLimitError{Kind: ErrBlobUploadLimitUnadvertised}
+	}
+	limit, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || limit <= 0 {
+		return 0, &BlobUploadLimitError{Kind: ErrBlobUploadLimitUnavailable}
+	}
+	return limit, nil
+}
+
+const (
+	VaultHeadNSID        = "systems.lamb.dottie.vaultHead"
+	VaultControlNSID     = "systems.lamb.dottie.vaultControl"
+	VaultSnapshotNSID    = "systems.lamb.dottie.vaultSnapshot"
+	VaultPolicyNSID      = "systems.lamb.dottie.vaultPolicy"
+	VaultCertificateNSID = "systems.lamb.dottie.vaultCertificate"
+	VaultCheckpointNSID  = "systems.lamb.dottie.vaultCheckpoint"
+	VaultAttestationNSID = "systems.lamb.dottie.vaultAttestation"
+)
+
+var (
+	ErrDottiePublicationPresent = errors.New(
+		"genesis refused: the account repository already contains a Dottie publication",
+	)
+	ErrDottieVaultPresent = errors.New(
+		"genesis refused: the repository already publishes this vault fingerprint",
+	)
+	ErrDottiePublicationAmbiguous = errors.New(
+		"genesis refused: the repository has unclassifiable Dottie state",
+	)
+	ErrDottieRegistryGrantRequired = errors.New(
+		"genesis refused: an additional vault requires the registry grant",
+	)
+	ErrGenesisPreflightUnavailable = errors.New("genesis preflight could not verify the repository")
+)
+
+var dottiePublicationCollections = map[string]struct{}{
+	VaultHeadNSID:            {},
+	VaultControlNSID:         {},
+	VaultSnapshotNSID:        {},
+	VaultPolicyNSID:          {},
+	VaultCertificateNSID:     {},
+	VaultCheckpointNSID:      {},
+	VaultAttestationNSID:     {},
+	publication.HeadNSID:     {},
+	publication.SnapshotNSID: {},
+	publication.RegistryNSID: {},
+}
+
+func PreflightPublicationLayout(
+	ctx context.Context,
+	reader RevisionReader,
+	transport Transport,
+	did string,
+	vault [32]byte,
+) (publication.KeyLayout, error) {
+	if transport == nil || did == "" || !validDID(did) || reader.DIDDocumentID != did {
+		return "", fmt.Errorf("%w: authenticated revision reader and DID are required", ErrBatchRejected)
+	}
+	reader.Transport = transport
+	revision, err := reader.Read(ctx, did)
+	if err != nil {
+		return "", fmt.Errorf(
+			"%w: cannot verify whether the repository holds a Dottie publication: %w",
+			ErrGenesisPreflightUnavailable,
+			err,
+		)
+	}
+	records := revision.Records()
+	for key := range revision.Membership() {
+		if _, present := dottiePublicationCollections[key.Collection]; present &&
+			key.Collection != publication.HeadNSID &&
+			key.Collection != publication.SnapshotNSID &&
+			key.Collection != publication.RegistryNSID {
+			return "", fmt.Errorf("%w: collection %s", ErrDottiePublicationPresent, key.Collection)
+		}
+	}
+	heads := make(map[[32]byte]publication.KeyLayout)
+	selfPresent := false
+	for key := range revision.Membership() {
+		if key.Collection != publication.HeadNSID {
+			continue
+		}
+		layout, keyVault, err := publication.SplitHeadRKey(key.RKey)
+		if err != nil {
+			return "", fmt.Errorf("%w: invalid head key", ErrGenesisPreflightUnavailable)
+		}
+		proven, found := records[key]
+		if !found {
+			return "", fmt.Errorf("%w: missing head record", ErrGenesisPreflightUnavailable)
+		}
+		head, err := publication.DecodeHead(proven.Data)
+		if err != nil {
+			return "", fmt.Errorf("%w: invalid head record", ErrGenesisPreflightUnavailable)
+		}
+		if layout == publication.KeyLayoutExtra && keyVault != head.Vault {
+			return "", fmt.Errorf("%w: head key does not match its record", ErrGenesisPreflightUnavailable)
+		}
+		if _, duplicate := heads[head.Vault]; duplicate {
+			return "", fmt.Errorf("%w: duplicate head for one vault", ErrGenesisPreflightUnavailable)
+		}
+		heads[head.Vault] = layout
+		if layout == publication.KeyLayoutOriginal {
+			selfPresent = true
+		}
+	}
+	if _, present := heads[vault]; present {
+		return "", fmt.Errorf("%w: vault %x", ErrDottieVaultPresent, vault)
+	}
+	if len(heads) == 0 {
+		for key := range revision.Membership() {
+			if key.Collection == publication.SnapshotNSID || key.Collection == publication.RegistryNSID {
+				return "", fmt.Errorf("%w: collection %s", ErrDottiePublicationAmbiguous, key.Collection)
+			}
+		}
+		return publication.KeyLayoutOriginal, nil
+	}
+	if !selfPresent {
+		return "", ErrDottiePublicationAmbiguous
+	}
+	return publication.KeyLayoutExtra, nil
 }
