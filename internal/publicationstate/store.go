@@ -98,34 +98,23 @@ func OpenWithOptions(directory string, binding Binding, options OpenOptions) (*S
 	}
 	var hooks *sqliteFileHooks
 	if options.openFault != nil {
-		hooks = &sqliteFileHooks{fault: options.openFault}
+		hooks = &sqliteFileHooks{fault: func(point int, file *sqliteFile) error {
+			if err := options.openFault(point, file); err != nil {
+				return storageFailure(context.Background(), StageOpen, err)
+			}
+			return nil
+		}}
 	}
 	file, err := openSQLiteFile(directory, sqliteFileConfig{
-		stage:        StageOpen,
 		lockName:     storeLockName,
 		databaseName: storeDatabaseName,
 		preflight:    preflightStoreFiles,
-		probe: func(path string) (schemaProbe, error) {
-			return probeSchema(path, binding, limits, attemptLimits)
-		},
-		validate: func(probe schemaProbe) error {
-			if !probe.initial && !probe.recognized {
-				return classified(ErrSchema, StageOpen, ReasonSchema)
-			}
-			if !probe.initial && probe.version != 4 {
-				return classified(ErrSchema, StageOpen, ReasonRebuildRequired)
-			}
-			return nil
-		},
-		initialize: func(conn *sql.Conn, rootFD int, probe schemaProbe) error {
-			if probe.initial {
-				return initializeSchema(context.Background(), conn, binding, limits, attemptLimits, rootFD)
-			}
-			return checkSchema(context.Background(), conn)
+		prepare: func(path string) (sqliteFileInitializer, error) {
+			return prepareStoreSchema(path, binding, limits, attemptLimits)
 		},
 	}, hooks)
 	if err != nil {
-		return nil, err
+		return nil, classifySQLiteOpenError(StageOpen, err)
 	}
 	transferred := false
 	defer func() {
@@ -224,15 +213,59 @@ func OpenWithOptions(directory string, binding Binding, options OpenOptions) (*S
 	return store, nil
 }
 
+func prepareStoreSchema(
+	path string,
+	binding Binding,
+	limits Limits,
+	attemptLimits AttemptLimits,
+) (sqliteFileInitializer, error) {
+	probe, err := probeSchema(path, binding, limits, attemptLimits)
+	if err != nil {
+		return nil, err
+	}
+	if probe.initial {
+		return func(conn *sql.Conn, rootFD int) error {
+			ctx := context.Background()
+			err := initializeSchema(ctx, conn, binding, limits, attemptLimits, rootFD)
+			return schemaOrStorageError(ctx, StageOpen, err)
+		}, nil
+	}
+	if !probe.recognized {
+		return nil, classified(ErrSchema, StageOpen, ReasonSchema)
+	}
+	if probe.version != 4 {
+		return nil, classified(ErrSchema, StageOpen, ReasonRebuildRequired)
+	}
+	return func(conn *sql.Conn, _ int) error {
+		ctx := context.Background()
+		return schemaOrStorageError(ctx, StageOpen, checkSchema(ctx, conn))
+	}, nil
+}
+
+func classifySQLiteOpenError(stage Stage, err error) error {
+	if _, ok := errors.AsType[*Error](err); ok {
+		return err
+	}
+	switch {
+	case errors.Is(err, errSQLiteOpenUnsafePath):
+		return classified(ErrInvalid, stage, ReasonBinding)
+	case errors.Is(err, errSQLiteOpenLocked):
+		return classified(ErrLocked, stage, ReasonLocked)
+	default:
+		return storageFailure(context.Background(), stage, err)
+	}
+}
+
 type schemaProbe struct {
-	initial     bool
-	recognized  bool
-	legacy      bool
-	version     int
-	application int
+	initial    bool
+	recognized bool
+	version    int
 }
 
 func schemaOrStorageError(ctx context.Context, stage Stage, err error) error {
+	if err == nil {
+		return nil
+	}
 	if errors.Is(err, errSchemaMismatch) {
 		return classified(ErrSchema, stage, ReasonSchema)
 	}

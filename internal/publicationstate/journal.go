@@ -207,29 +207,13 @@ func ObservedJournalFile(data []byte) ObservedFile {
 
 func OpenJournal(directory string) (*Journal, error) {
 	file, err := openSQLiteFile(directory, sqliteFileConfig{
-		stage:        StageJournalOpen,
 		lockName:     journalLockName,
 		databaseName: journalDatabaseName,
 		preflight:    preflightJournalFiles,
-		probe:        probeJournalSchema,
-		validate: func(probe schemaProbe) error {
-			if !probe.initial && !probe.recognized {
-				if probe.legacy {
-					return classified(ErrSchema, StageJournalOpen, ReasonRebuildRequired)
-				}
-				return classified(ErrSchema, StageJournalOpen, ReasonSchema)
-			}
-			return nil
-		},
-		initialize: func(conn *sql.Conn, rootFD int, probe schemaProbe) error {
-			if probe.initial {
-				return initializeJournalSchema(context.Background(), conn, rootFD)
-			}
-			return checkJournalSchemaVersion(context.Background(), conn)
-		},
+		prepare:      prepareJournalSchema,
 	}, nil)
 	if err != nil {
-		return nil, err
+		return nil, classifySQLiteOpenError(StageJournalOpen, err)
 	}
 	transferred := false
 	defer func() {
@@ -1109,37 +1093,66 @@ func secureJournalSidecars(directory string) error {
 	return nil
 }
 
-func probeJournalSchema(path string) (schemaProbe, error) {
+func prepareJournalSchema(path string) (sqliteFileInitializer, error) {
+	probe, err := probeJournalSchema(path)
+	if err != nil {
+		return nil, err
+	}
+	if probe.initial {
+		return func(conn *sql.Conn, rootFD int) error {
+			ctx := context.Background()
+			return schemaOrStorageError(ctx, StageJournalOpen, initializeJournalSchema(ctx, conn, rootFD))
+		}, nil
+	}
+	if !probe.recognized {
+		if probe.legacy {
+			return nil, classified(ErrSchema, StageJournalOpen, ReasonRebuildRequired)
+		}
+		return nil, classified(ErrSchema, StageJournalOpen, ReasonSchema)
+	}
+	return func(conn *sql.Conn, _ int) error {
+		ctx := context.Background()
+		return schemaOrStorageError(ctx, StageJournalOpen, checkJournalSchemaVersion(ctx, conn))
+	}, nil
+}
+
+type journalSchemaProbe struct {
+	initial    bool
+	recognized bool
+	legacy     bool
+}
+
+func probeJournalSchema(path string) (journalSchemaProbe, error) {
 	info, err := os.Stat(path)
 	if err != nil {
-		return schemaProbe{}, err
+		return journalSchemaProbe{}, err
 	}
 	if info.Size() == 0 {
 		if _, walErr := os.Lstat(path + "-wal"); errors.Is(walErr, os.ErrNotExist) {
-			return schemaProbe{initial: true}, nil
+			return journalSchemaProbe{initial: true}, nil
 		} else if walErr != nil {
-			return schemaProbe{}, walErr
+			return journalSchemaProbe{}, walErr
 		}
 	}
 	db, err := sql.Open("sqlite", dbDSN(path, true))
 	if err != nil {
-		return schemaProbe{}, err
+		return journalSchemaProbe{}, err
 	}
 	defer func() { _ = db.Close() }()
 	ctx := context.Background()
 	var appID, version int
 	if err := db.QueryRowContext(ctx, "PRAGMA application_id").Scan(&appID); err != nil {
-		return schemaProbe{}, err
+		return journalSchemaProbe{}, err
 	}
 	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
-		return schemaProbe{}, err
+		return journalSchemaProbe{}, err
 	}
 	objects, definitions, err := readSchemaObjects(ctx, db)
 	if err != nil {
-		return schemaProbe{}, err
+		return journalSchemaProbe{}, err
 	}
 	if appID == 0 && version == 0 && len(objects) == 0 {
-		return schemaProbe{initial: true}, nil
+		return journalSchemaProbe{initial: true}, nil
 	}
 	recognized := appID == journalApplicationID && version == journalSchemaVersion &&
 		sameObjects(objects, journalSchemaObjects) &&
@@ -1147,9 +1160,7 @@ func probeJournalSchema(path string) (schemaProbe, error) {
 	legacy := appID == journalApplicationID && version == journalSchema2Version &&
 		sameObjects(objects, journalSchema2Objects) &&
 		journalSchemaMatches(definitions, journalSchema2Statements)
-	return schemaProbe{
-		recognized: recognized, legacy: legacy, version: version, application: appID,
-	}, nil
+	return journalSchemaProbe{recognized: recognized, legacy: legacy}, nil
 }
 
 func journalSchemaMatches(definitions map[string]string, statements []string) bool {

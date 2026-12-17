@@ -3,6 +3,7 @@ package publicationstate
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -116,8 +117,83 @@ func TestOpenRejectsWrongBindingBeforeReadWriteOpen(t *testing.T) {
 	require.NoError(t, store.Close())
 	wrong := f.binding
 	wrong.Repository = "at://" + testDID + "/systems.lamb.dottie.vaultSnapshotV2/other-record"
-	_, err := Open(dir, wrong)
+	var points []int
+	options := DefaultOpenOptions()
+	options.openFault = func(point int, _ *sqliteFile) error {
+		points = append(points, point)
+		return nil
+	}
+	_, err := OpenWithOptions(dir, wrong, options)
 	requireErrorMetadata(t, err, ErrInvalid, StageOpen, ReasonBinding)
+	assert.Equal(t, []int{openRootAcquiredFault, openLockAcquiredFault}, points)
+
+	reopened, err := Open(dir, f.binding)
+	require.NoError(t, err)
+	require.NoError(t, reopened.Close())
+}
+
+func TestOpenSQLiteFileRepeatsPreflightBeforeCreateOrPrepare(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0o700))
+	walPath := filepath.Join(dir, storeWalName)
+	prepared := false
+	_, err := openSQLiteFile(dir, sqliteFileConfig{
+		lockName:     storeLockName,
+		databaseName: storeDatabaseName,
+		preflight:    preflightStoreFiles,
+		prepare: func(string) (sqliteFileInitializer, error) {
+			prepared = true
+			return nil, os.ErrInvalid
+		},
+	}, &sqliteFileHooks{fault: func(point int, _ *sqliteFile) error {
+		if point == openLockAcquiredFault {
+			require.NoError(t, os.Symlink("missing", walPath))
+		}
+		return nil
+	}})
+	require.ErrorIs(t, err, errSQLiteOpenUnsafePath)
+	assert.False(t, prepared)
+	_, err = os.Lstat(filepath.Join(dir, storeDatabaseName))
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	require.NoError(t, os.Remove(walPath))
+	f := newFixture(t, BackendPublicRepo)
+	store, err := Open(dir, f.binding)
+	require.NoError(t, err)
+	require.NoError(t, store.Close())
+}
+
+func TestOpenWithOptionsUnwindsConnectionFaultWithoutExposingCause(t *testing.T) {
+	f := newFixture(t, BackendPublicRepo)
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0o700))
+	cause := fmt.Errorf("open-hook-canary: %w", context.Canceled)
+	options := DefaultOpenOptions()
+	var acquired *sqliteFile
+	options.openFault = func(point int, file *sqliteFile) error {
+		if point == openConnectionAcquiredFault {
+			acquired = file
+			return cause
+		}
+		return nil
+	}
+	store, err := OpenWithOptions(dir, f.binding, options)
+	requireErrorMetadata(t, err, ErrStorage, StageOpen, ReasonCanceled)
+	assert.Nil(t, store)
+	require.ErrorIs(t, err, context.Canceled)
+	require.NotErrorIs(t, err, cause)
+	assert.NotContains(t, err.Error(), "open-hook-canary")
+
+	require.NotNil(t, acquired)
+	var stat syscall.Stat_t
+	require.ErrorIs(t, syscall.Fstat(acquired.rootFD, &stat), syscall.EBADF)
+	require.ErrorIs(t, acquired.conn.PingContext(t.Context()), sql.ErrConnDone)
+	require.ErrorContains(t, acquired.db.PingContext(t.Context()), "database is closed")
+	assert.FileExists(t, filepath.Join(dir, storeDatabaseName))
+
+	store, err = Open(dir, f.binding)
+	require.NoError(t, err)
+	require.NoError(t, store.Close())
 }
 
 func TestOpenRejectsSymlinkFIFOAndHardlinkWithoutRepair(t *testing.T) {

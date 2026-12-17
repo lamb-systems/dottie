@@ -13,7 +13,12 @@ import (
 	"github.com/lamb-systems/dottie/internal/platform"
 )
 
-var errSQLiteCloseFailed = errors.New("sqlite file close")
+var (
+	errSQLiteOpenUnsafePath = errors.New("sqlite file unsafe path")
+	errSQLiteOpenLocked     = errors.New("sqlite file lock held")
+	errSQLiteOpenIO         = errors.New("sqlite file open I/O")
+	errSQLiteCloseFailed    = errors.New("sqlite file close")
+)
 
 type sqliteFile struct {
 	mu      sync.Mutex
@@ -25,14 +30,13 @@ type sqliteFile struct {
 	closed  bool
 }
 
+type sqliteFileInitializer func(*sql.Conn, int) error
+
 type sqliteFileConfig struct {
-	stage        Stage
 	lockName     string
 	databaseName string
 	preflight    func(string) error
-	probe        func(string) (schemaProbe, error)
-	validate     func(schemaProbe) error
-	initialize   func(*sql.Conn, int, schemaProbe) error
+	prepare      func(string) (sqliteFileInitializer, error)
 }
 
 type sqliteFileHooks struct {
@@ -41,10 +45,10 @@ type sqliteFileHooks struct {
 
 func openSQLiteFile(directory string, config sqliteFileConfig, hooks *sqliteFileHooks) (*sqliteFile, error) {
 	if !filepath.IsAbs(directory) || filepath.Clean(directory) != directory {
-		return nil, classified(ErrInvalid, config.stage, ReasonBinding)
+		return nil, errSQLiteOpenUnsafePath
 	}
 	if err := checkPrivateDirectory(directory); err != nil {
-		return nil, classified(ErrInvalid, config.stage, ReasonBinding)
+		return nil, errSQLiteOpenUnsafePath
 	}
 	rootFD := -1
 	var lock *platform.Lock
@@ -71,69 +75,63 @@ func openSQLiteFile(directory string, config sqliteFileConfig, hooks *sqliteFile
 	var err error
 	rootFD, err = openStoreRoot(directory)
 	if err != nil {
-		return nil, classified(ErrInvalid, config.stage, ReasonBinding)
+		return nil, errSQLiteOpenUnsafePath
 	}
 	if err := fireSQLiteFileFault(hooks, openRootAcquiredFault, &sqliteFile{rootFD: rootFD}); err != nil {
-		return nil, storageFailure(context.Background(), config.stage, err)
+		return nil, err
 	}
 	if err := config.preflight(directory); err != nil {
-		return nil, classified(ErrInvalid, config.stage, ReasonBinding)
+		return nil, errSQLiteOpenUnsafePath
 	}
 	lock, err = platform.LockFile(filepath.Join(directory, config.lockName))
 	if err != nil {
 		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
-			return nil, classified(ErrLocked, config.stage, ReasonLocked)
+			return nil, errSQLiteOpenLocked
 		}
-		return nil, classified(ErrStorage, config.stage, ReasonIO)
+		return nil, errSQLiteOpenIO
 	}
 	if err := fireSQLiteFileFault(hooks, openLockAcquiredFault, &sqliteFile{rootFD: rootFD, lock: lock}); err != nil {
-		return nil, storageFailure(context.Background(), config.stage, err)
+		return nil, err
 	}
 	if err := config.preflight(directory); err != nil {
-		return nil, classified(ErrInvalid, config.stage, ReasonBinding)
+		return nil, errSQLiteOpenUnsafePath
 	}
 	dbPath := filepath.Join(directory, config.databaseName)
 	createdDB, err := createDatabaseFile(dbPath)
 	if err != nil {
-		return nil, classified(ErrStorage, config.stage, ReasonIO)
+		return nil, errSQLiteOpenIO
 	}
 	if createdDB {
 		if err := unix.Fsync(rootFD); err != nil {
-			return nil, classified(ErrStorage, config.stage, ReasonIO)
+			return nil, errSQLiteOpenIO
 		}
 	}
-	probe, err := config.probe(dbPath)
+	initialize, err := config.prepare(dbPath)
 	if err != nil {
-		if _, ok := errors.AsType[*Error](err); ok {
-			return nil, err
-		}
-		return nil, storageFailure(context.Background(), config.stage, err)
-	}
-	if err := config.validate(probe); err != nil {
 		return nil, err
 	}
 	db, err = sql.Open("sqlite", dbDSN(dbPath, false))
 	if err != nil {
-		return nil, classified(ErrStorage, config.stage, ReasonIO)
+		return nil, errSQLiteOpenIO
 	}
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	conn, err = db.Conn(context.Background())
 	if err != nil {
-		return nil, classified(ErrStorage, config.stage, ReasonIO)
+		return nil, errSQLiteOpenIO
 	}
 	if err := fireSQLiteFileFault(
 		hooks,
 		openConnectionAcquiredFault,
 		&sqliteFile{rootFD: rootFD, lock: lock, db: db, conn: conn},
 	); err != nil {
-		return nil, storageFailure(context.Background(), config.stage, err)
+		return nil, err
 	}
 	if err := configureConnection(context.Background(), conn); err != nil {
-		return nil, classified(ErrStorage, config.stage, ReasonIO)
+		return nil, errSQLiteOpenIO
 	}
-	if err := config.initialize(conn, rootFD, probe); err != nil {
-		return nil, schemaOrStorageError(context.Background(), config.stage, err)
+	if err := initialize(conn, rootFD); err != nil {
+		return nil, err
 	}
 	transferred = true
 	return &sqliteFile{

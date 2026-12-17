@@ -156,6 +156,8 @@ func TestJournalOpenRefusesUnsafeForeignAndFutureStores(t *testing.T) {
 	require.NoError(t, os.WriteFile(databasePath, []byte("not a database at all"), 0o600))
 	_, err = OpenJournal(directory)
 	require.ErrorIs(t, err, ErrStorage)
+	requireJournalError(t, err, ErrStorage, StageJournalOpen, ReasonIO)
+	require.EqualError(t, err, "publication state: storage/journal_open/io")
 	require.NoError(t, os.Remove(databasePath))
 
 	foreignDirectory := t.TempDir()
@@ -902,6 +904,18 @@ func TestALoweredUserVersionIsNotALegacyJournal(t *testing.T) {
 	requireJournalError(
 		t, err, ErrSchema, StageJournalOpen, ReasonSchema,
 	)
+}
+
+func TestLiveJournalRowsLeavesAbsentJournalInventoryUnchanged(t *testing.T) {
+	directory := t.TempDir()
+	for _, path := range []string{directory, filepath.Join(directory, "absent")} {
+		live, err := LiveJournalRows(path)
+		require.NoError(t, err)
+		assert.Zero(t, live)
+	}
+	entries, err := os.ReadDir(directory)
+	require.NoError(t, err)
+	assert.Empty(t, entries)
 }
 
 func TestLiveJournalRowsCountsAFrozenV2Journal(t *testing.T) {
