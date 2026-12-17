@@ -122,7 +122,11 @@ func openSQLiteFile(directory string, config sqliteFileConfig, hooks *sqliteFile
 	if err != nil {
 		return nil, classified(ErrStorage, config.stage, ReasonIO)
 	}
-	if err := fireSQLiteFileFault(hooks, openConnectionAcquiredFault, &sqliteFile{rootFD: rootFD, lock: lock, db: db, conn: conn}); err != nil {
+	if err := fireSQLiteFileFault(
+		hooks,
+		openConnectionAcquiredFault,
+		&sqliteFile{rootFD: rootFD, lock: lock, db: db, conn: conn},
+	); err != nil {
 		return nil, storageFailure(context.Background(), config.stage, err)
 	}
 	if err := configureConnection(context.Background(), conn); err != nil {

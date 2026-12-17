@@ -25,7 +25,10 @@ func TestPublicationReadAcceptedMaterialRefusesReplacedPayloadDirectory(t *testi
 	const sentinelName = "replacement.sentinel"
 	sentinelBytes := []byte("replacement sentinel")
 	requireNoEntryAt(t, fixture.store.db.RootFD(), heldName)
-	require.NoError(t, unix.Renameat(fixture.store.db.RootFD(), payloadDirectoryName, fixture.store.db.RootFD(), heldName))
+	require.NoError(
+		t,
+		unix.Renameat(fixture.store.db.RootFD(), payloadDirectoryName, fixture.store.db.RootFD(), heldName),
+	)
 	require.NoError(t, unix.Mkdirat(fixture.store.db.RootFD(), payloadDirectoryName, 0o700))
 	require.NoError(t, installAcceptedMaterialReplacementDirectory(fixture, sentinelName, sentinelBytes))
 
