@@ -1,4 +1,4 @@
-package publication
+package packed
 
 import (
 	"archive/tar"
@@ -65,7 +65,7 @@ func TestPayloadLimitsAreLowerOnlyAndDefaultsAreIndependent(t *testing.T) {
 	assert.Equal(t, int64(402653184), first.MaxPackedBytes)
 	assert.Equal(t, DefaultPackedLimits(), first.Snapshot)
 	first.MaxPackedBytes = 1
-	first.Snapshot = PackedLimits{
+	first.Snapshot = Limits{
 		MaxEntries:       -1,
 		MaxDepth:         -1,
 		MaxEntryBytes:    -1,
@@ -122,28 +122,28 @@ func TestPayloadLimitsAreLowerOnlyAndDefaultsAreIndependent(t *testing.T) {
 func TestPayloadInvalidLimitsPrecedeMalformedInput(t *testing.T) {
 	invalid := []struct {
 		name string
-		edit func(*PackedPayloadLimits)
+		edit func(*PayloadLimits)
 	}{
-		{"packed-above-default", func(limits *PackedPayloadLimits) { limits.MaxPackedBytes++ }},
-		{"entries-above-default", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxEntries++ }},
-		{"depth-above-default", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxDepth++ }},
-		{"entry-bytes-above-default", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxEntryBytes++ }},
-		{"total-bytes-above-default", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxTotalBytes++ }},
-		{"manifest-bytes-above-default", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxManifestBytes++ }},
-		{"path-bytes-above-default", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxPathBytes++ }},
-		{"packed-zero", func(limits *PackedPayloadLimits) { limits.MaxPackedBytes = 0 }},
-		{"packed-negative", func(limits *PackedPayloadLimits) { limits.MaxPackedBytes = -1 }},
-		{"entries-zero", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxEntries = 0 }},
-		{"entries-negative", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxEntries = -1 }},
-		{"depth-negative", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxDepth = -1 }},
-		{"entry-bytes-zero", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxEntryBytes = 0 }},
-		{"entry-bytes-negative", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxEntryBytes = -1 }},
-		{"total-bytes-zero", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxTotalBytes = 0 }},
-		{"total-bytes-negative", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxTotalBytes = -1 }},
-		{"manifest-bytes-zero", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxManifestBytes = 0 }},
-		{"manifest-bytes-negative", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxManifestBytes = -1 }},
-		{"path-bytes-zero", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxPathBytes = 0 }},
-		{"path-bytes-negative", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxPathBytes = -1 }},
+		{"packed-above-default", func(limits *PayloadLimits) { limits.MaxPackedBytes++ }},
+		{"entries-above-default", func(limits *PayloadLimits) { limits.Snapshot.MaxEntries++ }},
+		{"depth-above-default", func(limits *PayloadLimits) { limits.Snapshot.MaxDepth++ }},
+		{"entry-bytes-above-default", func(limits *PayloadLimits) { limits.Snapshot.MaxEntryBytes++ }},
+		{"total-bytes-above-default", func(limits *PayloadLimits) { limits.Snapshot.MaxTotalBytes++ }},
+		{"manifest-bytes-above-default", func(limits *PayloadLimits) { limits.Snapshot.MaxManifestBytes++ }},
+		{"path-bytes-above-default", func(limits *PayloadLimits) { limits.Snapshot.MaxPathBytes++ }},
+		{"packed-zero", func(limits *PayloadLimits) { limits.MaxPackedBytes = 0 }},
+		{"packed-negative", func(limits *PayloadLimits) { limits.MaxPackedBytes = -1 }},
+		{"entries-zero", func(limits *PayloadLimits) { limits.Snapshot.MaxEntries = 0 }},
+		{"entries-negative", func(limits *PayloadLimits) { limits.Snapshot.MaxEntries = -1 }},
+		{"depth-negative", func(limits *PayloadLimits) { limits.Snapshot.MaxDepth = -1 }},
+		{"entry-bytes-zero", func(limits *PayloadLimits) { limits.Snapshot.MaxEntryBytes = 0 }},
+		{"entry-bytes-negative", func(limits *PayloadLimits) { limits.Snapshot.MaxEntryBytes = -1 }},
+		{"total-bytes-zero", func(limits *PayloadLimits) { limits.Snapshot.MaxTotalBytes = 0 }},
+		{"total-bytes-negative", func(limits *PayloadLimits) { limits.Snapshot.MaxTotalBytes = -1 }},
+		{"manifest-bytes-zero", func(limits *PayloadLimits) { limits.Snapshot.MaxManifestBytes = 0 }},
+		{"manifest-bytes-negative", func(limits *PayloadLimits) { limits.Snapshot.MaxManifestBytes = -1 }},
+		{"path-bytes-zero", func(limits *PayloadLimits) { limits.Snapshot.MaxPathBytes = 0 }},
+		{"path-bytes-negative", func(limits *PayloadLimits) { limits.Snapshot.MaxPathBytes = -1 }},
 	}
 	for _, test := range invalid {
 		t.Run(test.name, func(t *testing.T) {
@@ -176,14 +176,14 @@ func TestPayloadSnapshotLimitsAcceptExactBoundsAndRejectNextValue(t *testing.T) 
 
 	cases := []struct {
 		name string
-		edit func(*PackedPayloadLimits)
+		edit func(*PayloadLimits)
 		kind string
 	}{
-		{"manifest", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxManifestBytes-- }, "MaxManifestBytes"},
-		{"depth", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxDepth-- }, "MaxDepth"},
-		{"entry-bytes", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxEntryBytes-- }, "MaxEntryBytes"},
-		{"total-bytes", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxTotalBytes-- }, "MaxTotalBytes"},
-		{"path-bytes", func(limits *PackedPayloadLimits) { limits.Snapshot.MaxPathBytes-- }, "MaxPathBytes"},
+		{"manifest", func(limits *PayloadLimits) { limits.Snapshot.MaxManifestBytes-- }, "MaxManifestBytes"},
+		{"depth", func(limits *PayloadLimits) { limits.Snapshot.MaxDepth-- }, "MaxDepth"},
+		{"entry-bytes", func(limits *PayloadLimits) { limits.Snapshot.MaxEntryBytes-- }, "MaxEntryBytes"},
+		{"total-bytes", func(limits *PayloadLimits) { limits.Snapshot.MaxTotalBytes-- }, "MaxTotalBytes"},
+		{"path-bytes", func(limits *PayloadLimits) { limits.Snapshot.MaxPathBytes-- }, "MaxPathBytes"},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {

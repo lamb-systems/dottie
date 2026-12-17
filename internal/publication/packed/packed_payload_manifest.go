@@ -1,4 +1,4 @@
-package publication
+package packed
 
 import (
 	"archive/tar"
@@ -16,7 +16,7 @@ type payloadManifestCounts struct {
 	plaintextBytes int64
 }
 
-func inspectPayloadManifest(payload []byte, limits PackedLimits) (payloadManifestCounts, error) {
+func inspectPayloadManifest(payload []byte, limits Limits) (payloadManifestCounts, error) {
 	input := bytes.NewReader(payload)
 	archive := tar.NewReader(input)
 	header, err := nextArchiveHeader(archive, input, 0, true)
@@ -42,7 +42,7 @@ func inspectPayloadManifest(payload []byte, limits PackedLimits) (payloadManifes
 	return inspectPayloadManifestJSON(manifestBytes, limits)
 }
 
-func inspectPayloadManifestJSON(data []byte, limits PackedLimits) (payloadManifestCounts, error) {
+func inspectPayloadManifestJSON(data []byte, limits Limits) (payloadManifestCounts, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	token, err := decoder.Token()
 	if err != nil || token != json.Delim('{') {
@@ -119,7 +119,7 @@ func payloadManifestField(name string) bool {
 	}
 }
 
-func inspectPayloadTargets(decoder *json.Decoder, limits PackedLimits) error {
+func inspectPayloadTargets(decoder *json.Decoder, limits Limits) error {
 	token, err := decoder.Token()
 	if err != nil {
 		return payloadInspectMalformed()
@@ -156,7 +156,7 @@ func inspectPayloadTargets(decoder *json.Decoder, limits PackedLimits) error {
 	return nil
 }
 
-func inspectPayloadEntries(decoder *json.Decoder, limits PackedLimits, counts *payloadManifestCounts) error {
+func inspectPayloadEntries(decoder *json.Decoder, limits Limits, counts *payloadManifestCounts) error {
 	token, err := decoder.Token()
 	if err != nil {
 		return payloadInspectMalformed()
@@ -205,7 +205,7 @@ func inspectPayloadEntries(decoder *json.Decoder, limits PackedLimits, counts *p
 	return nil
 }
 
-func checkPayloadWireBounds(wire wireEntry, limits PackedLimits) error {
+func checkPayloadWireBounds(wire wireEntry, limits Limits) error {
 	path := wirePath(wire)
 	if err := checkPathBound(path, limits); err != nil {
 		return err

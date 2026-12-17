@@ -13,6 +13,7 @@ import (
 	"github.com/lamb-systems/dottie/internal/model"
 	"github.com/lamb-systems/dottie/internal/platform"
 	"github.com/lamb-systems/dottie/internal/publication"
+	"github.com/lamb-systems/dottie/internal/publication/packed"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
 )
 
@@ -49,9 +50,9 @@ func TestBuildPublicationSnapshotAndMaterialDescribeOneReviewedSnapshot(t *testi
 	require.NoError(t, err)
 	published, err := coordinator.buildPublicationSnapshot(ctx, request)
 	require.NoError(t, err, "the second composition of the same request refused")
-	reviewedPacked, err := publication.Pack(reviewed)
+	reviewedPacked, err := packed.Pack(reviewed)
 	require.NoError(t, err)
-	publishedPacked, err := publication.Pack(published)
+	publishedPacked, err := packed.Pack(published)
 	require.NoError(t, err)
 	assert.Equal(
 		t,

@@ -18,6 +18,7 @@ import (
 	"github.com/lamb-systems/dottie/internal/config"
 	"github.com/lamb-systems/dottie/internal/model"
 	"github.com/lamb-systems/dottie/internal/publication"
+	"github.com/lamb-systems/dottie/internal/publication/packed"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
 	"github.com/lamb-systems/dottie/internal/source/gnome/matrix"
 )
@@ -1132,7 +1133,7 @@ kind = "directory"
 			},
 		}},
 	}
-	packed, err := publication.Pack(packedSnapshot)
+	packed, err := packed.Pack(packedSnapshot)
 	require.NoError(t, err)
 	packedCID, err := publication.RawPayloadCID(packed.Payload)
 	require.NoError(t, err)
@@ -1247,7 +1248,7 @@ func TestPullAppliesAPackedHeadOverAnEntriesBaseWithPackedSemantics(t *testing.T
 			},
 		},
 	}
-	packed, err := publication.Pack(packedSnapshot)
+	packed, err := packed.Pack(packedSnapshot)
 	require.NoError(t, err)
 	packedCID, err := publication.RawPayloadCID(packed.Payload)
 	require.NoError(t, err)

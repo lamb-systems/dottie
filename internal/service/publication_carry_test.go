@@ -10,6 +10,7 @@ import (
 	"github.com/lamb-systems/dottie/internal/config"
 	"github.com/lamb-systems/dottie/internal/model"
 	"github.com/lamb-systems/dottie/internal/publication"
+	"github.com/lamb-systems/dottie/internal/publication/packed"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
 )
 
@@ -36,7 +37,7 @@ func carryTestPacked(t *testing.T, target model.Target) (publicationdefinition, 
 			},
 		}},
 	}
-	packed, err := publication.PackTarget(snapshot, target.ID)
+	packed, err := packed.PackTarget(snapshot, target.ID)
 	require.NoError(t, err)
 	cid, err := publication.RawPayloadCID(packed.Payload)
 	require.NoError(t, err)

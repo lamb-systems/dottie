@@ -8,13 +8,14 @@ import (
 	"strings"
 
 	"github.com/lamb-systems/dottie/internal/model"
+	"github.com/lamb-systems/dottie/internal/publication/packed"
 )
 
 func DecodePayload(payload []byte, reference BlobReference) (model.Snapshot, error) {
 	if err := VerifyPayload(payload, reference); err != nil {
 		return model.Snapshot{}, err
 	}
-	snapshot, err := UnpackPayload(payload)
+	snapshot, err := packed.UnpackPayload(payload)
 	if err != nil {
 		return model.Snapshot{}, err
 	}

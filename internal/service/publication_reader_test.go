@@ -15,6 +15,7 @@ import (
 
 	"github.com/lamb-systems/dottie/internal/model"
 	"github.com/lamb-systems/dottie/internal/publication"
+	"github.com/lamb-systems/dottie/internal/publication/packed"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
 	"github.com/lamb-systems/dottie/internal/remote/atproto"
 	"github.com/lamb-systems/dottie/internal/remote/atproto/atprototest"
@@ -443,10 +444,10 @@ func TestPublicationReaderRefusesPayloadAtTheRejectingLayer(t *testing.T) {
 
 		_, err := fixture.reader.ReadAcceptedPayload(ctx)
 		require.ErrorIs(t, err, ErrPublicationReaderAccepted)
-		require.ErrorIs(t, err, publication.ErrInvalidPayload)
+		require.ErrorIs(t, err, packed.ErrInvalidPayload)
 		require.NotErrorIs(t, err, publication.ErrPayload)
 		require.NotErrorIs(t, err, atproto.ErrReadBlobCIDMismatch)
-		var payloadError *publication.PayloadError
+		var payloadError *packed.PayloadError
 		require.ErrorAs(t, err, &payloadError)
 		assert.Equal(t, "validate", payloadError.Stage)
 	})
@@ -465,28 +466,28 @@ func TestPublicationReaderRefusesPayloadAtTheRejectingLayer(t *testing.T) {
 
 func materialTestPackedPayload(t *testing.T) []byte {
 	t.Helper()
-	packed, err := publication.Pack(materialTestSnapshot("synthetic accepted payload"))
+	packed, err := packed.Pack(materialTestSnapshot("synthetic accepted payload"))
 	require.NoError(t, err)
 	return packed.Payload
 }
 
 func publicationReaderMalformedPayload(t *testing.T) []byte {
 	t.Helper()
-	packed := materialTestPackedPayload(t)
-	input := bytes.NewReader(packed)
+	payload := materialTestPackedPayload(t)
+	input := bytes.NewReader(payload)
 	archive := tar.NewReader(input)
 	header, err := archive.Next()
 	require.NoError(t, err)
 	require.NotNil(t, header)
 	_, err = io.Copy(io.Discard, archive)
 	require.NoError(t, err)
-	fileSetEnd := len(packed) - input.Len()
+	fileSetEnd := len(payload) - input.Len()
 	require.Greater(t, fileSetEnd, 512)
-	require.Less(t, fileSetEnd, len(packed))
-	malformed := bytes.Clone(packed[:fileSetEnd])
-	_, unpackErr := publication.UnpackPayload(malformed)
-	require.ErrorIs(t, unpackErr, publication.ErrInvalidPayload)
-	var payloadError *publication.PayloadError
+	require.Less(t, fileSetEnd, len(payload))
+	malformed := bytes.Clone(payload[:fileSetEnd])
+	_, unpackErr := packed.UnpackPayload(malformed)
+	require.ErrorIs(t, unpackErr, packed.ErrInvalidPayload)
+	var payloadError *packed.PayloadError
 	require.ErrorAs(t, unpackErr, &payloadError)
 	assert.Equal(t, "validate", payloadError.Stage)
 	return malformed

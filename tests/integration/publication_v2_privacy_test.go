@@ -25,6 +25,7 @@ import (
 	"github.com/lamb-systems/dottie/internal/model"
 	"github.com/lamb-systems/dottie/internal/platform"
 	"github.com/lamb-systems/dottie/internal/publication"
+	"github.com/lamb-systems/dottie/internal/publication/packed"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
 	"github.com/lamb-systems/dottie/internal/remote/atproto"
 	"github.com/lamb-systems/dottie/internal/remote/atproto/atprototest"
@@ -973,7 +974,7 @@ func publicationPrivacyAssertBlobPacking(
 			require.NoError(t, publication.VerifyPayload(payload, segment.Blob))
 			decoded, err := publication.DecodePayload(payload, segment.Blob)
 			require.NoError(t, err)
-			repacked, err := publication.Pack(decoded)
+			repacked, err := packed.Pack(decoded)
 			require.NoError(t, err)
 			assert.True(
 				t,

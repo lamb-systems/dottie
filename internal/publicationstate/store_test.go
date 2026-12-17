@@ -16,6 +16,7 @@ import (
 
 	"github.com/lamb-systems/dottie/internal/model"
 	"github.com/lamb-systems/dottie/internal/publication"
+	"github.com/lamb-systems/dottie/internal/publication/packed"
 )
 
 const testDID = "did:plc:abcdefghijklmnopqrstuvwx"
@@ -53,7 +54,7 @@ func newFixture(t *testing.T, backend Backend) fixture {
 			},
 		},
 	}
-	blob, err := publication.Pack(payloadSnapshot)
+	blob, err := packed.Pack(payloadSnapshot)
 	require.NoError(t, err)
 	repository := "at://" + testDID
 	if backend == BackendSpaces {

@@ -11,12 +11,13 @@ import (
 
 	"github.com/lamb-systems/dottie/internal/model"
 	"github.com/lamb-systems/dottie/internal/publication"
+	"github.com/lamb-systems/dottie/internal/publication/packed"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
 )
 
 func TestPublicationV2JSONCandidatePreflightLifecycle(t *testing.T) {
 	ctx := context.Background()
-	packed, err := publication.Pack(model.Snapshot{
+	packed, err := packed.Pack(model.Snapshot{
 		Version: model.SnapshotVersion,
 		Targets: []model.Target{
 			{

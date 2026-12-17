@@ -17,6 +17,7 @@ import (
 	"github.com/lamb-systems/dottie/internal/model"
 	"github.com/lamb-systems/dottie/internal/platform"
 	"github.com/lamb-systems/dottie/internal/publication"
+	"github.com/lamb-systems/dottie/internal/publication/packed"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
 	"github.com/lamb-systems/dottie/internal/remote/atproto"
 	"github.com/lamb-systems/dottie/internal/state"
@@ -75,7 +76,7 @@ func newPositionFloorStore(
 			},
 		},
 	}
-	packed, err := publication.Pack(snapshot)
+	packed, err := packed.Pack(snapshot)
 	require.NoError(t, err)
 	blobCID, err := publication.RawPayloadCID(packed.Payload)
 	require.NoError(t, err)

@@ -6,14 +6,13 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/lamb-systems/dottie/internal/publication"
-
 	"github.com/stretchr/testify/require"
 
 	"github.com/lamb-systems/dottie/internal/config"
 	"github.com/lamb-systems/dottie/internal/model"
 	"github.com/lamb-systems/dottie/internal/platform"
 	"github.com/lamb-systems/dottie/internal/preset"
+	"github.com/lamb-systems/dottie/internal/publication/packed"
 	"github.com/lamb-systems/dottie/internal/source/files"
 )
 
@@ -119,11 +118,11 @@ func TestPresetCaptureSnapshotStateRoundTrip(t *testing.T) {
 		require.True(t, sawNested, "capture did not include a nested, non-excluded file")
 	}
 
-	blob, err := publication.Pack(snapshot)
+	blob, err := packed.Pack(snapshot)
 	if err != nil {
 		require.NoError(t, err, "pack: %v", err)
 	}
-	restored, err := publication.Unpack(blob)
+	restored, err := packed.Unpack(blob)
 	if err != nil {
 		require.NoError(t, err, "unpack: %v", err)
 	}
@@ -157,7 +156,7 @@ func TestPresetCaptureSnapshotStateRoundTrip(t *testing.T) {
 			len(restored.Targets),
 		)
 	}
-	repacked, err := publication.Pack(restored)
+	repacked, err := packed.Pack(restored)
 	if err != nil {
 		require.NoError(t, err, "repack restored snapshot: %v", err)
 	}

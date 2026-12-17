@@ -11,6 +11,7 @@ import (
 	"github.com/lamb-systems/dottie/internal/config"
 	"github.com/lamb-systems/dottie/internal/model"
 	"github.com/lamb-systems/dottie/internal/publication"
+	"github.com/lamb-systems/dottie/internal/publication/packed"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
 	"github.com/lamb-systems/dottie/internal/syncengine"
 )
@@ -233,16 +234,16 @@ func candidateSegments(
 				})
 				continue
 			}
-			packed, err := publication.PackTarget(snapshot, target.ID)
+			packedBlob, err := packed.PackTarget(snapshot, target.ID)
 			if err != nil {
 				return nil, nil, nil, nil, err
 			}
-			cid, err := publication.RawPayloadCID(packed.Payload)
+			cid, err := publication.RawPayloadCID(packedBlob.Payload)
 			if err != nil {
 				return nil, nil, nil, nil, err
 			}
 			blob := publication.BlobReference{
-				CID: cid, Size: uint64(len(packed.Payload)), MIMEType: publication.SnapshotBlobMIMEType,
+				CID: cid, Size: uint64(len(packedBlob.Payload)), MIMEType: publication.SnapshotBlobMIMEType,
 			}
 			parts = append(parts, candidatePart{
 				segment: publication.SnapshotSegment{
@@ -251,7 +252,7 @@ func candidateSegments(
 				write: publicationstate.CandidateSegment{
 					TargetID: target.ID, Form: publicationstate.PayloadFormPacked, Blob: &blob,
 				},
-				payload: packed.Payload,
+				payload: packedBlob.Payload,
 			})
 		default:
 			return nil, nil, nil, nil, publication.ErrInvalidRecord

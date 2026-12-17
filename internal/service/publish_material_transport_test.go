@@ -11,6 +11,7 @@ import (
 
 	"github.com/lamb-systems/dottie/internal/model"
 	"github.com/lamb-systems/dottie/internal/publication"
+	"github.com/lamb-systems/dottie/internal/publication/packed"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
 	"github.com/lamb-systems/dottie/internal/remote/atproto"
 )
@@ -115,12 +116,12 @@ func TestPublishMaterialTransportEnforcesConditionalBatch(t *testing.T) {
 	proposal = fixture.prepare(t)
 	prepared, err = fixture.transport.PrepareWrites(ctx, proposal.Batch)
 	require.NoError(t, err)
-	packed, err := publication.Pack(fixture.snapshot)
+	packedBlob, err := packed.Pack(fixture.snapshot)
 	require.NoError(t, err)
-	_, err = fixture.transport.UploadPayload(ctx, packed.Payload)
+	_, err = fixture.transport.UploadPayload(ctx, packedBlob.Payload)
 	require.NoError(t, err)
 
-	competing := materialTestCandidate(t, fixture.binding, [16]byte{0x41}, 0, nil, packed.Payload)
+	competing := materialTestCandidate(t, fixture.binding, [16]byte{0x41}, 0, nil, packedBlob.Payload)
 	fixture.transport.installSnapshotQuietly(t, competing.SnapshotRecord, false)
 	_, err = fixture.transport.SendWrites(ctx, prepared)
 	require.ErrorIs(
@@ -135,11 +136,11 @@ func TestPublishMaterialTransportEnforcesConditionalBatch(t *testing.T) {
 	proposal = fixture.prepare(t)
 	prepared, err = fixture.transport.PrepareWrites(ctx, proposal.Batch)
 	require.NoError(t, err)
-	packed, err = publication.Pack(fixture.snapshot)
+	packedBlob, err = packed.Pack(fixture.snapshot)
 	require.NoError(t, err)
-	_, err = fixture.transport.UploadPayload(ctx, packed.Payload)
+	_, err = fixture.transport.UploadPayload(ctx, packedBlob.Payload)
 	require.NoError(t, err)
-	head := materialTestCandidate(t, fixture.binding, [16]byte{0x42}, 0, nil, packed.Payload)
+	head := materialTestCandidate(t, fixture.binding, [16]byte{0x42}, 0, nil, packedBlob.Payload)
 	fixture.transport.installSnapshotQuietly(t, head.SnapshotRecord, true)
 	_, err = fixture.transport.SendWrites(ctx, prepared)
 	require.ErrorIs(t, err, errMaterialTestHeadExists, "the transport accepted a head create against an existing head")
@@ -149,9 +150,9 @@ func TestPublishMaterialTransportEnforcesConditionalBatch(t *testing.T) {
 	proposal = fixture.prepare(t)
 	prepared, err = fixture.transport.PrepareWrites(ctx, proposal.Batch)
 	require.NoError(t, err)
-	packed, err = publication.Pack(fixture.snapshot)
+	packedBlob, err = packed.Pack(fixture.snapshot)
 	require.NoError(t, err)
-	_, err = fixture.transport.UploadPayload(ctx, packed.Payload)
+	_, err = fixture.transport.UploadPayload(ctx, packedBlob.Payload)
 	require.NoError(t, err)
 	fixture.transport.advanceContext()
 	_, err = fixture.transport.SendWrites(ctx, prepared)
@@ -161,7 +162,7 @@ func TestPublishMaterialTransportEnforcesConditionalBatch(t *testing.T) {
 	fixture = newMaterialPublishFixture(t)
 	proposal = fixture.prepare(t)
 	different := materialTestSnapshot("synthetic competing payload")
-	differentPacked, err := publication.Pack(different)
+	differentPacked, err := packed.Pack(different)
 	require.NoError(t, err)
 	other := materialTestCandidate(t, fixture.binding, [16]byte{0x43}, 0, nil, differentPacked.Payload)
 	forged := cloneMaterialWriteBatch(proposal.Batch)
@@ -284,7 +285,7 @@ func TestPublishMaterialDispatchConsumesPreparedWrites(t *testing.T) {
 	ctx := context.Background()
 	fixture := newMaterialPublishFixture(t)
 	proposal := fixture.prepare(t)
-	packed, err := publication.Pack(fixture.snapshot)
+	packed, err := packed.Pack(fixture.snapshot)
 	require.NoError(t, err)
 	_, err = fixture.transport.UploadPayload(ctx, packed.Payload)
 	require.NoError(t, err)

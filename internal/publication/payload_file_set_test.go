@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/lamb-systems/dottie/internal/model"
+	"github.com/lamb-systems/dottie/internal/publication/packed"
 )
 
 var errPayloadFetchMissing = errors.New("payload fetch refused")
@@ -102,7 +103,7 @@ func TestResolvePayloadReadsPackedThroughTheBlobReference(t *testing.T) {
 			},
 		}},
 	}
-	packed, err := Pack(snapshot)
+	packed, err := packed.Pack(snapshot)
 	require.NoError(t, err)
 	record := fixtureSnapshotValue(t)
 	record.Segments[0].Target = snapshot.Targets[0]
@@ -348,7 +349,7 @@ func TestResolvePayloadRequiresThePackedSnapshotToMatchItsSegmentTarget(t *testi
 		"different root": other,
 	} {
 		t.Run(name, func(t *testing.T) {
-			packed, err := Pack(model.Snapshot{
+			packed, err := packed.Pack(model.Snapshot{
 				Version: model.SnapshotVersion, Targets: []model.Target{packedTarget},
 				Entries: []model.Entry{{
 					TargetID: packedTarget.ID,

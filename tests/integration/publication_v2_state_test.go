@@ -10,11 +10,12 @@ import (
 
 	"github.com/lamb-systems/dottie/internal/model"
 	"github.com/lamb-systems/dottie/internal/publication"
+	"github.com/lamb-systems/dottie/internal/publication/packed"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
 )
 
 func TestPublicationV2StatePersistsOnlyAcceptedPositionEvidence(t *testing.T) {
-	packed, err := publication.Pack(
+	packed, err := packed.Pack(
 		model.Snapshot{
 			Version: model.SnapshotVersion,
 			Targets: []model.Target{

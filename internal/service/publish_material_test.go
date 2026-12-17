@@ -19,6 +19,7 @@ import (
 	"github.com/lamb-systems/dottie/internal/model"
 	"github.com/lamb-systems/dottie/internal/platform"
 	"github.com/lamb-systems/dottie/internal/publication"
+	"github.com/lamb-systems/dottie/internal/publication/packed"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
 	"github.com/lamb-systems/dottie/internal/state"
 )
@@ -848,7 +849,7 @@ func TestPublishMaterialGenesisCommitsFloorAndRetiresAttempt(t *testing.T) {
 	ctx := context.Background()
 	fixture := newMaterialPublishFixture(t)
 	witness := fixture.witnessMaterialWrites(t)
-	packed, err := publication.Pack(fixture.snapshot)
+	packed, err := packed.Pack(fixture.snapshot)
 	require.NoError(t, err)
 	proposal, result := fixture.publish(t)
 
@@ -1056,7 +1057,7 @@ func TestPublishMaterialRefusesStaleProposal(t *testing.T) {
 	proposal := fixture.prepare(t)
 	view, err := fixture.transport.ReadView(ctx)
 	require.NoError(t, err)
-	packed, err := publication.Pack(fixture.snapshot)
+	packed, err := packed.Pack(fixture.snapshot)
 	require.NoError(t, err)
 	otherCandidate := materialTestCandidate(t, fixture.binding, [16]byte{0x30}, 0, nil, packed.Payload)
 	otherProposal, err := fixture.store.PrepareAttempt(ctx, otherCandidate, view, fixture.review)
@@ -1382,7 +1383,7 @@ func TestPublishMaterialRefusesLostFenceResolution(t *testing.T) {
 	_, err := fixture.coordinator.PublishMaterial(ctx, proposal, proposal.Confirmation)
 	requireMaterialRefusal(t, err, "submission", "submission_unresolved")
 
-	packed, err := publication.Pack(fixture.snapshot)
+	packed, err := packed.Pack(fixture.snapshot)
 	require.NoError(t, err)
 	competitor := materialTestCandidate(t, fixture.binding, [16]byte{0x40}, 0, nil, packed.Payload)
 	fixture.transport.installSnapshot(t, competitor.SnapshotRecord)

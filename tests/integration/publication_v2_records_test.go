@@ -9,6 +9,7 @@ import (
 
 	"github.com/lamb-systems/dottie/internal/model"
 	"github.com/lamb-systems/dottie/internal/publication"
+	"github.com/lamb-systems/dottie/internal/publication/packed"
 )
 
 func TestV2PublicationRecordsComposeWithPackAndFetchedPayloadUnpack(t *testing.T) {
@@ -47,7 +48,7 @@ func TestV2PublicationRecordsComposeWithPackAndFetchedPayloadUnpack(t *testing.T
 			},
 		},
 	}
-	packed, err := publication.Pack(snapshot)
+	packed, err := packed.Pack(snapshot)
 	require.NoError(t, err)
 	payload := packed.Payload
 	require.NotEmpty(t, payload)

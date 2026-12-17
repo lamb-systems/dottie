@@ -24,6 +24,7 @@ import (
 	"github.com/lamb-systems/dottie/internal/model"
 	"github.com/lamb-systems/dottie/internal/platform"
 	"github.com/lamb-systems/dottie/internal/publication"
+	"github.com/lamb-systems/dottie/internal/publication/packed"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
 	"github.com/lamb-systems/dottie/internal/remote/atproto"
 	"github.com/lamb-systems/dottie/internal/service"
@@ -282,7 +283,7 @@ func (fixture *syncTestFixture) seed(
 	snapshot model.Snapshot,
 ) (publicationstate.SnapshotBlock, publication.SnapshotRecord) {
 	t.Helper()
-	packed, err := publication.Pack(snapshot)
+	packed, err := packed.Pack(snapshot)
 	require.NoError(t, err)
 	block, record := syncTestRecord(t, fixture.binding, packed.Payload, 0, nil)
 	head := syncTestHead(t, fixture.binding, block, record)
@@ -298,7 +299,7 @@ func (fixture *syncTestFixture) seed(
 
 func (fixture *syncTestFixture) publishOnly(t *testing.T, snapshot model.Snapshot) {
 	t.Helper()
-	packed, err := publication.Pack(snapshot)
+	packed, err := packed.Pack(snapshot)
 	require.NoError(t, err)
 	block, record := syncTestRecord(t, fixture.binding, packed.Payload, 0, nil)
 	head := syncTestHead(t, fixture.binding, block, record)
@@ -315,7 +316,7 @@ func (fixture *syncTestFixture) advance(
 	snapshot model.Snapshot,
 ) (publicationstate.SnapshotBlock, publication.SnapshotRecord) {
 	t.Helper()
-	packed, err := publication.Pack(snapshot)
+	packed, err := packed.Pack(snapshot)
 	require.NoError(t, err)
 	parentCID, err := publication.RecordCID(fixture.terminal(t))
 	require.NoError(t, err)
@@ -333,7 +334,7 @@ func (fixture *syncTestFixture) advance(
 func (fixture *syncTestFixture) rewriteProvider(t *testing.T, snapshot model.Snapshot) publicationstate.SnapshotBlock {
 	t.Helper()
 	floor := fixture.readFloor(t)
-	packed, err := publication.Pack(snapshot)
+	packed, err := packed.Pack(snapshot)
 	require.NoError(t, err)
 	block, record := syncTestRecord(t, fixture.binding, packed.Payload, 1, floor.RecordCID)
 	head := syncTestHead(t, fixture.binding, block, record)

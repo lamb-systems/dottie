@@ -1,4 +1,4 @@
-package publication
+package packed
 
 import (
 	"archive/tar"
@@ -553,7 +553,7 @@ var publishedSizes = map[string]struct {
 }
 
 func TestNeovimFixtureRoundTripAndSizeMeasurement(t *testing.T) {
-	root := filepath.Join("..", "..", "tests", "testdata", "neovim")
+	root := filepath.Join("..", "..", "..", "tests", "testdata", "neovim")
 	fixture := snapshotFromTree(t, "neovim", root)
 	blob, err := Pack(fixture)
 	requireNoError(t, err)

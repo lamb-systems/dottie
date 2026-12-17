@@ -10,6 +10,7 @@ import (
 
 	"github.com/lamb-systems/dottie/internal/model"
 	"github.com/lamb-systems/dottie/internal/publication"
+	"github.com/lamb-systems/dottie/internal/publication/packed"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
 )
 
@@ -69,7 +70,7 @@ func (fixture *publicationAcceptFixture) append(t *testing.T, content string) pu
 			},
 		},
 	}
-	packed, err := publication.Pack(snapshot)
+	packed, err := packed.Pack(snapshot)
 	require.NoError(t, err)
 	blobCID, err := publication.RawPayloadCID(packed.Payload)
 	require.NoError(t, err)

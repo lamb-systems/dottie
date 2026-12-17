@@ -12,6 +12,7 @@ import (
 	"github.com/lamb-systems/dottie/internal/config"
 	"github.com/lamb-systems/dottie/internal/model"
 	"github.com/lamb-systems/dottie/internal/publication"
+	"github.com/lamb-systems/dottie/internal/publication/packed"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
 	"github.com/lamb-systems/dottie/internal/service"
 )
@@ -173,7 +174,7 @@ func TestPullRefusesAConfiguredTargetThePositionPublishedAtAnotherRoot(t *testin
 			},
 		}},
 	}
-	packed, err := publication.Pack(snapshot)
+	packed, err := packed.Pack(snapshot)
 	require.NoError(t, err)
 	cid, err := publication.RawPayloadCID(packed.Payload)
 	require.NoError(t, err)

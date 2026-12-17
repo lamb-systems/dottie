@@ -26,6 +26,7 @@ import (
 
 	"github.com/lamb-systems/dottie/internal/model"
 	"github.com/lamb-systems/dottie/internal/publication"
+	"github.com/lamb-systems/dottie/internal/publication/packed"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
 	"github.com/lamb-systems/dottie/internal/remote/atproto"
 	"github.com/lamb-systems/dottie/internal/remote/atproto/atprototest"
@@ -723,7 +724,7 @@ func TestMaterialATProtoGenesisPublishesThroughCoordinator(t *testing.T) {
 		fixture.repository.record(atproto.RecordKey{Collection: publication.HeadNSID, RKey: materialHeadKey}),
 	)
 	require.True(t, fixture.repository.blobRetrievable(proposalPackedBlob(proposal).CID))
-	packed, err := publication.Pack(fixture.snapshot)
+	packed, err := packed.Pack(fixture.snapshot)
 	require.NoError(t, err)
 	assert.Equal(t, packed.Payload, fixture.repository.blob(proposalPackedBlob(proposal).CID))
 
@@ -941,7 +942,7 @@ func TestMaterialATProtoRecordsProviderExposureOnRejectedBatch(t *testing.T) {
 	assert.Equal(t, result.Attempt.ID, attempt.ID)
 
 	assert.Equal(t, 1, fixture.repository.applyCount())
-	packed, packErr := publication.Pack(fixture.snapshot)
+	packed, packErr := packed.Pack(fixture.snapshot)
 	require.NoError(t, packErr)
 	assert.Equal(t, packed.Payload, fixture.repository.blob(proposalPackedBlob(proposal).CID))
 	assert.Empty(

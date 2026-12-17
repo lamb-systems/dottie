@@ -736,7 +736,7 @@ linters:
       # still reports.
       - linters: [ staticcheck ]
         text: 'SA1019:'
-        path: 'internal/remote/atproto/(dpop|dpop_test|atprototest/revision)\.go|internal/publication/packed_snapshot\.go'
+        path: 'internal/remote/atproto/(dpop|dpop_test|atprototest/revision)\.go|internal/publication/packed/packed_snapshot\.go'
 
 
       # --- musttag: production types that only a test marshals. ---

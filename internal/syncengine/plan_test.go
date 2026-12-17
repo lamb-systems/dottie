@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/lamb-systems/dottie/internal/publication"
+	"github.com/lamb-systems/dottie/internal/publication/packed"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -114,9 +114,9 @@ func TestBuildPreviewMapsActionsAndPackerSizes(t *testing.T) {
 		Targets: targets,
 		Entries: []model.Entry{localChanged, localCreated, remoteDownloaded, remoteCreated},
 	}
-	estimate, err := publication.Estimate(snapshot)
+	estimate, err := packed.Estimate(snapshot)
 	require.NoError(t, err)
-	packed, err := publication.Pack(snapshot)
+	packed, err := packed.Pack(snapshot)
 	require.NoError(t, err)
 	assert.Equal(t, estimate.PlaintextBytes, preview.TransferBytes, "transfer total follows packer accounting")
 	assert.Equal(
@@ -167,11 +167,11 @@ func TestBuildPreviewSeparatesTransferAndResultingSnapshotSizes(t *testing.T) {
 		Targets: targets,
 		Entries: []model.Entry{localChanged, localUnchanged},
 	}
-	transferEstimate, err := publication.Estimate(transferSnapshot)
+	transferEstimate, err := packed.Estimate(transferSnapshot)
 	require.NoError(t, err)
-	resultEstimate, err := publication.Estimate(resultSnapshot)
+	resultEstimate, err := packed.Estimate(resultSnapshot)
 	require.NoError(t, err)
-	packed, err := publication.Pack(resultSnapshot)
+	packed, err := packed.Pack(resultSnapshot)
 	require.NoError(t, err)
 	assert.Equal(t, transferEstimate.PlaintextBytes, preview.TransferBytes, "transfer bytes match packer accounting")
 	assert.Equal(
