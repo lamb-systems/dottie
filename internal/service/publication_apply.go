@@ -1228,21 +1228,27 @@ func observePublicationApplyEntry(
 }
 
 func publicationApplyUnsupportedMode(ctx context.Context, mode uint32) error {
-	failure := publicationApplyFailure(ctx, publicationApplyStagePlan, publicationApplyReasonModeUnsupported, nil)
-	var refused *publicationApplyError
-	if errors.As(failure, &refused) && refused.reason == publicationApplyReasonModeUnsupported {
-		refused.detail = fmt.Sprintf("mode %04o", mode)
-	}
-	return failure
+	return publicationApplyFailure(
+		ctx,
+		publicationApplyStagePlan,
+		publicationApplyReasonModeUnsupported,
+		nil,
+		func(failure *publicationApplyError) {
+			failure.detail = fmt.Sprintf("mode %04o", mode)
+		},
+	)
 }
 
 func publicationApplyConflictFailure(ctx context.Context, conflicts []PublicationApplyConflict) error {
-	failure := publicationApplyFailure(ctx, publicationApplyStagePlan, publicationApplyReasonPlanConflict, nil)
-	var refused *publicationApplyError
-	if errors.As(failure, &refused) && refused.reason == publicationApplyReasonPlanConflict {
-		refused.conflicts = publicationApplySortedConflicts(conflicts)
-	}
-	return failure
+	return publicationApplyFailure(
+		ctx,
+		publicationApplyStagePlan,
+		publicationApplyReasonPlanConflict,
+		nil,
+		func(failure *publicationApplyError) {
+			failure.conflicts = publicationApplySortedConflicts(conflicts)
+		},
+	)
 }
 
 func publicationApplySortedConflicts(conflicts []PublicationApplyConflict) []PublicationApplyConflict {
@@ -1284,6 +1290,7 @@ func publicationApplyFailure(
 	stage publicationReconciliationStage,
 	reason publicationReconciliationReason,
 	cause error,
+	decorate ...func(*publicationApplyError),
 ) error {
 	cancellation := error(nil)
 	if ctx != nil {
@@ -1301,7 +1308,13 @@ func publicationApplyFailure(
 	if cancellation != nil {
 		reason = publicationApplyReasonCanceled
 	}
-	return &publicationApplyError{stage: stage, reason: reason, cancellation: cancellation}
+	failure := &publicationApplyError{stage: stage, reason: reason, cancellation: cancellation}
+	if cancellation == nil {
+		for _, apply := range decorate {
+			apply(failure)
+		}
+	}
+	return failure
 }
 
 func applyPublicationMkdir(
