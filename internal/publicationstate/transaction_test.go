@@ -24,8 +24,8 @@ func TestAcceptRollbackLeavesAllRowsUnchangedAndRedactsSQLCanary(t *testing.T) {
 	_, err := store.RecordObservation(ctx, observation)
 	require.NoError(t, err)
 	proposal := prepareFirstUse(t, store, observation, f.payload)
-	before := readLogicalRows(t, store.conn)
-	_, err = store.conn.ExecContext(
+	before := readLogicalRows(t, store.db)
+	_, err = store.db.ExecContext(
 		ctx,
 		"CREATE TRIGGER abort_publication_event BEFORE INSERT ON accepted_events BEGIN SELECT RAISE(ABORT,'raw-canary-publication-event'); END",
 	)
@@ -45,9 +45,9 @@ func TestAcceptRollbackLeavesAllRowsUnchangedAndRedactsSQLCanary(t *testing.T) {
 		assert.NotContains(t, current.Error(), "raw-canary-publication-event")
 	}
 	require.NoError(t, errors.Unwrap(errors.Unwrap(acceptErr)))
-	after := readLogicalRows(t, store.conn)
+	after := readLogicalRows(t, store.db)
 	assert.Equal(t, before, after)
-	_, err = store.conn.ExecContext(ctx, "DROP TRIGGER abort_publication_event")
+	_, err = store.db.ExecContext(ctx, "DROP TRIGGER abort_publication_event")
 	require.NoError(t, err)
 	require.NoError(t, store.Close())
 	reopened, err := Open(directory, f.binding)
@@ -252,11 +252,11 @@ func TestOpenLockContentionRefusesWithoutWaiting(t *testing.T) {
 	require.ErrorIs(t, err, ErrLocked)
 }
 
-func readLogicalRows(t *testing.T, conn *sql.Conn) map[string]string {
+func readLogicalRows(t *testing.T, q queryer) map[string]string {
 	t.Helper()
 	rowsByTable := map[string]string{}
 	for _, table := range []string{"store_meta", "cache_records", "cache_observations", "accepted_records", "accepted_events", "active_floor"} {
-		rows, err := conn.QueryContext(context.Background(), "SELECT * FROM "+table+" ORDER BY 1")
+		rows, err := q.QueryContext(context.Background(), "SELECT * FROM "+table+" ORDER BY 1")
 		require.NoError(t, err)
 		columns, err := rows.Columns()
 		require.NoError(t, err)

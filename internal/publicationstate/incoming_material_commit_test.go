@@ -83,7 +83,7 @@ func TestAcceptMaterialCommitSucceededThenErrorReconcilesWithoutReopen(t *testin
 	require.True(t, present)
 	assert.Equal(t, uint64(1), loaded.Revision)
 	assert.False(t, store.needsReadback)
-	references := b8IncomingRows(t, ctx, store.conn)
+	references := b8IncomingRows(t, ctx, store.db)
 	require.Len(t, references, 1)
 	assert.Equal(t, []any{int64(loaded.Revision), loaded.RecordCID, testBlobCID(loaded)}, references[0])
 	material, err := store.ReadAcceptedMaterial(ctx, f.binding, loaded)
@@ -104,9 +104,9 @@ func TestAcceptMaterialCommitSucceededThenErrorReconcilesWithoutReopen(t *testin
 	require.NoError(t, err)
 	assert.Equal(t, loaded, noOp)
 	assert.Equal(t, rowsBefore, readAttemptLogicalRows(t, store))
-	assert.Equal(t, references, b8IncomingRows(t, ctx, store.conn))
-	assert.Equal(t, int64(1), b8Count(t, ctx, store.conn, "SELECT COUNT(*) FROM accepted_events"))
-	assert.Equal(t, int64(1), b8Count(t, ctx, store.conn, "SELECT COUNT(*) FROM payload_objects"))
+	assert.Equal(t, references, b8IncomingRows(t, ctx, store.db))
+	assert.Equal(t, int64(1), b8Count(t, ctx, store.db, "SELECT COUNT(*) FROM accepted_events"))
+	assert.Equal(t, int64(1), b8Count(t, ctx, store.db, "SELECT COUNT(*) FROM payload_objects"))
 }
 
 func TestAcceptMaterialCommitFailedWithoutCommitReconcilesWithoutReopen(t *testing.T) {

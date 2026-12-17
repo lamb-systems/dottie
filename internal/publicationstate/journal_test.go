@@ -66,7 +66,7 @@ func journalStoredPostimage(t *testing.T, journal *Journal, entry int64) (any, a
 	var digestValue, sizeValue any
 	require.NoError(
 		t,
-		journal.conn.QueryRowContext(context.Background(), "SELECT postimage_digest,postimage_size FROM journal WHERE entry=?", entry).
+		journal.db.QueryRowContext(context.Background(), "SELECT postimage_digest,postimage_size FROM journal WHERE entry=?", entry).
 			Scan(&digestValue, &sizeValue),
 	)
 	return digestValue, sizeValue
@@ -87,7 +87,7 @@ func journalStoredState(t *testing.T, journal *Journal, entry int64) (JournalSta
 	var stateValue, stageValue any
 	require.NoError(
 		t,
-		journal.conn.QueryRowContext(context.Background(), "SELECT state,stage FROM journal WHERE entry=?", entry).
+		journal.db.QueryRowContext(context.Background(), "SELECT state,stage FROM journal WHERE entry=?", entry).
 			Scan(&stateValue, &stageValue),
 	)
 	state, stateOK := rawText(stateValue)
@@ -100,7 +100,7 @@ func journalStoredState(t *testing.T, journal *Journal, entry int64) (JournalSta
 func journalStoredCount(t *testing.T, journal *Journal, table string) int64 {
 	t.Helper()
 	var value any
-	require.NoError(t, journal.conn.QueryRowContext(context.Background(), "SELECT count(*) FROM "+table).Scan(&value))
+	require.NoError(t, journal.db.QueryRowContext(context.Background(), "SELECT count(*) FROM "+table).Scan(&value))
 	count, ok := rawInt64(value)
 	require.True(t, ok)
 	return count
@@ -220,8 +220,8 @@ func TestJournalSchemaAndFileModes(t *testing.T) {
 	require.NoError(t, err)
 
 	var applicationIDValue, versionValue any
-	require.NoError(t, journal.conn.QueryRowContext(ctx, "PRAGMA application_id").Scan(&applicationIDValue))
-	require.NoError(t, journal.conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&versionValue))
+	require.NoError(t, journal.db.QueryRowContext(ctx, "PRAGMA application_id").Scan(&applicationIDValue))
+	require.NoError(t, journal.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&versionValue))
 	application, applicationOK := rawInt64(applicationIDValue)
 	require.True(t, applicationOK)
 	version, versionOK := rawInt64(versionValue)
@@ -253,7 +253,7 @@ func TestJournalSchemaAndFileModes(t *testing.T) {
 }
 
 func queryJournalObjects(ctx context.Context, journal *Journal) (map[string]string, error) {
-	rows, err := journal.conn.QueryContext(ctx, "SELECT name,type FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'")
+	rows, err := journal.db.QueryContext(ctx, "SELECT name,type FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'")
 	if err != nil {
 		return nil, err
 	}
@@ -533,7 +533,7 @@ func TestJournalDeleteResolutionLeavesUndecidableRowsIndeterminate(t *testing.T)
 func TestJournalEntryBoundRefusesBeforeWriting(t *testing.T) {
 	ctx := context.Background()
 	journal, _ := newJournal(t)
-	tx, err := journal.conn.BeginTx(ctx, nil)
+	tx, err := journal.db.testConn().BeginTx(ctx, nil)
 	require.NoError(t, err)
 	statement, err := tx.PrepareContext(
 		ctx,
@@ -660,7 +660,7 @@ func TestJournalBeginRefusesReusingCorruptBackup(t *testing.T) {
 
 	var sizeValue, dataValue any
 	truncated := preimage[:len(preimage)-4]
-	_, err = journal.conn.ExecContext(ctx, "UPDATE backups SET data=? WHERE digest=?", truncated, digest[:])
+	_, err = journal.db.ExecContext(ctx, "UPDATE backups SET data=? WHERE digest=?", truncated, digest[:])
 	require.NoError(t, err)
 	_, err = journal.BeginJournal(ctx, journalTestIntent(preimage, []byte("second replacement"), 4))
 	requireJournalError(t, err, ErrSchema, StageJournal, ReasonCorrupt)
@@ -668,7 +668,7 @@ func TestJournalBeginRefusesReusingCorruptBackup(t *testing.T) {
 	assert.Equal(t, int64(1), journalStoredCount(t, journal, "backups"))
 	require.NoError(
 		t,
-		journal.conn.QueryRowContext(ctx, "SELECT size,data FROM backups WHERE digest=?", digest[:]).
+		journal.db.QueryRowContext(ctx, "SELECT size,data FROM backups WHERE digest=?", digest[:]).
 			Scan(&sizeValue, &dataValue),
 	)
 	assert.Equal(t, int64(len(preimage)), sizeValue)
@@ -676,14 +676,14 @@ func TestJournalBeginRefusesReusingCorruptBackup(t *testing.T) {
 
 	corrupt := append([]byte(nil), preimage...)
 	corrupt[0] ^= 0xff
-	_, err = journal.conn.ExecContext(ctx, "UPDATE backups SET data=? WHERE digest=?", corrupt, digest[:])
+	_, err = journal.db.ExecContext(ctx, "UPDATE backups SET data=? WHERE digest=?", corrupt, digest[:])
 	require.NoError(t, err)
 	_, err = journal.BeginJournal(ctx, journalTestIntent(preimage, []byte("third replacement"), 4))
 	requireJournalError(t, err, ErrSchema, StageJournal, ReasonCorrupt)
 	assert.Equal(t, int64(1), journalStoredCount(t, journal, "journal"))
 	require.NoError(
 		t,
-		journal.conn.QueryRowContext(ctx, "SELECT size,data FROM backups WHERE digest=?", digest[:]).
+		journal.db.QueryRowContext(ctx, "SELECT size,data FROM backups WHERE digest=?", digest[:]).
 			Scan(&sizeValue, &dataValue),
 	)
 	assert.Equal(t, int64(len(preimage)), sizeValue)
@@ -714,7 +714,7 @@ func journalInsertRawEntry(
 ) int64 {
 	t.Helper()
 	vault := journalTestVault()
-	result, err := journal.conn.ExecContext(
+	result, err := journal.db.ExecContext(
 		ctx,
 		"INSERT INTO journal(entry,vault,operation,stage,state,destination_dir,destination_path,anchor_path,anchor_device,anchor_inode,preimage_digest,preimage_size,preimage_mode,postimage_digest,postimage_size,postimage_mode,backup_digest,seen_floor_revision,created,updated) VALUES (NULL,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		vault[:],
@@ -789,7 +789,7 @@ func TestJournalPersistsAnchorIdentity(t *testing.T) {
 	var pathValue, deviceValue, inodeValue any
 	require.NoError(
 		t,
-		journal.conn.QueryRowContext(ctx, "SELECT anchor_path,anchor_device,anchor_inode FROM journal WHERE entry=?", entry.Entry).
+		journal.db.QueryRowContext(ctx, "SELECT anchor_path,anchor_device,anchor_inode FROM journal WHERE entry=?", entry.Entry).
 			Scan(&pathValue, &deviceValue, &inodeValue),
 	)
 	assert.Equal(t, []byte(journalTestDirectory), pathValue)

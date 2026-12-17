@@ -3,6 +3,7 @@ package publicationstate
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -411,7 +412,7 @@ func TestStoreOriginUTF8AndStaleTokensRefuseWithoutWrites(t *testing.T) {
 	_, err = store.RecordObservation(ctx, wrongBackend)
 	require.ErrorIs(t, err, ErrInvalid)
 	var cached int
-	require.NoError(t, store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM cache_observations").Scan(&cached))
+	require.NoError(t, store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM cache_observations").Scan(&cached))
 	assert.Equal(t, 0, cached)
 	invalid := observation
 	invalid.SuppliedContext.Policy = &Policy{Revision: string([]byte{0x80}), Identity: []byte{1}, OwnerOnly: true}
@@ -570,4 +571,12 @@ func fixturePackedTarget() model.Target {
 		ID: "files", Source: model.SourceFiles, SourceVersion: model.SourceVersion,
 		Root: &model.FileRoot{Base: model.RootHome, Path: "config", Kind: model.SelectionDirectory},
 	}
+}
+
+func (f *sqliteFile) testConn() *sql.Conn {
+	return f.conn
+}
+
+func (f *sqliteFile) setTestConn(conn *sql.Conn) {
+	f.conn = conn
 }

@@ -297,7 +297,7 @@ func readAcceptedMaterialCapacityEvidence(
 	var catalogCount, catalogBytes int64
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT COUNT(*),COALESCE(SUM(size),0) FROM payload_objects").
+		store.db.QueryRowContext(ctx, "SELECT COUNT(*),COALESCE(SUM(size),0) FROM payload_objects").
 			Scan(&catalogCount, &catalogBytes),
 	)
 	require.Equal(t, int64(1), catalogCount)
@@ -306,7 +306,7 @@ func readAcceptedMaterialCapacityEvidence(
 	var catalogBasename string
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT blob_cid,size,basename FROM payload_objects").
+		store.db.QueryRowContext(ctx, "SELECT blob_cid,size,basename FROM payload_objects").
 			Scan(&catalogCID, &catalogSize, &catalogBasename),
 	)
 	require.Equal(t, testBlobCID(expectedFloor), catalogCID)
@@ -320,19 +320,19 @@ func readAcceptedMaterialCapacityEvidence(
 	var retainedReferences, attemptReferences, activeAttempts, attemptCount int64
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM retained_publications WHERE accepted_revision=?", int64(expectedFloor.Revision)).
+		store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM retained_publications WHERE accepted_revision=?", int64(expectedFloor.Revision)).
 			Scan(&retainedReferences),
 	)
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_payload_refs WHERE attempt_id=?", attemptID[:]).
+		store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_payload_refs WHERE attempt_id=?", attemptID[:]).
 			Scan(&attemptReferences),
 	)
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM active_publication_attempt").Scan(&activeAttempts),
+		store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM active_publication_attempt").Scan(&activeAttempts),
 	)
-	require.NoError(t, store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM publication_attempts").Scan(&attemptCount))
+	require.NoError(t, store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM publication_attempts").Scan(&attemptCount))
 	require.Equal(t, int64(1), retainedReferences)
 	require.Zero(t, attemptReferences)
 	require.Zero(t, activeAttempts)
@@ -383,9 +383,9 @@ func readAcceptedMaterialCapacityEvidence(
 func readAcceptedMaterialCapacityLimitBytes(t *testing.T, store *Store, attemptLimits AttemptLimits) ([]byte, []byte) {
 	t.Helper()
 	ctx := context.Background()
-	positionLimitBytes, err := readValueBounded(ctx, store.conn, "limits", 16384)
+	positionLimitBytes, err := readValueBounded(ctx, store.db, "limits", 16384)
 	require.NoError(t, err)
-	attemptLimitBytes, err := readValueBounded(ctx, store.conn, "attempt_limits", 16384)
+	attemptLimitBytes, err := readValueBounded(ctx, store.db, "attempt_limits", 16384)
 	require.NoError(t, err)
 	wantPositionLimitBytes, err := encodeLimits(DefaultLimits())
 	require.NoError(t, err)
@@ -409,7 +409,7 @@ func assertAcceptedMaterialCapacityPositiveInventory(
 	var objectCount, objectBytes int64
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT COUNT(*),COALESCE(SUM(size),0) FROM payload_objects").
+		store.db.QueryRowContext(ctx, "SELECT COUNT(*),COALESCE(SUM(size),0) FROM payload_objects").
 			Scan(&objectCount, &objectBytes),
 	)
 	assert.Equal(t, int64(2), objectCount)
@@ -417,7 +417,7 @@ func assertAcceptedMaterialCapacityPositiveInventory(
 	var matchingObjects int64
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM payload_objects WHERE blob_cid IN (?,?)", testBlobCID(floor), blobForCandidate(t, successorCandidate).CID).
+		store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM payload_objects WHERE blob_cid IN (?,?)", testBlobCID(floor), blobForCandidate(t, successorCandidate).CID).
 			Scan(&matchingObjects),
 	)
 	assert.Equal(t, int64(2), matchingObjects)
@@ -425,24 +425,24 @@ func assertAcceptedMaterialCapacityPositiveInventory(
 	var retainedReferences, baseAttemptReferences, successorAttemptReferences, activeAttempts, attemptCount int64
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM retained_publications WHERE accepted_revision=?", int64(floor.Revision)).
+		store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM retained_publications WHERE accepted_revision=?", int64(floor.Revision)).
 			Scan(&retainedReferences),
 	)
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_payload_refs WHERE attempt_id=?", baseAttemptID[:]).
+		store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_payload_refs WHERE attempt_id=?", baseAttemptID[:]).
 			Scan(&baseAttemptReferences),
 	)
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_payload_refs WHERE attempt_id=?", successorAttemptID[:]).
+		store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_payload_refs WHERE attempt_id=?", successorAttemptID[:]).
 			Scan(&successorAttemptReferences),
 	)
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM active_publication_attempt").Scan(&activeAttempts),
+		store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM active_publication_attempt").Scan(&activeAttempts),
 	)
-	require.NoError(t, store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM publication_attempts").Scan(&attemptCount))
+	require.NoError(t, store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM publication_attempts").Scan(&attemptCount))
 	assert.Equal(t, int64(1), retainedReferences)
 	assert.Zero(t, baseAttemptReferences)
 	assert.Equal(t, int64(1), successorAttemptReferences)

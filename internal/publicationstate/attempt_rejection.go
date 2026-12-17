@@ -15,10 +15,10 @@ func (s *Store) RejectAttempt(ctx context.Context, id [16]byte, expectedToken [3
 	if err := s.requireReadback(StageReject); err != nil {
 		return Attempt{}, err
 	}
-	if _, err := s.readState(ctx, s.conn, StageReject); err != nil {
+	if _, err := s.readState(ctx, s.db, StageReject); err != nil {
 		return Attempt{}, err
 	}
-	stored, err := s.loadStoredAttempt(ctx, s.conn, id, StageReject)
+	stored, err := s.loadStoredAttempt(ctx, s.db, id, StageReject)
 	if err != nil {
 		return Attempt{}, err
 	}

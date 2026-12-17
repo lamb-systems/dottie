@@ -52,7 +52,7 @@ func TestPublicationAttemptUploadCanRepeatBeforeSubmissionAfterReadbackAndRestar
 	var beforeCore []byte
 	require.NoError(
 		t,
-		reopened.conn.QueryRowContext(ctx, "SELECT core FROM publication_attempts WHERE attempt_id=?", attempt.ID[:]).
+		reopened.db.QueryRowContext(ctx, "SELECT core FROM publication_attempts WHERE attempt_id=?", attempt.ID[:]).
 			Scan(&beforeCore),
 	)
 	repeated, err := reopened.BeginUpload(
@@ -68,7 +68,7 @@ func TestPublicationAttemptUploadCanRepeatBeforeSubmissionAfterReadbackAndRestar
 	var afterCore []byte
 	require.NoError(
 		t,
-		reopened.conn.QueryRowContext(ctx, "SELECT core FROM publication_attempts WHERE attempt_id=?", attempt.ID[:]).
+		reopened.db.QueryRowContext(ctx, "SELECT core FROM publication_attempts WHERE attempt_id=?", attempt.ID[:]).
 			Scan(&afterCore),
 	)
 	assert.Equal(t, beforeCore, afterCore)
@@ -89,7 +89,7 @@ func TestPublicationAttemptUploadCanRepeatBeforeSubmissionAfterReadbackAndRestar
 	var eventCount int
 	require.NoError(
 		t,
-		reopened.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_events WHERE attempt_id=?", attempt.ID[:]).
+		reopened.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_events WHERE attempt_id=?", attempt.ID[:]).
 			Scan(&eventCount),
 	)
 	assert.Equal(t, 2, eventCount)

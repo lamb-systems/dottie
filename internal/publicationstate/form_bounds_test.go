@@ -52,7 +52,7 @@ func largeFileSetRecord(t *testing.T, f fileSetAttemptFixture) validatedRecord {
 
 func insertStoredRecord(t *testing.T, store *Store, table string, record validatedRecord) {
 	t.Helper()
-	_, err := store.conn.ExecContext(
+	_, err := store.db.ExecContext(
 		context.Background(),
 		"INSERT INTO "+table+"(cid,record_key,sequence,raw,logical_bytes) VALUES(?,?,?,?,?)",
 		record.ref.CID,
@@ -108,7 +108,7 @@ func seedFileSetAcceptedPosition(t *testing.T, store *Store, f fileSetAttemptFix
 	encodedFloor, err := encodeFloor(floor)
 	require.NoError(t, err)
 	stored := validatedRecord{ref: reference, raw: bytes.Clone(f.raw)}
-	_, err = store.conn.ExecContext(
+	_, err = store.db.ExecContext(
 		ctx,
 		"INSERT INTO accepted_records(cid,record_key,sequence,raw,logical_bytes) VALUES(?,?,?,?,?)",
 		reference.CID,
@@ -118,7 +118,7 @@ func seedFileSetAcceptedPosition(t *testing.T, store *Store, f fileSetAttemptFix
 		int64(recordLogicalBytes(stored)),
 	)
 	require.NoError(t, err)
-	_, err = store.conn.ExecContext(
+	_, err = store.db.ExecContext(
 		ctx,
 		"INSERT INTO accepted_events(revision,mode,reason,stop,old_floor,new_floor,body,digest,logical_bytes) VALUES(1,?,?,?,NULL,?,?,?,?)",
 		string(ModeFirstUse),
@@ -130,10 +130,10 @@ func seedFileSetAcceptedPosition(t *testing.T, store *Store, f fileSetAttemptFix
 		int64(eventLogicalBytes(body, eventDigest[:], nil, encodedFloor, string(ModeFirstUse), "", "first_use")),
 	)
 	require.NoError(t, err)
-	_, err = store.conn.ExecContext(ctx, "INSERT INTO active_floor(singleton,floor) VALUES(1,?)", encodedFloor)
+	_, err = store.db.ExecContext(ctx, "INSERT INTO active_floor(singleton,floor) VALUES(1,?)", encodedFloor)
 	require.NoError(t, err)
 	for _, key := range []string{"revision", "generation"} {
-		_, err = store.conn.ExecContext(ctx, "UPDATE store_meta SET value=? WHERE key=?", uint64Bytes(1), key)
+		_, err = store.db.ExecContext(ctx, "UPDATE store_meta SET value=? WHERE key=?", uint64Bytes(1), key)
 		require.NoError(t, err)
 	}
 	expected, err := decodeFloor(encodedFloor)
@@ -166,7 +166,7 @@ func TestFileSetAcceptedPositionLoadsAfterStoreReopen(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, present)
 	assert.Equal(t, expected, loaded)
-	state, err := reopened.readState(ctx, reopened.conn, StageLoad)
+	state, err := reopened.readState(ctx, reopened.db, StageLoad)
 	require.NoError(t, err)
 	require.NotNil(t, state.floor)
 	assert.Equal(t, expected, *state.floor)
@@ -198,7 +198,7 @@ func TestLargeFileSetRecordReadsThroughQueryAndVerify(t *testing.T) {
 	insertStoredRecord(t, store, "cache_records", record)
 
 	for _, table := range []string{"accepted_records", "cache_records"} {
-		stored, err := store.queryRecord(ctx, store.conn, table, record.ref.CID, StageLoad)
+		stored, err := store.queryRecord(ctx, store.db, table, record.ref.CID, StageLoad)
 		require.NoError(t, err, table)
 		verified, err := store.verifyStoredRecord(stored, StageLoad)
 		require.NoError(t, err, table)
@@ -218,7 +218,7 @@ func TestStoredRecordAboveFileSetCeilingIsRefusedBeforeFetch(t *testing.T) {
 	oversized.raw = make([]byte, publication.MaxFileSetRecordBytes+1)
 	insertStoredRecord(t, store, "accepted_records", oversized)
 
-	_, err := store.queryRecord(ctx, store.conn, "accepted_records", record.ref.CID, StageLoad)
+	_, err := store.queryRecord(ctx, store.db, "accepted_records", record.ref.CID, StageLoad)
 	requireErrorMetadata(t, err, ErrSchema, StageLoad, ReasonCorrupt)
 }
 
@@ -270,7 +270,7 @@ func TestPackedShapedRecordAbovePackedLimitIsRefused(t *testing.T) {
 	insertStoredRecord(t, store, "cache_records", packed)
 
 	for _, table := range []string{"accepted_records", "cache_records"} {
-		stored, err := store.queryRecord(ctx, store.conn, table, packed.ref.CID, StageLoad)
+		stored, err := store.queryRecord(ctx, store.db, table, packed.ref.CID, StageLoad)
 		require.NoError(t, err, table)
 		_, err = store.verifyStoredRecord(stored, StageLoad)
 		requireErrorMetadata(t, err, ErrSchema, StageLoad, ReasonCorrupt)
@@ -305,14 +305,14 @@ func TestVerifyAcceptedRecordsAuditsLargeFileSetReference(t *testing.T) {
 		t,
 		store.verifyAcceptedRecords(
 			ctx,
-			store.conn,
+			store.db,
 			map[string]bool{string(record.ref.CID): true},
 			StageLoad,
 		),
 	)
 	requireErrorMetadata(
 		t,
-		store.verifyAcceptedRecords(ctx, store.conn, map[string]bool{}, StageLoad),
+		store.verifyAcceptedRecords(ctx, store.db, map[string]bool{}, StageLoad),
 		ErrSchema,
 		StageLoad,
 		ReasonCorrupt,
@@ -354,7 +354,7 @@ func TestLargeFileSetRecordReusesAcrossCapacityAndInsert(t *testing.T) {
 
 	exact, _ := newStore(t, fixture{t: t, binding: f.binding}, limits)
 	t.Cleanup(func() { assert.NoError(t, exact.Close()) })
-	exactTx, err := exact.conn.BeginTx(ctx, nil)
+	exactTx, err := exact.db.testConn().BeginTx(ctx, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = exactTx.Rollback() })
 	require.NoError(
@@ -371,7 +371,7 @@ func TestLargeFileSetRecordReusesAcrossCapacityAndInsert(t *testing.T) {
 	var count, storedBytes int64
 	require.NoError(
 		t,
-		exact.conn.QueryRowContext(
+		exact.db.QueryRowContext(
 			ctx,
 			"SELECT COUNT(*),COALESCE(SUM(logical_bytes),0) FROM accepted_records",
 		).Scan(&count, &storedBytes),
@@ -382,7 +382,7 @@ func TestLargeFileSetRecordReusesAcrossCapacityAndInsert(t *testing.T) {
 	limits.AcceptedLogicalBytes = logical - 1
 	over, _ := newStore(t, fixture{t: t, binding: f.binding}, limits)
 	t.Cleanup(func() { assert.NoError(t, over.Close()) })
-	overTx, err := over.conn.BeginTx(ctx, nil)
+	overTx, err := over.db.testConn().BeginTx(ctx, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = overTx.Rollback() })
 	requireErrorMetadata(

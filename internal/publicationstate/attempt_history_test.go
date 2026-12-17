@@ -38,7 +38,7 @@ func TestAttemptHistoryLoweredPageBytesKeepsByIDConflictReadAvailable(t *testing
 	var roleCount int
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_evidence WHERE attempt_id=?", attempt.ID[:]).
+		store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_evidence WHERE attempt_id=?", attempt.ID[:]).
 			Scan(&roleCount),
 	)
 	assert.Equal(t, 3, roleCount)
@@ -49,13 +49,13 @@ func TestAttemptHistoryLoweredPageBytesKeepsByIDConflictReadAvailable(t *testing
 	var evidenceBytes int64
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT COALESCE(SUM(length(body)+32),0) FROM attempt_evidence WHERE attempt_id=?", attempt.ID[:]).
+		store.db.QueryRowContext(ctx, "SELECT COALESCE(SUM(length(body)+32),0) FROM attempt_evidence WHERE attempt_id=?", attempt.ID[:]).
 			Scan(&evidenceBytes),
 	)
 	var submissionBody []byte
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT body FROM attempt_events WHERE attempt_id=? AND kind='may-have-submitted'", attempt.ID[:]).
+		store.db.QueryRowContext(ctx, "SELECT body FROM attempt_events WHERE attempt_id=? AND kind='may-have-submitted'", attempt.ID[:]).
 			Scan(&submissionBody),
 	)
 	var submissionEvent attemptEventWire

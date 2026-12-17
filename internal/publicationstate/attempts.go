@@ -46,11 +46,11 @@ func (s *Store) PrepareAttempt(
 	if err := s.checkAttemptLifecycleMinimum(StageAttempt); err != nil {
 		return AttemptProposal{}, err
 	}
-	state, err := s.readState(ctx, s.conn, StageAttempt)
+	state, err := s.readState(ctx, s.db, StageAttempt)
 	if err != nil {
 		return AttemptProposal{}, err
 	}
-	activeID, activeDigest, active, err := s.currentActiveAttempt(ctx, s.conn, StageAttempt)
+	activeID, activeDigest, active, err := s.currentActiveAttempt(ctx, s.db, StageAttempt)
 	if err != nil {
 		return AttemptProposal{}, err
 	}
@@ -67,13 +67,13 @@ func (s *Store) PrepareAttempt(
 	if err := s.checkAttemptAdmissionFeasibility(validated, StageAttempt); err != nil {
 		return AttemptProposal{}, err
 	}
-	if err := s.checkAttemptAdmissionCapacity(ctx, s.conn); err != nil {
+	if err := s.checkAttemptAdmissionCapacity(ctx, s.db); err != nil {
 		return AttemptProposal{}, err
 	}
 	if err := s.checkCandidatePayloadCapacity(ctx, validated, false); err != nil {
 		return AttemptProposal{}, classified(ErrLimit, StageAttempt, ReasonCapacity)
 	}
-	if err := s.checkUnusedAttemptID(ctx, s.conn, validated.id, StageAttempt); err != nil {
+	if err := s.checkUnusedAttemptID(ctx, s.db, validated.id, StageAttempt); err != nil {
 		return AttemptProposal{}, err
 	}
 	token, err := makeAttemptToken(
@@ -149,11 +149,11 @@ func (s *Store) CreateAttempt(
 	if err := s.checkAttemptLifecycleMinimum(StageAttempt); err != nil {
 		return Attempt{}, err
 	}
-	state, err := s.readState(ctx, s.conn, StageAttempt)
+	state, err := s.readState(ctx, s.db, StageAttempt)
 	if err != nil {
 		return Attempt{}, err
 	}
-	activeID, activeDigest, active, err := s.currentActiveAttempt(ctx, s.conn, StageAttempt)
+	activeID, activeDigest, active, err := s.currentActiveAttempt(ctx, s.db, StageAttempt)
 	if err != nil {
 		return Attempt{}, err
 	}
@@ -170,10 +170,10 @@ func (s *Store) CreateAttempt(
 	if err := s.checkAttemptAdmissionFeasibility(validated, StageAttempt); err != nil {
 		return Attempt{}, err
 	}
-	if err := s.checkAttemptAdmissionCapacity(ctx, s.conn); err != nil {
+	if err := s.checkAttemptAdmissionCapacity(ctx, s.db); err != nil {
 		return Attempt{}, err
 	}
-	if err := s.checkUnusedAttemptID(ctx, s.conn, validated.id, StageAttempt); err != nil {
+	if err := s.checkUnusedAttemptID(ctx, s.db, validated.id, StageAttempt); err != nil {
 		return Attempt{}, err
 	}
 	token, err := makeAttemptToken(
@@ -471,7 +471,7 @@ func (s *Store) checkCandidatePayloadCapacity(
 		}
 		return s.ensurePayloadDirectory()
 	}
-	return s.checkPayloadBatchCapacity(ctx, s.conn, batch, createDirectory)
+	return s.checkPayloadBatchCapacity(ctx, s.db, batch, createDirectory)
 }
 
 func candidateDigest(
@@ -769,11 +769,11 @@ func (s *Store) ActiveAttempt(ctx context.Context) (Attempt, bool, error) {
 	if err := s.checkContext(ctx, StageAttempt); err != nil {
 		return Attempt{}, false, err
 	}
-	if _, err := s.readState(ctx, s.conn, StageAttempt); err != nil {
+	if _, err := s.readState(ctx, s.db, StageAttempt); err != nil {
 		return Attempt{}, false, err
 	}
 	var idLengthValue any
-	err := s.conn.QueryRowContext(ctx, "SELECT length(attempt_id) FROM active_publication_attempt WHERE singleton=1").
+	err := s.db.QueryRowContext(ctx, "SELECT length(attempt_id) FROM active_publication_attempt WHERE singleton=1").
 		Scan(&idLengthValue)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Attempt{}, false, nil
@@ -786,7 +786,7 @@ func (s *Store) ActiveAttempt(ctx context.Context) (Attempt, bool, error) {
 		return Attempt{}, false, classified(ErrSchema, StageAttempt, ReasonCorrupt)
 	}
 	var id any
-	if err := s.conn.QueryRowContext(ctx, "SELECT attempt_id FROM active_publication_attempt WHERE singleton=1").
+	if err := s.db.QueryRowContext(ctx, "SELECT attempt_id FROM active_publication_attempt WHERE singleton=1").
 		Scan(&id); err != nil {
 		return Attempt{}, false, storageFailure(ctx, StageAttempt, err)
 	}
@@ -796,7 +796,7 @@ func (s *Store) ActiveAttempt(ctx context.Context) (Attempt, bool, error) {
 	}
 	var attemptID [16]byte
 	copy(attemptID[:], bytesID)
-	attempt, err := s.loadStoredAttempt(ctx, s.conn, attemptID, StageAttempt)
+	attempt, err := s.loadStoredAttempt(ctx, s.db, attemptID, StageAttempt)
 	if err != nil {
 		return Attempt{}, false, err
 	}
@@ -818,10 +818,10 @@ func (s *Store) LoadAttempt(ctx context.Context, id [16]byte) (Attempt, error) {
 	if err := s.checkContext(ctx, StageAttempt); err != nil {
 		return Attempt{}, err
 	}
-	if _, err := s.readState(ctx, s.conn, StageAttempt); err != nil {
+	if _, err := s.readState(ctx, s.db, StageAttempt); err != nil {
 		return Attempt{}, err
 	}
-	stored, err := s.loadStoredAttempt(ctx, s.conn, id, StageAttempt)
+	stored, err := s.loadStoredAttempt(ctx, s.db, id, StageAttempt)
 	if err != nil {
 		return Attempt{}, err
 	}
@@ -846,13 +846,13 @@ func (s *Store) AttemptHistory(ctx context.Context, cursor [16]byte, limit uint3
 	if limit == 0 || limit > s.attemptLimits.HistoryPageEntries {
 		return AttemptPage{}, classified(ErrInvalid, StageHistory, ReasonLimits)
 	}
-	if _, err := s.readState(ctx, s.conn, StageHistory); err != nil {
+	if _, err := s.readState(ctx, s.db, StageHistory); err != nil {
 		return AttemptPage{}, err
 	}
 	var afterOrder int64
 	if !allZero(cursor[:]) {
 		var value any
-		if err := s.conn.QueryRowContext(ctx, "SELECT created_order FROM publication_attempts WHERE attempt_id=?", cursor[:]).
+		if err := s.db.QueryRowContext(ctx, "SELECT created_order FROM publication_attempts WHERE attempt_id=?", cursor[:]).
 			Scan(&value); err != nil {
 			return AttemptPage{}, classified(ErrInvalid, StageHistory, ReasonRecordSet)
 		}
@@ -862,7 +862,7 @@ func (s *Store) AttemptHistory(ctx context.Context, cursor [16]byte, limit uint3
 			return AttemptPage{}, classified(ErrSchema, StageHistory, ReasonCorrupt)
 		}
 	}
-	rows, err := s.conn.QueryContext(
+	rows, err := s.db.QueryContext(
 		ctx,
 		"SELECT substr(attempt_id,1,17),length(attempt_id),created_order FROM publication_attempts WHERE created_order>? ORDER BY created_order,attempt_id LIMIT ?",
 		afterOrder,
@@ -891,7 +891,7 @@ func (s *Store) AttemptHistory(ctx context.Context, cursor [16]byte, limit uint3
 		}
 		var attemptID [16]byte
 		copy(attemptID[:], id)
-		stored, err := s.loadStoredAttempt(ctx, s.conn, attemptID, StageHistory)
+		stored, err := s.loadStoredAttempt(ctx, s.db, attemptID, StageHistory)
 		if err != nil {
 			return AttemptPage{}, err
 		}
@@ -908,7 +908,7 @@ func (s *Store) AttemptHistory(ctx context.Context, cursor [16]byte, limit uint3
 		if err != nil || uint64(len(encoded)) > s.attemptLimits.HistoryPageBytes {
 			return AttemptPage{}, classified(ErrLimit, StageHistory, ReasonCapacity)
 		}
-		evidenceRows, err := s.conn.QueryContext(
+		evidenceRows, err := s.db.QueryContext(
 			ctx,
 			"SELECT role,body FROM attempt_evidence WHERE attempt_id=? ORDER BY role",
 			attemptID[:],
@@ -944,14 +944,14 @@ func (s *Store) AttemptHistory(ctx context.Context, cursor [16]byte, limit uint3
 			return AttemptPage{}, storageFailure(ctx, StageHistory, err)
 		}
 		var dispatchLengthValue any
-		if err := s.conn.QueryRowContext(ctx, "SELECT length(body) FROM attempt_events WHERE attempt_id=? AND kind='may-have-submitted'", attemptID[:]).
+		if err := s.db.QueryRowContext(ctx, "SELECT length(body) FROM attempt_events WHERE attempt_id=? AND kind='may-have-submitted'", attemptID[:]).
 			Scan(&dispatchLengthValue); err == nil {
 			dispatchLength, ok := rawInt64(dispatchLengthValue)
 			if !ok || dispatchLength <= 0 || uint64(dispatchLength) > s.attemptLimits.EventBytes {
 				return AttemptPage{}, classified(ErrSchema, StageHistory, ReasonCorrupt)
 			}
 			var dispatchValue any
-			if err := s.conn.QueryRowContext(ctx, "SELECT body FROM attempt_events WHERE attempt_id=? AND kind='may-have-submitted'", attemptID[:]).
+			if err := s.db.QueryRowContext(ctx, "SELECT body FROM attempt_events WHERE attempt_id=? AND kind='may-have-submitted'", attemptID[:]).
 				Scan(&dispatchValue); err != nil {
 				return AttemptPage{}, storageFailure(ctx, StageHistory, err)
 			}
@@ -995,10 +995,10 @@ func (s *Store) ReadCandidate(ctx context.Context, id [16]byte) (CandidateMateri
 	if err := s.checkContext(ctx, StageCustody); err != nil {
 		return CandidateMaterial{}, err
 	}
-	if _, err := s.readState(ctx, s.conn, StageCustody); err != nil {
+	if _, err := s.readState(ctx, s.db, StageCustody); err != nil {
 		return CandidateMaterial{}, err
 	}
-	stored, err := s.loadStoredAttempt(ctx, s.conn, id, StageCustody)
+	stored, err := s.loadStoredAttempt(ctx, s.db, id, StageCustody)
 	if err != nil {
 		return CandidateMaterial{}, err
 	}

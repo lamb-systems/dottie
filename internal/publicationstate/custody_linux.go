@@ -79,7 +79,7 @@ func (s *Store) openPayloadDirectoryForRead() error {
 		return s.validatePinnedPayloadDirectory()
 	}
 	fd, err := unix.Openat(
-		s.rootFD,
+		s.db.RootFD(),
 		payloadDirectoryName,
 		unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK,
 		0,
@@ -105,13 +105,13 @@ func (s *Store) ensurePayloadDirectory() error {
 		return s.validatePinnedPayloadDirectory()
 	}
 	created := false
-	if err := unix.Mkdirat(s.rootFD, payloadDirectoryName, 0o700); err == nil {
+	if err := unix.Mkdirat(s.db.RootFD(), payloadDirectoryName, 0o700); err == nil {
 		created = true
 	} else if !errors.Is(err, unix.EEXIST) {
 		return err
 	}
 	fd, err := unix.Openat(
-		s.rootFD,
+		s.db.RootFD(),
 		payloadDirectoryName,
 		unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK,
 		0,
@@ -137,7 +137,7 @@ func (s *Store) ensurePayloadDirectory() error {
 		_ = unix.Close(fd)
 		return errors.New("unsafe payload directory")
 	}
-	if err := s.syncCustodyFD(s.rootFD); err != nil {
+	if err := s.syncCustodyFD(s.db.RootFD()); err != nil {
 		_ = unix.Close(fd)
 		return err
 	}
@@ -155,7 +155,7 @@ func (s *Store) validatePinnedPayloadDirectory() error {
 		return errors.New("unsafe payload directory")
 	}
 	var named unix.Stat_t
-	if err := unix.Fstatat(s.rootFD, payloadDirectoryName, &named, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+	if err := unix.Fstatat(s.db.RootFD(), payloadDirectoryName, &named, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 		return err
 	}
 	if named.Dev != stat.Dev || named.Ino != stat.Ino {
@@ -310,7 +310,7 @@ func (s *Store) writeAnonymousPayload(
 	if err := s.syncCustodyFD(s.payloadFD); err != nil {
 		return err
 	}
-	if err := s.syncCustodyFD(s.rootFD); err != nil {
+	if err := s.syncCustodyFD(s.db.RootFD()); err != nil {
 		return err
 	}
 	if _, err := readCustodyPayloadFD(fd, blob, form); err != nil {
@@ -358,7 +358,7 @@ func (s *Store) syncPayloadOwnership(
 	if err := s.syncCustodyFD(s.payloadFD); err != nil {
 		return nil, err
 	}
-	if err := s.syncCustodyFD(s.rootFD); err != nil {
+	if err := s.syncCustodyFD(s.db.RootFD()); err != nil {
 		return nil, err
 	}
 	return data, nil
@@ -376,7 +376,7 @@ func (s *Store) inventoryPayloads() (map[string]uint64, uint64, error) {
 		return nil, 0, err
 	}
 	dup, err := unix.Openat(
-		s.rootFD,
+		s.db.RootFD(),
 		payloadDirectoryName,
 		unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK,
 		0,
@@ -447,7 +447,7 @@ func (s *Store) checkPayloadBatchCapacity(
 ) error {
 	if s.payloadFD < 0 && !createDirectory {
 		fd, openErr := unix.Openat(
-			s.rootFD,
+			s.db.RootFD(),
 			payloadDirectoryName,
 			unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK,
 			0,
@@ -605,7 +605,7 @@ func (s *Store) persistCandidatePayloads(
 			}
 			name, _, err := s.persistPayloadObject(
 				ctx,
-				s.conn,
+				s.db,
 				entry.content,
 				reference,
 				payloadBasename(entry.content),
@@ -621,7 +621,7 @@ func (s *Store) persistCandidatePayloads(
 		}
 		name, _, err := s.persistPayload(
 			ctx,
-			s.conn,
+			s.db,
 			segment.payload,
 			segment.blob,
 			payloadBasename(segment.payload),

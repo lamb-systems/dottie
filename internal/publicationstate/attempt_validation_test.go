@@ -73,7 +73,7 @@ func TestPublicationAttemptAdmissionRejectsMalformedJoinsWithoutCustodyMutation(
 			var attempts int
 			require.NoError(
 				t,
-				store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM publication_attempts").Scan(&attempts),
+				store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM publication_attempts").Scan(&attempts),
 			)
 			assert.Equal(t, 0, attempts)
 			_, statErr := os.Stat(filepath.Join(directory, payloadDirectoryName))

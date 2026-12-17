@@ -143,7 +143,7 @@ func TestReadBindingAcceptsLegacyFiveFieldRowAndRejectsCorruptLayout(t *testing.
 	require.NoError(t, err)
 	legacy := []byte(`{"accountDid":"` + layoutBindingDID + `","backend":"public-repo","repository":"at://` +
 		layoutBindingDID + `","vault":"` + layoutBindingVaultB64 + `","profile":"` + layoutBindingProfile + `"}`)
-	_, err = store.conn.ExecContext(context.Background(), "UPDATE store_meta SET value=? WHERE key='binding'", legacy)
+	_, err = store.db.ExecContext(context.Background(), "UPDATE store_meta SET value=? WHERE key='binding'", legacy)
 	require.NoError(t, err)
 	require.NoError(t, store.Close())
 
@@ -162,7 +162,7 @@ func TestReadBindingAcceptsLegacyFiveFieldRowAndRejectsCorruptLayout(t *testing.
 			1,
 		),
 	)
-	_, err = store.conn.ExecContext(context.Background(), "UPDATE store_meta SET value=? WHERE key='binding'", corrupt)
+	_, err = store.db.ExecContext(context.Background(), "UPDATE store_meta SET value=? WHERE key='binding'", corrupt)
 	require.NoError(t, err)
 	require.NoError(t, store.Close())
 
@@ -283,7 +283,7 @@ func TestReadBindingRejectsNonCanonicalLayoutFields(t *testing.T) {
 			require.NoError(t, os.Chmod(directory, 0o700))
 			store, err := Open(directory, extra)
 			require.NoError(t, err)
-			_, err = store.conn.ExecContext(
+			_, err = store.db.ExecContext(
 				context.Background(),
 				"UPDATE store_meta SET value=? WHERE key='binding'",
 				corrupt,

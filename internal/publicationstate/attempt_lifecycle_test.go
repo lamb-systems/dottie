@@ -80,10 +80,10 @@ func TestPublicationAttemptDispatchResolveFinalizeAndRetain(t *testing.T) {
 	assert.False(t, present)
 	assert.Equal(t, Attempt{}, active)
 	var retained int
-	require.NoError(t, store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM retained_publications").Scan(&retained))
+	require.NoError(t, store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM retained_publications").Scan(&retained))
 	assert.Equal(t, 1, retained)
 	var attemptRefs int
-	require.NoError(t, store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_payload_refs").Scan(&attemptRefs))
+	require.NoError(t, store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_payload_refs").Scan(&attemptRefs))
 	assert.Equal(t, 0, attemptRefs)
 	info, err := os.Stat(filepath.Join(directory, payloadDirectoryName, payloadBasename(f.payload)))
 	require.NoError(t, err)

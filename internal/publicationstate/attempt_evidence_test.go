@@ -245,7 +245,7 @@ func TestAttemptReadbackRejectsStoredSuffixBeyondLineageLimit(t *testing.T) {
 	lowerLimits.MaxLineageLinks = 1
 	encodedLimits, err := encodeLimits(lowerLimits)
 	require.NoError(t, err)
-	_, err = store.conn.ExecContext(ctx, "UPDATE store_meta SET value=? WHERE key='limits'", encodedLimits)
+	_, err = store.db.ExecContext(ctx, "UPDATE store_meta SET value=? WHERE key='limits'", encodedLimits)
 	require.NoError(t, err)
 	require.NoError(t, store.Close())
 	rejected, err := OpenWithLimits(directory, f.binding, lowerLimits)

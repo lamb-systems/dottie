@@ -17,7 +17,7 @@ func TestMissingAcceptedRecordRefusesLoadHistoryAndReopen(t *testing.T) {
 	proposal := prepareFirstUse(t, store, observation, f.payload)
 	floor, err := store.Accept(ctx, ModeFirstUse, proposal.StateToken, observation, f.payload, proposal.Confirmation)
 	require.NoError(t, err)
-	_, err = store.conn.ExecContext(ctx, "DELETE FROM accepted_records WHERE cid=?", floor.RecordCID)
+	_, err = store.db.ExecContext(ctx, "DELETE FROM accepted_records WHERE cid=?", floor.RecordCID)
 	require.NoError(t, err)
 	_, present, err := store.Load(ctx)
 	requireErrorMetadata(t, err, ErrSchema, StageLoad, ReasonCorrupt)
@@ -50,11 +50,11 @@ func TestTamperedEventAndFloorRefuseWithoutPartialHistory(t *testing.T) {
 			require.NoError(t, err)
 			switch name {
 			case "event":
-				_, err = store.conn.ExecContext(ctx, "UPDATE accepted_events SET body=? WHERE revision=1", []byte(`{}`))
+				_, err = store.db.ExecContext(ctx, "UPDATE accepted_events SET body=? WHERE revision=1", []byte(`{}`))
 			case "missing-event":
-				_, err = store.conn.ExecContext(ctx, "DELETE FROM accepted_events WHERE revision=1")
+				_, err = store.db.ExecContext(ctx, "DELETE FROM accepted_events WHERE revision=1")
 			default:
-				_, err = store.conn.ExecContext(ctx, "UPDATE active_floor SET floor=? WHERE singleton=1", []byte(`{}`))
+				_, err = store.db.ExecContext(ctx, "UPDATE active_floor SET floor=? WHERE singleton=1", []byte(`{}`))
 			}
 			require.NoError(t, err)
 			page, historyErr := store.History(ctx, 0, 10)

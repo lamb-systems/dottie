@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -198,13 +197,8 @@ func (e *JournalBlockedError) Unwrap() error {
 }
 
 type Journal struct {
-	mu        sync.Mutex
-	db        *sql.DB
-	conn      *sql.Conn
-	lock      *platform.Lock
+	db        *sqliteFile
 	directory string
-	rootFD    int
-	closed    bool
 }
 
 func ObservedJournalFile(data []byte) ObservedFile {
@@ -212,123 +206,57 @@ func ObservedJournalFile(data []byte) ObservedFile {
 }
 
 func OpenJournal(directory string) (*Journal, error) {
-	if !filepath.IsAbs(directory) || filepath.Clean(directory) != directory {
-		return nil, classified(ErrInvalid, StageJournalOpen, ReasonBinding)
+	file, err := openSQLiteFile(directory, sqliteFileConfig{
+		stage:        StageJournalOpen,
+		lockName:     journalLockName,
+		databaseName: journalDatabaseName,
+		preflight:    preflightJournalFiles,
+		probe:        probeJournalSchema,
+		validate: func(probe schemaProbe) error {
+			if !probe.initial && !probe.recognized {
+				if probe.legacy {
+					return classified(ErrSchema, StageJournalOpen, ReasonRebuildRequired)
+				}
+				return classified(ErrSchema, StageJournalOpen, ReasonSchema)
+			}
+			return nil
+		},
+		initialize: func(conn *sql.Conn, rootFD int, probe schemaProbe) error {
+			if probe.initial {
+				return initializeJournalSchema(context.Background(), conn, rootFD)
+			}
+			return checkJournalSchemaVersion(context.Background(), conn)
+		},
+	}, nil)
+	if err != nil {
+		return nil, err
 	}
-	if err := checkPrivateDirectory(directory); err != nil {
-		return nil, classified(ErrInvalid, StageJournalOpen, ReasonBinding)
-	}
-	journal := &Journal{directory: directory, rootFD: -1}
 	transferred := false
 	defer func() {
 		if !transferred {
-			_ = journal.Close()
+			_ = file.Close()
 		}
 	}()
-	rootFD, err := openStoreRoot(directory)
-	if err != nil {
-		return nil, classified(ErrInvalid, StageJournalOpen, ReasonBinding)
-	}
-	journal.rootFD = rootFD
-	if err := preflightJournalFiles(directory); err != nil {
-		return nil, classified(ErrInvalid, StageJournalOpen, ReasonBinding)
-	}
-	lock, err := platform.LockFile(filepath.Join(directory, journalLockName))
-	if err != nil {
-		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
-			return nil, classified(ErrLocked, StageJournalOpen, ReasonLocked)
-		}
-		return nil, classified(ErrStorage, StageJournalOpen, ReasonIO)
-	}
-	journal.lock = lock
-	if err := preflightJournalFiles(directory); err != nil {
-		return nil, classified(ErrInvalid, StageJournalOpen, ReasonBinding)
-	}
-	databasePath := filepath.Join(directory, journalDatabaseName)
-	created, err := createDatabaseFile(databasePath)
-	if err != nil {
-		return nil, classified(ErrStorage, StageJournalOpen, ReasonIO)
-	}
-	if created {
-		if err := unix.Fsync(journal.rootFD); err != nil {
-			return nil, classified(ErrStorage, StageJournalOpen, ReasonIO)
-		}
-	}
-	probe, err := probeJournalSchema(databasePath)
-	if err != nil {
-		if _, ok := errors.AsType[*Error](err); ok {
-			return nil, err
-		}
-		return nil, storageFailure(context.Background(), StageJournalOpen, err)
-	}
-	if !probe.initial && !probe.recognized {
-		if probe.legacy {
-			return nil, classified(ErrSchema, StageJournalOpen, ReasonRebuildRequired)
-		}
-		return nil, classified(ErrSchema, StageJournalOpen, ReasonSchema)
-	}
-	db, err := sql.Open("sqlite", dbDSN(databasePath, false))
-	if err != nil {
-		return nil, classified(ErrStorage, StageJournalOpen, ReasonIO)
-	}
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-	journal.db = db
-	conn, err := db.Conn(context.Background())
-	if err != nil {
-		return nil, classified(ErrStorage, StageJournalOpen, ReasonIO)
-	}
-	journal.conn = conn
-	if err := configureConnection(context.Background(), conn); err != nil {
-		return nil, classified(ErrStorage, StageJournalOpen, ReasonIO)
-	}
-	if probe.initial {
-		if err := initializeJournalSchema(context.Background(), conn, journal.rootFD); err != nil {
-			return nil, schemaOrStorageError(context.Background(), StageJournalOpen, err)
-		}
-	} else if err := checkJournalSchemaVersion(context.Background(), conn); err != nil {
-		return nil, schemaOrStorageError(context.Background(), StageJournalOpen, err)
-	}
-	if created {
-		if err := os.Chmod(databasePath, 0o600); err != nil {
+	if file.Created() {
+		if err := os.Chmod(filepath.Join(directory, journalDatabaseName), 0o600); err != nil {
 			return nil, classified(ErrStorage, StageJournalOpen, ReasonIO)
 		}
 	}
 	if err := secureJournalSidecars(directory); err != nil {
 		return nil, classified(ErrStorage, StageJournalOpen, ReasonIO)
 	}
-	if err := unix.Fsync(journal.rootFD); err != nil {
+	if err := file.SyncRoot(); err != nil {
 		return nil, classified(ErrStorage, StageJournalOpen, ReasonIO)
 	}
 	if err := preflightJournalFiles(directory); err != nil {
 		return nil, classified(ErrInvalid, StageJournalOpen, ReasonBinding)
 	}
 	transferred = true
-	return journal, nil
+	return &Journal{db: file, directory: directory}, nil
 }
 
 func (j *Journal) Close() error {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if j.closed {
-		return nil
-	}
-	j.closed = true
-	var failed bool
-	if j.conn != nil && j.conn.Close() != nil {
-		failed = true
-	}
 	if j.db != nil && j.db.Close() != nil {
-		failed = true
-	}
-	if j.lock != nil && j.lock.Close() != nil {
-		failed = true
-	}
-	if j.rootFD >= 0 && unix.Close(j.rootFD) != nil {
-		failed = true
-	}
-	j.rootFD = -1
-	if failed {
 		return classified(ErrStorage, StageJournal, ReasonIO)
 	}
 	return nil
@@ -409,44 +337,11 @@ func LiveJournalRows(directory string) (int64, error) {
 }
 
 func (j *Journal) checkContext(ctx context.Context, stage Stage) error {
-	if err := ctx.Err(); err != nil {
-		return canceled(stage, err)
-	}
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if j.closed {
-		return classified(ErrClosed, stage, ReasonClosed)
-	}
-	return nil
+	return j.db.CheckContext(ctx, stage)
 }
 
 func (j *Journal) withTx(ctx context.Context, stage Stage, fn func(*sql.Tx) error) error {
-	if err := j.checkContext(ctx, stage); err != nil {
-		return err
-	}
-	tx, err := j.conn.BeginTx(ctx, nil)
-	if err != nil {
-		return storageFailure(ctx, stage, err)
-	}
-	if err := fn(tx); err != nil {
-		_ = tx.Rollback()
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return canceled(stage, ctxErr)
-		}
-		if _, ok := errors.AsType[*Error](err); ok {
-			return err
-		}
-		return storageFailure(ctx, stage, err)
-	}
-	if err := ctx.Err(); err != nil {
-		_ = tx.Rollback()
-		return canceled(stage, err)
-	}
-	if err := tx.Commit(); err != nil {
-		_ = tx.Rollback()
-		return classified(ErrStorage, stage, ReasonCommitUnknown)
-	}
-	return nil
+	return j.db.WithTx(ctx, stage, fn)
 }
 
 func (j *Journal) BeginJournal(ctx context.Context, intent JournalIntent) (JournalEntry, error) {
@@ -596,7 +491,7 @@ func (j *Journal) CheckAdmission(ctx context.Context, floorRevision uint64) erro
 	if err := j.checkContext(ctx, StageJournal); err != nil {
 		return err
 	}
-	rows, err := j.conn.QueryContext(
+	rows, err := j.db.QueryContext(
 		ctx,
 		"SELECT entry,state,stage,seen_floor_revision FROM journal WHERE state IN (?,?,?) ORDER BY entry",
 		string(JournalStatePending),
@@ -776,7 +671,7 @@ func (j *Journal) BackupBytes(ctx context.Context, digest [32]byte) ([]byte, err
 		return nil, err
 	}
 	var sizeValue, lengthValue any
-	err := j.conn.QueryRowContext(ctx, "SELECT size,length(data) FROM backups WHERE digest=?", digest[:]).
+	err := j.db.QueryRowContext(ctx, "SELECT size,length(data) FROM backups WHERE digest=?", digest[:]).
 		Scan(&sizeValue, &lengthValue)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, classified(ErrInvalid, StageJournal, ReasonJournalBackup)
@@ -790,7 +685,7 @@ func (j *Journal) BackupBytes(ctx context.Context, digest [32]byte) ([]byte, err
 		return nil, classified(ErrSchema, StageJournal, ReasonCorrupt)
 	}
 	var dataValue any
-	if err := j.conn.QueryRowContext(ctx, "SELECT data FROM backups WHERE digest=?", digest[:]).
+	if err := j.db.QueryRowContext(ctx, "SELECT data FROM backups WHERE digest=?", digest[:]).
 		Scan(&dataValue); err != nil {
 		return nil, storageFailure(ctx, StageJournal, err)
 	}
@@ -808,7 +703,7 @@ func (j *Journal) EntryCount(ctx context.Context) (int64, error) {
 	if err := j.checkContext(ctx, StageJournal); err != nil {
 		return 0, err
 	}
-	count, err := queryInt64(ctx, j.conn, "SELECT count(*) FROM journal")
+	count, err := queryInt64(ctx, j.db, "SELECT count(*) FROM journal")
 	if err != nil {
 		return 0, queryReadError(ctx, StageJournal, err)
 	}
@@ -830,7 +725,7 @@ func (j *Journal) BeginRollback(ctx context.Context, entry JournalEntry) error {
 }
 
 func (j *Journal) liveEntries(ctx context.Context) ([]JournalEntry, error) {
-	rows, err := j.conn.QueryContext(
+	rows, err := j.db.QueryContext(
 		ctx,
 		"SELECT "+journalEntryColumns+" FROM journal WHERE state=? OR state=? OR (state=? AND stage=?) ORDER BY entry",
 		string(JournalStatePending),

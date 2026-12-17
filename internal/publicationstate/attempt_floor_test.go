@@ -36,7 +36,7 @@ func TestOrdinaryAcceptRefusesExactActiveGenesisAndSuccessor(t *testing.T) {
 		require.NoError(t, err)
 		position, err := store.Prepare(ctx, ModeFirstUse, observation, f.payload)
 		require.NoError(t, err)
-		before := readLogicalRows(t, store.conn)
+		before := readLogicalRows(t, store.db)
 		floor, present, err := store.Load(ctx)
 		require.NoError(t, err)
 		assert.False(t, present)
@@ -54,7 +54,7 @@ func TestOrdinaryAcceptRefusesExactActiveGenesisAndSuccessor(t *testing.T) {
 		require.NoError(t, err)
 		assert.False(t, present)
 		assert.Equal(t, floor, after)
-		assert.Equal(t, before, readLogicalRows(t, store.conn))
+		assert.Equal(t, before, readLogicalRows(t, store.db))
 	})
 
 	t.Run("successor", func(t *testing.T) {
@@ -87,7 +87,7 @@ func TestOrdinaryAcceptRefusesExactActiveGenesisAndSuccessor(t *testing.T) {
 		require.NoError(t, err)
 		position, err := store.Prepare(ctx, ModeAdvance, observation, f.payload)
 		require.NoError(t, err)
-		before := readLogicalRows(t, store.conn)
+		before := readLogicalRows(t, store.db)
 		oldFloor, present, err := store.Load(ctx)
 		require.NoError(t, err)
 		require.True(t, present)
@@ -98,7 +98,7 @@ func TestOrdinaryAcceptRefusesExactActiveGenesisAndSuccessor(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, present)
 		assert.Equal(t, oldFloor, after)
-		assert.Equal(t, before, readLogicalRows(t, store.conn))
+		assert.Equal(t, before, readLogicalRows(t, store.db))
 	})
 }
 
@@ -223,7 +223,7 @@ func TestPublicationAttemptFloorReplacementAbortIsAtomic(t *testing.T) {
 	fork := forkGenesisObservation(t, f)
 	replacement, err := store.Prepare(ctx, ModeReplaceFloor, fork, f.payload)
 	require.NoError(t, err)
-	_, err = store.conn.ExecContext(
+	_, err = store.db.ExecContext(
 		ctx,
 		"CREATE TEMP TRIGGER abort_attempt_block BEFORE UPDATE ON main.publication_attempts WHEN NEW.blocked='blocked-floor-replaced' BEGIN SELECT RAISE(ABORT,'private-canary-attempt-block'); END",
 	)
@@ -242,7 +242,7 @@ func TestPublicationAttemptFloorReplacementAbortIsAtomic(t *testing.T) {
 	afterEvents, err := queryAttemptEvents(t, store, attempt.ID)
 	require.NoError(t, err)
 	assert.Equal(t, beforeEvents, afterEvents)
-	_, err = store.conn.ExecContext(ctx, "DROP TRIGGER abort_attempt_block")
+	_, err = store.db.ExecContext(ctx, "DROP TRIGGER abort_attempt_block")
 	require.NoError(t, err)
 	require.NoError(t, store.Close())
 	reopened, err := Open(directory, f.binding)
@@ -305,7 +305,7 @@ func TestPublicationAttemptFloorReplacementWriteFailuresRollbackAllRows(t *testi
 			fork := forkGenesisObservation(t, f)
 			replacement, err := store.Prepare(ctx, ModeReplaceFloor, fork, f.payload)
 			require.NoError(t, err)
-			_, err = store.conn.ExecContext(ctx, fault.ddl)
+			_, err = store.db.ExecContext(ctx, fault.ddl)
 			require.NoError(t, err)
 			_, err = store.Accept(
 				ctx,
@@ -359,7 +359,7 @@ func TestActiveAttemptSuccessReserveDoesNotBlockFloorReplacement(t *testing.T) {
 	var acceptedEventReserve int64
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT accepted_events FROM attempt_reservations WHERE attempt_id=?", attempt.ID[:]).
+		store.db.QueryRowContext(ctx, "SELECT accepted_events FROM attempt_reservations WHERE attempt_id=?", attempt.ID[:]).
 			Scan(&acceptedEventReserve),
 	)
 	assert.Equal(t, int64(0), acceptedEventReserve)
@@ -414,7 +414,7 @@ func forkGenesisObservation(t *testing.T, f fixture) Observation {
 
 func queryAttemptEvents(t *testing.T, store *Store, id [16]byte) ([][]any, error) {
 	t.Helper()
-	rows, err := store.conn.QueryContext(
+	rows, err := store.db.QueryContext(
 		context.Background(),
 		"SELECT ordinal,kind,body,digest FROM attempt_events WHERE attempt_id=? ORDER BY ordinal",
 		id[:],

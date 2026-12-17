@@ -17,11 +17,16 @@ import (
 
 	"golang.org/x/sys/unix"
 	_ "modernc.org/sqlite" // registers the sqlite driver with database/sql
-
-	"github.com/lamb-systems/dottie/internal/platform"
 )
 
 const applicationID = 0x44545032
+
+const (
+	storeDatabaseName = "publication.db"
+	storeLockName     = "publication.db.lock"
+	storeWalName      = "publication.db-wal"
+	storeShmName      = "publication.db-shm"
+)
 
 const (
 	openRootAcquiredFault         = 101
@@ -55,18 +60,14 @@ var schemaV1Objects = map[string]string{
 
 type Store struct {
 	mu                      sync.Mutex
-	db                      *sql.DB
-	conn                    *sql.Conn
-	lock                    *platform.Lock
+	db                      *sqliteFile
 	directory               string
 	binding                 Binding
 	limits                  Limits
 	attemptLimits           AttemptLimits
 	databaseID              [32]byte
 	attemptMutationRevision uint64
-	closed                  bool
 	needsReadback           bool
-	rootFD                  int
 	payloadFD               int
 	schemaVersion           int
 	custodyOps              custodyOperations
@@ -95,155 +96,95 @@ func OpenWithOptions(directory string, binding Binding, options OpenOptions) (*S
 	if err := validateAttemptLimits(attemptLimits); err != nil {
 		return nil, classified(ErrInvalid, StageOpen, ReasonLimits)
 	}
-	if !filepath.IsAbs(directory) || filepath.Clean(directory) != directory {
-		return nil, classified(ErrInvalid, StageOpen, ReasonBinding)
+	var hooks *sqliteFileHooks
+	if options.openFault != nil {
+		hooks = &sqliteFileHooks{fault: options.openFault}
 	}
-	if err := checkPrivateDirectory(directory); err != nil {
-		return nil, classified(ErrInvalid, StageOpen, ReasonBinding)
-	}
-	store := &Store{
-		directory:         directory,
-		binding:           binding,
-		limits:            limits,
-		attemptLimits:     attemptLimits,
-		rootFD:            -1,
-		payloadFD:         -1,
-		custodyOps:        defaultCustodyOperations(),
-		commitTransaction: func(tx *sql.Tx) error { return tx.Commit() },
+	file, err := openSQLiteFile(directory, sqliteFileConfig{
+		stage:        StageOpen,
+		lockName:     storeLockName,
+		databaseName: storeDatabaseName,
+		preflight:    preflightStoreFiles,
+		probe: func(path string) (schemaProbe, error) {
+			return probeSchema(path, binding, limits, attemptLimits)
+		},
+		validate: func(probe schemaProbe) error {
+			if !probe.initial && !probe.recognized {
+				return classified(ErrSchema, StageOpen, ReasonSchema)
+			}
+			if !probe.initial && probe.version != 4 {
+				return classified(ErrSchema, StageOpen, ReasonRebuildRequired)
+			}
+			return nil
+		},
+		initialize: func(conn *sql.Conn, rootFD int, probe schemaProbe) error {
+			if probe.initial {
+				return initializeSchema(context.Background(), conn, binding, limits, attemptLimits, rootFD)
+			}
+			return checkSchema(context.Background(), conn)
+		},
+	}, hooks)
+	if err != nil {
+		return nil, err
 	}
 	transferred := false
 	defer func() {
 		if !transferred {
-			_ = store.Close()
+			_ = file.Close()
 		}
 	}()
-	rootFD, err := openStoreRoot(directory)
-	if err != nil {
-		return nil, classified(ErrInvalid, StageOpen, ReasonBinding)
-	}
-	store.rootFD = rootFD
 	if options.openFault != nil {
-		if err := options.openFault(openRootAcquiredFault, store); err != nil {
+		if err := options.openFault(incomingMaterialOpenDestinationFault, file); err != nil {
 			return nil, storageFailure(context.Background(), StageOpen, err)
 		}
 	}
-	for _, name := range []string{"publication.db.lock", "publication.db", "publication.db-wal", "publication.db-shm"} {
-		if err := preflightFile(filepath.Join(directory, name)); err != nil {
-			return nil, classified(ErrInvalid, StageOpen, ReasonBinding)
-		}
+	ctx := context.Background()
+	if err := checkSchema(ctx, file); err != nil {
+		return nil, schemaOrStorageError(ctx, StageOpen, err)
 	}
-	lock, err := platform.LockFile(filepath.Join(directory, "publication.db.lock"))
-	if err != nil {
-		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
-			return nil, classified(ErrLocked, StageOpen, ReasonLocked)
-		}
-		return nil, classified(ErrStorage, StageOpen, ReasonIO)
-	}
-	store.lock = lock
-	if options.openFault != nil {
-		if err := options.openFault(openLockAcquiredFault, store); err != nil {
-			return nil, storageFailure(context.Background(), StageOpen, err)
-		}
-	}
-	for _, name := range []string{"publication.db.lock", "publication.db", "publication.db-wal", "publication.db-shm"} {
-		if err := preflightFile(filepath.Join(directory, name)); err != nil {
-			return nil, classified(ErrInvalid, StageOpen, ReasonBinding)
-		}
-	}
-	dbPath := filepath.Join(directory, "publication.db")
-	createdDB, err := createDatabaseFile(dbPath)
-	if err != nil {
-		return nil, classified(ErrStorage, StageOpen, ReasonIO)
-	}
-	if createdDB {
-		if err := unix.Fsync(store.rootFD); err != nil {
-			return nil, classified(ErrStorage, StageOpen, ReasonIO)
-		}
-	}
-	probe, err := probeSchema(dbPath, binding, limits, attemptLimits)
-	if err != nil {
-		if _, ok := errors.AsType[*Error](err); ok {
-			return nil, err
-		}
-		return nil, storageFailure(context.Background(), StageOpen, err)
-	}
-	if !probe.initial && !probe.recognized {
-		return nil, classified(ErrSchema, StageOpen, ReasonSchema)
-	}
-	if !probe.initial && probe.version != 4 {
-		return nil, classified(ErrSchema, StageOpen, ReasonRebuildRequired)
-	}
-	db, err := sql.Open("sqlite", dbDSN(dbPath, false))
-	if err != nil {
-		return nil, classified(ErrStorage, StageOpen, ReasonIO)
-	}
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-	store.db = db
-	conn, err := db.Conn(context.Background())
-	if err != nil {
-		return nil, classified(ErrStorage, StageOpen, ReasonIO)
-	}
-	store.conn = conn
-	if options.openFault != nil {
-		if err := options.openFault(openConnectionAcquiredFault, store); err != nil {
-			return nil, storageFailure(context.Background(), StageOpen, err)
-		}
-	}
-	if err := configureConnection(context.Background(), conn); err != nil {
-		return nil, classified(ErrStorage, StageOpen, ReasonIO)
-	}
-	if probe.initial {
-		if err := initializeSchema(
-			context.Background(),
-			conn,
-			binding,
-			limits,
-			attemptLimits,
-			store.rootFD,
-		); err != nil {
-			return nil, schemaOrStorageError(context.Background(), StageOpen, err)
-		}
-	} else if err := checkSchema(context.Background(), conn); err != nil {
-		return nil, schemaOrStorageError(context.Background(), StageOpen, err)
-	}
-	if options.openFault != nil {
-		if err := options.openFault(incomingMaterialOpenDestinationFault, store); err != nil {
-			return nil, storageFailure(context.Background(), StageOpen, err)
-		}
-	}
-	if err := checkSchema(context.Background(), conn); err != nil {
-		return nil, schemaOrStorageError(context.Background(), StageOpen, err)
-	}
-	if err := compareMetadata(context.Background(), conn, binding, limits); err != nil {
+	if err := compareMetadata(ctx, file, binding, limits); err != nil {
 		return nil, err
 	}
-	if err := checkAttemptMetadata(context.Background(), conn, attemptLimits); err != nil {
+	if err := checkAttemptMetadata(ctx, file, attemptLimits); err != nil {
 		return nil, err
 	}
-	dbidBytes, dbidErr := readValueBounded(context.Background(), conn, "database_id", 32)
+	dbidBytes, dbidErr := readValueBounded(ctx, file, "database_id", 32)
 	if dbidErr != nil {
-		return nil, storedOrQueryError(context.Background(), StageOpen, dbidErr)
+		return nil, storedOrQueryError(ctx, StageOpen, dbidErr)
 	}
 	if len(dbidBytes) != 32 || allZero(dbidBytes) {
 		return nil, classified(ErrSchema, StageOpen, ReasonCorrupt)
 	}
-	mutationBytes, mutationErr := readValueBounded(context.Background(), conn, "attempt_mutation_revision", 8)
+	mutationBytes, mutationErr := readValueBounded(ctx, file, "attempt_mutation_revision", 8)
 	if mutationErr != nil || len(mutationBytes) != 8 {
 		return nil, classified(ErrSchema, StageOpen, ReasonCorrupt)
 	}
-	store.attemptMutationRevision = binary.BigEndian.Uint64(mutationBytes)
-	copy(store.databaseID[:], dbidBytes)
-	store.schemaVersion = 4
-	if _, err := store.readState(context.Background(), conn, StageOpen); err != nil {
+	var databaseID [32]byte
+	copy(databaseID[:], dbidBytes)
+	attemptMutationRevision := binary.BigEndian.Uint64(mutationBytes)
+	store := &Store{
+		db:                      file,
+		directory:               directory,
+		binding:                 binding,
+		limits:                  limits,
+		attemptLimits:           attemptLimits,
+		databaseID:              databaseID,
+		attemptMutationRevision: attemptMutationRevision,
+		payloadFD:               -1,
+		schemaVersion:           4,
+		custodyOps:              defaultCustodyOperations(),
+		commitTransaction:       func(tx *sql.Tx) error { return tx.Commit() },
+	}
+	if _, err := store.readState(ctx, store.db, StageOpen); err != nil {
 		if _, ok := errors.AsType[*Error](err); ok {
 			return nil, err
 		}
-		return nil, storageFailure(context.Background(), StageOpen, err)
+		return nil, storageFailure(ctx, StageOpen, err)
 	}
-	if createdDB {
+	dbPath := filepath.Join(directory, storeDatabaseName)
+	if file.Created() {
 		if options.openFault != nil {
-			if err := options.openFault(openCreatedDatabaseChmodFault, store); err != nil {
+			if err := options.openFault(openCreatedDatabaseChmodFault, file); err != nil {
 				return nil, storageFailure(context.Background(), StageOpen, err)
 			}
 		}
@@ -256,7 +197,7 @@ func OpenWithOptions(directory string, binding Binding, options OpenOptions) (*S
 		}
 	}
 	if options.openFault != nil {
-		if err := options.openFault(incomingMaterialOpenSidecarsFault, store); err != nil {
+		if err := options.openFault(incomingMaterialOpenSidecarsFault, file); err != nil {
 			return nil, storageFailure(context.Background(), StageOpen, err)
 		}
 	}
@@ -264,22 +205,20 @@ func OpenWithOptions(directory string, binding Binding, options OpenOptions) (*S
 		return nil, classified(ErrStorage, StageOpen, ReasonIO)
 	}
 	if options.openFault != nil {
-		if err := options.openFault(incomingMaterialOpenRootSyncFault, store); err != nil {
+		if err := options.openFault(incomingMaterialOpenRootSyncFault, file); err != nil {
 			return nil, storageFailure(context.Background(), StageOpen, err)
 		}
 	}
-	if err := unix.Fsync(store.rootFD); err != nil {
+	if err := file.SyncRoot(); err != nil {
 		return nil, classified(ErrStorage, StageOpen, ReasonIO)
 	}
 	if options.openFault != nil {
-		if err := options.openFault(incomingMaterialOpenPreflightFault, store); err != nil {
+		if err := options.openFault(incomingMaterialOpenPreflightFault, file); err != nil {
 			return nil, storageFailure(context.Background(), StageOpen, err)
 		}
 	}
-	for _, name := range []string{"publication.db.lock", "publication.db", "publication.db-wal", "publication.db-shm"} {
-		if err := preflightFile(filepath.Join(directory, name)); err != nil {
-			return nil, classified(ErrInvalid, StageOpen, ReasonBinding)
-		}
+	if err := preflightStoreFiles(directory); err != nil {
+		return nil, classified(ErrInvalid, StageOpen, ReasonBinding)
 	}
 	transferred = true
 	return store, nil
@@ -598,7 +537,7 @@ func compareMetadata(ctx context.Context, conn queryer, binding Binding, limits 
 	return nil
 }
 
-func checkSchema(ctx context.Context, conn *sql.Conn) error {
+func checkSchema(ctx context.Context, conn queryer) error {
 	var appID, version int
 	if err := conn.QueryRowContext(ctx, "PRAGMA application_id").Scan(&appID); err != nil {
 		return err
@@ -712,6 +651,15 @@ func checkPrivateDirectory(path string) error {
 	return nil
 }
 
+func preflightStoreFiles(directory string) error {
+	for _, name := range []string{storeLockName, storeDatabaseName, storeWalName, storeShmName} {
+		if err := preflightFile(filepath.Join(directory, name)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func preflightFile(path string) error {
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -774,25 +722,15 @@ func secureCreatedSidecars(directory string) error {
 func (s *Store) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed {
-		return nil
-	}
-	s.closed = true
 	var failed bool
-	if s.conn != nil && s.conn.Close() != nil {
-		failed = true
-	}
 	if s.db != nil && s.db.Close() != nil {
 		failed = true
 	}
-	if s.lock != nil && s.lock.Close() != nil {
-		failed = true
-	}
-	if s.payloadFD >= 0 && unix.Close(s.payloadFD) != nil {
-		failed = true
-	}
-	if s.rootFD >= 0 && unix.Close(s.rootFD) != nil {
-		failed = true
+	if s.payloadFD >= 0 {
+		if unix.Close(s.payloadFD) != nil {
+			failed = true
+		}
+		s.payloadFD = -1
 	}
 	if failed {
 		return classified(ErrStorage, StageClose, ReasonIO)
@@ -800,56 +738,34 @@ func (s *Store) Close() error {
 	return nil
 }
 
-func (s *Store) checkOpen(stage Stage) error {
-	if s.closed {
-		return classified(ErrClosed, stage, ReasonClosed)
-	}
-	return nil
-}
-
 func (s *Store) checkContext(ctx context.Context, stage Stage) error {
-	if err := ctx.Err(); err != nil {
-		return canceled(stage, err)
+	if s.db == nil {
+		if err := ctx.Err(); err != nil {
+			return canceled(stage, err)
+		}
+		return nil
 	}
-	return s.checkOpen(stage)
+	return s.db.CheckContext(ctx, stage)
 }
 
 func (s *Store) withTx(ctx context.Context, stage Stage, fn func(*sql.Tx) error) error {
-	if err := s.checkContext(ctx, stage); err != nil {
-		return err
-	}
-	tx, err := s.conn.BeginTx(ctx, nil)
-	if err != nil {
-		return storageFailure(ctx, stage, err)
-	}
-	if err := fn(tx); err != nil {
-		_ = tx.Rollback()
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return canceled(stage, ctxErr)
-		}
-		if _, ok := errors.AsType[*Error](err); ok {
-			return err
-		}
-		return storageFailure(ctx, stage, err)
-	}
-	if err := ctx.Err(); err != nil {
-		_ = tx.Rollback()
-		return canceled(stage, err)
-	}
-	if err := s.syncCustodyFD(s.rootFD); err != nil {
-		_ = tx.Rollback()
-		return storageFailure(ctx, stage, err)
-	}
-	commit := s.commitTransaction
-	if commit == nil {
-		commit = func(tx *sql.Tx) error { return tx.Commit() }
-	}
-	if err := commit(tx); err != nil {
-		_ = tx.Rollback()
-		s.needsReadback = true
-		return classified(ErrStorage, stage, ReasonCommitUnknown)
-	}
-	return nil
+	return s.db.withTx(
+		ctx,
+		stage,
+		fn,
+		func() error { return s.syncCustodyFD(s.db.RootFD()) },
+		func(tx *sql.Tx) error {
+			commit := s.commitTransaction
+			if commit == nil {
+				commit = func(tx *sql.Tx) error { return tx.Commit() }
+			}
+			if err := commit(tx); err != nil {
+				s.needsReadback = true
+				return err
+			}
+			return nil
+		},
+	)
 }
 
 func (s *Store) requireReadback(stage Stage) error {

@@ -73,7 +73,7 @@ func TestPublicationAttemptReservesStandaloneHistoryEvidenceCapacity(t *testing.
 	_, statErr := os.Stat(filepath.Join(under.directory, payloadDirectoryName))
 	require.ErrorIs(t, statErr, os.ErrNotExist)
 	var attempts int
-	require.NoError(t, under.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM publication_attempts").Scan(&attempts))
+	require.NoError(t, under.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM publication_attempts").Scan(&attempts))
 	assert.Equal(t, 0, attempts)
 	require.NoError(t, under.Close())
 
@@ -145,7 +145,7 @@ func TestPublicationAttemptTightMetadataLimitCompletesAfterReopen(t *testing.T) 
 	var reservation int64
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT metadata_bytes FROM attempt_reservations WHERE attempt_id=?", attempt.ID[:]).
+		store.db.QueryRowContext(ctx, "SELECT metadata_bytes FROM attempt_reservations WHERE attempt_id=?", attempt.ID[:]).
 			Scan(&reservation),
 	)
 	assert.Equal(t, int64(expectedReservation), reservation)
@@ -278,7 +278,7 @@ func TestPublicationAttemptRejectsTooFewLifecycleEventsBeforeCustody(t *testing.
 	var events int
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_events WHERE attempt_id=?", attempt.ID[:]).
+		store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_events WHERE attempt_id=?", attempt.ID[:]).
 			Scan(&events),
 	)
 	assert.Equal(t, 8, events)
@@ -304,14 +304,14 @@ func TestPublicationAttemptRejectsOversizeCreatedEventBeforeCustody(t *testing.T
 	var bodyLength, digestLength int64
 	require.NoError(
 		t,
-		probe.conn.QueryRowContext(ctx, "SELECT length(body),length(digest) FROM attempt_events WHERE attempt_id=? AND ordinal=1", attempt.ID[:]).
+		probe.db.QueryRowContext(ctx, "SELECT length(body),length(digest) FROM attempt_events WHERE attempt_id=? AND ordinal=1", attempt.ID[:]).
 			Scan(&bodyLength, &digestLength),
 	)
 	createdEventBytes := uint64(bodyLength + digestLength)
 	var coreBytes []byte
 	require.NoError(
 		t,
-		probe.conn.QueryRowContext(ctx, "SELECT core FROM publication_attempts WHERE attempt_id=?", attempt.ID[:]).
+		probe.db.QueryRowContext(ctx, "SELECT core FROM publication_attempts WHERE attempt_id=?", attempt.ID[:]).
 			Scan(&coreBytes),
 	)
 	require.NoError(t, probe.Close())
@@ -410,7 +410,7 @@ func TestPublicationAttemptSubmissionEventAdmissionCoversEscapedContext(t *testi
 	var eventBody, eventDigest []byte
 	require.NoError(
 		t,
-		exact.conn.QueryRowContext(ctx, "SELECT body,digest FROM attempt_events WHERE attempt_id=? AND kind='may-have-submitted'", attempt.ID[:]).
+		exact.db.QueryRowContext(ctx, "SELECT body,digest FROM attempt_events WHERE attempt_id=? AND kind='may-have-submitted'", attempt.ID[:]).
 			Scan(&eventBody, &eventDigest),
 	)
 	assert.LessOrEqual(t, uint64(len(eventBody)+len(eventDigest)), bound)
@@ -755,7 +755,7 @@ func TestPublicationAttemptEvidenceAdmissionAggregateBoundary(t *testing.T) {
 	var evidenceBytes int64
 	require.NoError(
 		t,
-		reopened.conn.QueryRowContext(ctx, "SELECT COALESCE(SUM(length(body)+length(digest)),0) FROM attempt_evidence").
+		reopened.db.QueryRowContext(ctx, "SELECT COALESCE(SUM(length(body)+length(digest)),0) FROM attempt_evidence").
 			Scan(&evidenceBytes),
 	)
 	assert.LessOrEqual(t, evidenceBytes, int64(exactLimits.EvidenceBytes))
@@ -816,7 +816,7 @@ func TestPublicationAttemptEvidenceAdmissionIncludesRetiredEvidence(t *testing.T
 			var existingBytes int64
 			require.NoError(
 				t,
-				store.conn.QueryRowContext(ctx, "SELECT COALESCE(SUM(length(body)+length(digest)),0) FROM attempt_evidence").
+				store.db.QueryRowContext(ctx, "SELECT COALESCE(SUM(length(body)+length(digest)),0) FROM attempt_evidence").
 					Scan(&existingBytes),
 			)
 			assert.Equal(t, int64(priorEvidenceBytes), existingBytes)
@@ -830,13 +830,13 @@ func TestPublicationAttemptEvidenceAdmissionIncludesRetiredEvidence(t *testing.T
 				var attempts int
 				require.NoError(
 					t,
-					store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM publication_attempts").Scan(&attempts),
+					store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM publication_attempts").Scan(&attempts),
 				)
 				assert.Equal(t, 1, attempts)
 				var active int
 				require.NoError(
 					t,
-					store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM active_publication_attempt").Scan(&active),
+					store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM active_publication_attempt").Scan(&active),
 				)
 				assert.Zero(t, active)
 			} else {
@@ -878,7 +878,7 @@ func independentSubmissionEventAdmissionBound(
 	review LocalReviewContext,
 ) uint64 {
 	t.Helper()
-	state, err := store.readState(context.Background(), store.conn, StageAttempt)
+	state, err := store.readState(context.Background(), store.db, StageAttempt)
 	require.NoError(t, err)
 	validated, err := store.validateAttemptInput(context.Background(), candidate, view, review, state, StageAttempt)
 	require.NoError(t, err)
@@ -928,7 +928,7 @@ func independentCurrentRetirementEvidenceSlotBound(
 	review LocalReviewContext,
 ) uint64 {
 	t.Helper()
-	state, err := store.readState(context.Background(), store.conn, StageAttempt)
+	state, err := store.readState(context.Background(), store.db, StageAttempt)
 	require.NoError(t, err)
 	validated, err := store.validateAttemptInput(context.Background(), candidate, view, review, state, StageAttempt)
 	require.NoError(t, err)
@@ -970,7 +970,7 @@ func independentFirstConflictEvidenceSlotBound(
 	review LocalReviewContext,
 ) uint64 {
 	t.Helper()
-	state, err := store.readState(context.Background(), store.conn, StageAttempt)
+	state, err := store.readState(context.Background(), store.db, StageAttempt)
 	require.NoError(t, err)
 	validated, err := store.validateAttemptInput(context.Background(), candidate, view, review, state, StageAttempt)
 	require.NoError(t, err)
@@ -1051,16 +1051,16 @@ func assertNoAdditionalAttemptRows(t *testing.T, store *Store, directory string,
 	var attempts, active, objects int
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM publication_attempts").Scan(&attempts),
+		store.db.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM publication_attempts").Scan(&attempts),
 	)
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM active_publication_attempt").
+		store.db.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM active_publication_attempt").
 			Scan(&active),
 	)
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM payload_objects").Scan(&objects),
+		store.db.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM payload_objects").Scan(&objects),
 	)
 	assert.Equal(t, count, attempts)
 	assert.Zero(t, active)
@@ -1075,15 +1075,15 @@ func assertNoAttemptCustodyMutation(t *testing.T, store *Store, directory string
 	var attempts, objects, active int
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM publication_attempts").Scan(&attempts),
+		store.db.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM publication_attempts").Scan(&attempts),
 	)
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM payload_objects").Scan(&objects),
+		store.db.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM payload_objects").Scan(&objects),
 	)
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM active_publication_attempt").
+		store.db.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM active_publication_attempt").
 			Scan(&active),
 	)
 	assert.Equal(t, 0, attempts)
@@ -1311,7 +1311,7 @@ func finalizationHistoryBound(
 ) uint64 {
 	t.Helper()
 	ctx := context.Background()
-	state, err := store.readState(ctx, store.conn, StageAttempt)
+	state, err := store.readState(ctx, store.db, StageAttempt)
 	require.NoError(t, err)
 	validatedCandidate, err := store.validateAttemptInput(ctx, candidate, view, review, state, StageAttempt)
 	require.NoError(t, err)
@@ -1379,7 +1379,7 @@ func finalizationHistoryBound(
 	if state.floor != nil && !seen[string(state.floor.RecordCID)] {
 		anchor, err := store.loadRecordByCID(
 			ctx,
-			store.conn,
+			store.db,
 			state.floor.RecordCID,
 			state.floor.SnapshotKey,
 			state.floor.Sequence,
@@ -1421,7 +1421,7 @@ func TestPublicationAttemptValidOrphanReuseAtExactCustodyLimit(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, acceptedPayload(candidate), stored)
 	var objects int
-	require.NoError(t, store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM payload_objects").Scan(&objects))
+	require.NoError(t, store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM payload_objects").Scan(&objects))
 	assert.Equal(t, 1, objects)
 }
 
@@ -1470,7 +1470,7 @@ func TestPublicationAttemptOrphanReuseEnforcesCompletedUnionBytes(t *testing.T) 
 			require.NoError(t, os.WriteFile(candidatePath, acceptedPayload(candidate), 0o600))
 			otherPath := filepath.Join(payloadDirectory, otherName)
 			require.NoError(t, os.WriteFile(otherPath, other, 0o600))
-			_, err = store.conn.ExecContext(
+			_, err = store.db.ExecContext(
 				ctx,
 				"INSERT INTO payload_objects(blob_cid,size,basename,logical_bytes) VALUES(?,?,?,?)",
 				otherCID,
@@ -1548,7 +1548,7 @@ func TestPublicationAttemptCataloguedMissingObjectCountsTowardUnionLimit(t *test
 			candidatePath := filepath.Join(payloadDirectory, payloadBasename(acceptedPayload(candidate)))
 			otherPath := filepath.Join(payloadDirectory, otherName)
 			require.NoError(t, os.WriteFile(candidatePath, acceptedPayload(candidate), 0o600))
-			_, err = store.conn.ExecContext(
+			_, err = store.db.ExecContext(
 				ctx,
 				"INSERT INTO payload_objects(blob_cid,size,basename,logical_bytes) VALUES(?,?,?,?)",
 				otherCID,
@@ -1669,7 +1669,7 @@ func TestAttemptCustodyInventoryFailureBlocksIntakeButNotInspection(t *testing.T
 	_, statErr := os.Stat(payloadPath)
 	require.ErrorIs(t, statErr, os.ErrNotExist)
 	var active int
-	require.NoError(t, store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM active_publication_attempt").Scan(&active))
+	require.NoError(t, store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM active_publication_attempt").Scan(&active))
 	assert.Equal(t, 0, active)
 	differentPayload := packFixtureContent(t, acceptedPayload(candidate), []byte("different retained candidate bytes"))
 	different := candidateWithPayload(t, candidate, f.binding, differentPayload)
@@ -1723,7 +1723,7 @@ func TestPublicationAttemptEvidenceLogicalBytesTrackReplacementExactly(t *testin
 	var eventCount int
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_events WHERE attempt_id=?", attempt.ID[:]).
+		store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_events WHERE attempt_id=?", attempt.ID[:]).
 			Scan(&eventCount),
 	)
 	assert.Equal(t, 4, eventCount)
@@ -1748,7 +1748,7 @@ func attemptLogicalBytes(t *testing.T, store *Store, id [16]byte) uint64 {
 	var logical int64
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(context.Background(), "SELECT logical_bytes FROM publication_attempts WHERE attempt_id=?", id[:]).
+		store.db.QueryRowContext(context.Background(), "SELECT logical_bytes FROM publication_attempts WHERE attempt_id=?", id[:]).
 			Scan(&logical),
 	)
 	require.GreaterOrEqual(t, logical, int64(0))
@@ -1760,22 +1760,22 @@ func assertAttemptLogicalBytesExact(t *testing.T, store *Store, id [16]byte) {
 	var actual, coreBytes, eventBytes, evidenceBytes int64
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(context.Background(), "SELECT logical_bytes FROM publication_attempts WHERE attempt_id=?", id[:]).
+		store.db.QueryRowContext(context.Background(), "SELECT logical_bytes FROM publication_attempts WHERE attempt_id=?", id[:]).
 			Scan(&actual),
 	)
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(context.Background(), "SELECT length(core) FROM publication_attempts WHERE attempt_id=?", id[:]).
+		store.db.QueryRowContext(context.Background(), "SELECT length(core) FROM publication_attempts WHERE attempt_id=?", id[:]).
 			Scan(&coreBytes),
 	)
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(context.Background(), "SELECT COALESCE(SUM(length(body)+length(digest)),0) FROM attempt_events WHERE attempt_id=?", id[:]).
+		store.db.QueryRowContext(context.Background(), "SELECT COALESCE(SUM(length(body)+length(digest)),0) FROM attempt_events WHERE attempt_id=?", id[:]).
 			Scan(&eventBytes),
 	)
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(context.Background(), "SELECT COALESCE(SUM(length(body)+length(digest)),0) FROM attempt_evidence WHERE attempt_id=?", id[:]).
+		store.db.QueryRowContext(context.Background(), "SELECT COALESCE(SUM(length(body)+length(digest)),0) FROM attempt_evidence WHERE attempt_id=?", id[:]).
 			Scan(&evidenceBytes),
 	)
 	assert.Equal(t, coreBytes+eventBytes+evidenceBytes, actual)
@@ -1878,7 +1878,7 @@ func createCurrentProofRun(t *testing.T, f fixture, floorObservation Observation
 	_, err = store.Accept(ctx, ModeFirstUse, first.StateToken, floorObservation, f.payload, first.Confirmation)
 	require.NoError(t, err)
 	var acceptedRecords int
-	require.NoError(t, store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM accepted_records").Scan(&acceptedRecords))
+	require.NoError(t, store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM accepted_records").Scan(&acceptedRecords))
 	require.Equal(
 		t,
 		1,
@@ -1924,13 +1924,13 @@ func createCurrentProofRun(t *testing.T, f fixture, floorObservation Observation
 	var acceptedAfterResolve int
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM accepted_records").Scan(&acceptedAfterResolve),
+		store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM accepted_records").Scan(&acceptedAfterResolve),
 	)
 	assert.Equal(t, 1, acceptedAfterResolve)
 	var storedOutcome []byte
 	require.NoError(
 		t,
-		store.conn.QueryRowContext(ctx, "SELECT body FROM attempt_evidence WHERE attempt_id=? AND role='outcome'", attempt.ID[:]).
+		store.db.QueryRowContext(ctx, "SELECT body FROM attempt_evidence WHERE attempt_id=? AND role='outcome'", attempt.ID[:]).
 			Scan(&storedOutcome),
 	)
 	assert.Equal(t, resolution.Evidence, storedOutcome)

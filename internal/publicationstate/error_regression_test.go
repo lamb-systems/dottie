@@ -108,7 +108,7 @@ func TestMalformedCachedRecordReturnsClosedCorruptError(t *testing.T) {
 	cid, err := publication.RecordCID(f.blocks[1].Raw)
 	require.NoError(t, err)
 	const canary = "private-cache-sequence-canary"
-	_, err = store.conn.ExecContext(ctx, "UPDATE cache_records SET sequence=? WHERE cid=?", canary, cid)
+	_, err = store.db.ExecContext(ctx, "UPDATE cache_records SET sequence=? WHERE cid=?", canary, cid)
 	require.NoError(t, err)
 	candidate := f.observation(3)
 	candidate.Snapshots = candidate.Snapshots[2:]
@@ -164,7 +164,7 @@ func TestDeferredCommitFailureRequiresReadbackAndKeepsCommittedFloor(t *testing.
 	old, err := store.Accept(ctx, ModeFirstUse, first.StateToken, initial, f.payload, first.Confirmation)
 	require.NoError(t, err)
 	for _, statement := range []string{"CREATE TEMP TABLE commit_probe_parent(id INTEGER PRIMARY KEY)", "CREATE TEMP TABLE commit_probe_child(id INTEGER REFERENCES commit_probe_parent(id) DEFERRABLE INITIALLY DEFERRED)", "CREATE TEMP TRIGGER commit_probe_failure AFTER INSERT ON main.accepted_events BEGIN INSERT INTO commit_probe_child(id) VALUES(new.revision); END"} {
-		_, err = store.conn.ExecContext(ctx, statement)
+		_, err = store.db.ExecContext(ctx, statement)
 		require.NoError(t, err)
 	}
 	candidate := f.observation(2)

@@ -91,7 +91,7 @@ func TestPublicationReadAcceptedMaterialPositionOnlyAcceptanceIsNotRetained(t *t
 	assert.Equal(t, beforeFloor, afterFloor)
 	assert.Equal(t, beforeHistory, afterHistory)
 	var retained int
-	require.NoError(t, store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM retained_publications").Scan(&retained))
+	require.NoError(t, store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM retained_publications").Scan(&retained))
 	assert.Zero(t, retained)
 	assert.NoError(t, assertPayloadDirectoryAbsent(directory))
 }

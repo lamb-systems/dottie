@@ -127,22 +127,22 @@ func TestAcceptMaterialObjectCapacityAdmitsExactBoundary(t *testing.T) {
 		assert.Equal(t, uint64(1), file.Nlink)
 	}
 
-	assert.Equal(t, int64(len(inventory)), b8Count(t, ctx, store.conn, "SELECT COUNT(*) FROM payload_objects"))
-	assert.Equal(t, int64(total), b8Count(t, ctx, store.conn, "SELECT COALESCE(SUM(size),0) FROM payload_objects"))
+	assert.Equal(t, int64(len(inventory)), b8Count(t, ctx, store.db, "SELECT COUNT(*) FROM payload_objects"))
+	assert.Equal(t, int64(total), b8Count(t, ctx, store.db, "SELECT COALESCE(SUM(size),0) FROM payload_objects"))
 	for name, size := range inventory {
 		assert.Equal(
 			t,
 			int64(size),
-			b8Count(t, ctx, store.conn, "SELECT size FROM payload_objects WHERE basename=?", name),
+			b8Count(t, ctx, store.db, "SELECT size FROM payload_objects WHERE basename=?", name),
 		)
 	}
 
-	references := b8IncomingRows(t, ctx, store.conn)
+	references := b8IncomingRows(t, ctx, store.db)
 	require.Len(t, references, 2)
 	assert.Equal(t, []any{int64(first.Revision), first.RecordCID, testBlobCID(first)}, references[0])
 	assert.Equal(t, []any{int64(second.Revision), second.RecordCID, testBlobCID(second)}, references[1])
 	assert.NotEqual(t, references[0][2], references[1][2])
-	require.Equal(t, int64(2), b8Count(t, ctx, store.conn, "SELECT COUNT(*) FROM accepted_events"))
+	require.Equal(t, int64(2), b8Count(t, ctx, store.db, "SELECT COUNT(*) FROM accepted_events"))
 
 	loaded, present, err := store.Load(ctx)
 	require.NoError(t, err)
@@ -192,8 +192,8 @@ func TestAcceptMaterialObjectCapacityRefusalPreservesState(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, beforeFile.Exists)
 	require.Equal(t, payloadA, beforeFile.Bytes)
-	beforeRows := readLogicalRows(t, store.conn)
-	beforeReferences := b8IncomingRows(t, ctx, store.conn)
+	beforeRows := readLogicalRows(t, store.db)
+	beforeReferences := b8IncomingRows(t, ctx, store.db)
 	require.Len(t, beforeReferences, 1)
 	beforeInventory, beforeTotal, err := store.inventoryPayloads()
 	require.NoError(t, err)
@@ -232,18 +232,18 @@ func TestAcceptMaterialObjectCapacityRefusalPreservesState(t *testing.T) {
 		readAcceptedMaterialCapacityDirectoryNames(t, payloadDirectory, attemptLimits.ManagedObjects),
 	)
 
-	assert.Equal(t, beforeRows, readLogicalRows(t, store.conn))
-	assert.Equal(t, beforeReferences, b8IncomingRows(t, ctx, store.conn))
-	require.Equal(t, int64(1), b8Count(t, ctx, store.conn, "SELECT COUNT(*) FROM accepted_records"))
-	require.Equal(t, int64(1), b8Count(t, ctx, store.conn, "SELECT COUNT(*) FROM accepted_events"))
-	require.Equal(t, int64(1), b8Count(t, ctx, store.conn, "SELECT COUNT(*) FROM accepted_material_refs"))
-	require.Zero(t, b8Count(t, ctx, store.conn, "SELECT COUNT(*) FROM payload_objects WHERE basename=?", nameB))
-	require.Equal(t, int64(1), b8Count(t, ctx, store.conn, "SELECT COUNT(*) FROM payload_objects"))
-	require.Equal(t, int64(sizeA), b8Count(t, ctx, store.conn, "SELECT COALESCE(SUM(size),0) FROM payload_objects"))
+	assert.Equal(t, beforeRows, readLogicalRows(t, store.db))
+	assert.Equal(t, beforeReferences, b8IncomingRows(t, ctx, store.db))
+	require.Equal(t, int64(1), b8Count(t, ctx, store.db, "SELECT COUNT(*) FROM accepted_records"))
+	require.Equal(t, int64(1), b8Count(t, ctx, store.db, "SELECT COUNT(*) FROM accepted_events"))
+	require.Equal(t, int64(1), b8Count(t, ctx, store.db, "SELECT COUNT(*) FROM accepted_material_refs"))
+	require.Zero(t, b8Count(t, ctx, store.db, "SELECT COUNT(*) FROM payload_objects WHERE basename=?", nameB))
+	require.Equal(t, int64(1), b8Count(t, ctx, store.db, "SELECT COUNT(*) FROM payload_objects"))
+	require.Equal(t, int64(sizeA), b8Count(t, ctx, store.db, "SELECT COALESCE(SUM(size),0) FROM payload_objects"))
 	require.Equal(
 		t,
 		int64(sizeA),
-		b8Count(t, ctx, store.conn, "SELECT size FROM payload_objects WHERE basename=?", nameA),
+		b8Count(t, ctx, store.db, "SELECT size FROM payload_objects WHERE basename=?", nameA),
 	)
 	afterInventory, afterTotal, err := store.inventoryPayloads()
 	require.NoError(t, err)
@@ -321,13 +321,13 @@ func TestAcceptMaterialAggregateByteCapacityBoundary(t *testing.T) {
 		assert.Equal(t, map[string]uint64{nameA: sizeA, nameB: sizeB}, inventory)
 		assert.Equal(t, attemptLimits.CustodyBytes, total)
 		assert.Equal(t, aggregateBytes, total)
-		assert.Equal(t, int64(len(inventory)), b8Count(t, ctx, store.conn, "SELECT COUNT(*) FROM payload_objects"))
-		assert.Equal(t, int64(total), b8Count(t, ctx, store.conn, "SELECT COALESCE(SUM(size),0) FROM payload_objects"))
+		assert.Equal(t, int64(len(inventory)), b8Count(t, ctx, store.db, "SELECT COUNT(*) FROM payload_objects"))
+		assert.Equal(t, int64(total), b8Count(t, ctx, store.db, "SELECT COALESCE(SUM(size),0) FROM payload_objects"))
 		for name, size := range inventory {
 			assert.Equal(
 				t,
 				int64(size),
-				b8Count(t, ctx, store.conn, "SELECT size FROM payload_objects WHERE basename=?", name),
+				b8Count(t, ctx, store.db, "SELECT size FROM payload_objects WHERE basename=?", name),
 			)
 		}
 
@@ -335,7 +335,7 @@ func TestAcceptMaterialAggregateByteCapacityBoundary(t *testing.T) {
 		wantNames := []string{nameA, nameB}
 		sort.Strings(wantNames)
 		assert.Equal(t, wantNames, names)
-		references := b8IncomingRows(t, ctx, store.conn)
+		references := b8IncomingRows(t, ctx, store.db)
 		require.Len(t, references, 2)
 		assert.Equal(t, []any{int64(first.Revision), first.RecordCID, testBlobCID(first)}, references[0])
 		assert.Equal(t, []any{int64(second.Revision), second.RecordCID, testBlobCID(second)}, references[1])
@@ -393,9 +393,9 @@ func TestAcceptMaterialAggregateByteCapacityBoundary(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, map[string]uint64{nameA: sizeA}, afterInventory)
 		assert.Equal(t, sizeA, afterTotal)
-		assert.Equal(t, int64(1), b8Count(t, ctx, store.conn, "SELECT COUNT(*) FROM payload_objects"))
-		assert.Equal(t, int64(sizeA), b8Count(t, ctx, store.conn, "SELECT COALESCE(SUM(size),0) FROM payload_objects"))
-		assert.Zero(t, b8Count(t, ctx, store.conn, "SELECT COUNT(*) FROM payload_objects WHERE basename=?", nameB))
+		assert.Equal(t, int64(1), b8Count(t, ctx, store.db, "SELECT COUNT(*) FROM payload_objects"))
+		assert.Equal(t, int64(sizeA), b8Count(t, ctx, store.db, "SELECT COALESCE(SUM(size),0) FROM payload_objects"))
+		assert.Zero(t, b8Count(t, ctx, store.db, "SELECT COUNT(*) FROM payload_objects WHERE basename=?", nameB))
 		assert.Equal(
 			t,
 			[]string{nameA},
@@ -404,11 +404,11 @@ func TestAcceptMaterialAggregateByteCapacityBoundary(t *testing.T) {
 		absentB, err := observeAcceptedMaterialPayloadFile(filepath.Join(payloadDirectory, nameB), len(payloadB))
 		require.NoError(t, err)
 		assert.False(t, absentB.Exists)
-		references := b8IncomingRows(t, ctx, store.conn)
+		references := b8IncomingRows(t, ctx, store.db)
 		require.Len(t, references, 1)
 		assert.Equal(t, []any{int64(first.Revision), first.RecordCID, testBlobCID(first)}, references[0])
-		assert.Equal(t, int64(1), b8Count(t, ctx, store.conn, "SELECT COUNT(*) FROM accepted_records"))
-		assert.Equal(t, int64(1), b8Count(t, ctx, store.conn, "SELECT COUNT(*) FROM accepted_events"))
+		assert.Equal(t, int64(1), b8Count(t, ctx, store.db, "SELECT COUNT(*) FROM accepted_records"))
+		assert.Equal(t, int64(1), b8Count(t, ctx, store.db, "SELECT COUNT(*) FROM accepted_events"))
 
 		loaded, present, err := store.Load(ctx)
 		require.NoError(t, err)
@@ -477,9 +477,9 @@ func TestAcceptMaterialCataloguedReuseNotChargedTwice(t *testing.T) {
 	assert.Equal(t, attemptLimits.ManagedObjects, uint32(len(inventory)))
 	assert.Equal(t, map[string]uint64{name: size}, inventory)
 	assert.Equal(t, size, total)
-	assert.Equal(t, int64(1), b8Count(t, ctx, store.conn, "SELECT COUNT(*) FROM payload_objects"))
-	assert.Equal(t, int64(size), b8Count(t, ctx, store.conn, "SELECT COALESCE(SUM(size),0) FROM payload_objects"))
-	assert.Equal(t, int64(size), b8Count(t, ctx, store.conn, "SELECT size FROM payload_objects WHERE basename=?", name))
+	assert.Equal(t, int64(1), b8Count(t, ctx, store.db, "SELECT COUNT(*) FROM payload_objects"))
+	assert.Equal(t, int64(size), b8Count(t, ctx, store.db, "SELECT COALESCE(SUM(size),0) FROM payload_objects"))
+	assert.Equal(t, int64(size), b8Count(t, ctx, store.db, "SELECT size FROM payload_objects WHERE basename=?", name))
 	assert.Equal(
 		t,
 		[]string{name},
@@ -491,13 +491,13 @@ func TestAcceptMaterialCataloguedReuseNotChargedTwice(t *testing.T) {
 	assert.Equal(t, payload, file.Bytes)
 	assert.Equal(t, int64(size), file.Size)
 
-	references := b8IncomingRows(t, ctx, store.conn)
+	references := b8IncomingRows(t, ctx, store.db)
 	require.Len(t, references, 3)
 	assert.Equal(t, []any{int64(first.Revision), first.RecordCID, testBlobCID(first)}, references[0])
 	assert.Equal(t, []any{int64(middle.Revision), middle.RecordCID, testBlobCID(middle)}, references[1])
 	assert.Equal(t, []any{int64(previous.Revision), previous.RecordCID, testBlobCID(previous)}, references[2])
 	assert.Equal(t, testBlobCID(first), references[2][2])
-	require.Equal(t, int64(3), b8Count(t, ctx, store.conn, "SELECT COUNT(*) FROM accepted_events"))
+	require.Equal(t, int64(3), b8Count(t, ctx, store.db, "SELECT COUNT(*) FROM accepted_events"))
 
 	loaded, present, err := store.Load(ctx)
 	require.NoError(t, err)

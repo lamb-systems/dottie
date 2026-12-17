@@ -231,7 +231,7 @@ func TestPublicationAttemptReuseSyncPrecedesReferenceCommit(t *testing.T) {
 					kind = "file"
 				case unix.S_IFDIR:
 					var root unix.Stat_t
-					if err := unix.Fstat(store.rootFD, &root); err != nil {
+					if err := unix.Fstat(store.db.RootFD(), &root); err != nil {
 						return err
 					}
 					if stat.Dev == root.Dev && stat.Ino == root.Ino {
@@ -365,7 +365,7 @@ func TestPublicationAttemptAnonymousCustodyFaultPlacement(t *testing.T) {
 						}
 					case unix.S_IFDIR:
 						var root unix.Stat_t
-						if err := unix.Fstat(store.rootFD, &root); err != nil {
+						if err := unix.Fstat(store.db.RootFD(), &root); err != nil {
 							return err
 						}
 						if stat.Dev == root.Dev && stat.Ino == root.Ino {
@@ -422,10 +422,10 @@ func TestPublicationAttemptAnonymousCustodyFaultPlacement(t *testing.T) {
 			var attempts, objects, refs int
 			require.NoError(
 				t,
-				store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM publication_attempts").Scan(&attempts),
+				store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM publication_attempts").Scan(&attempts),
 			)
-			require.NoError(t, store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM payload_objects").Scan(&objects))
-			require.NoError(t, store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_payload_refs").Scan(&refs))
+			require.NoError(t, store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM payload_objects").Scan(&objects))
+			require.NoError(t, store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM attempt_payload_refs").Scan(&refs))
 			assert.Zero(t, attempts)
 			assert.Zero(t, objects)
 			assert.Zero(t, refs)
@@ -470,7 +470,7 @@ func TestPublicationAttemptReuseSyncsFilePayloadDirectoryAndRootBeforeReference(
 		case unix.S_IFREG:
 			syncOrder = append(syncOrder, "file")
 		case unix.S_IFDIR:
-			if stat.Ino == rootInode(t, store.rootFD) {
+			if stat.Ino == rootInode(t, store.db.RootFD()) {
 				syncOrder = append(syncOrder, "root")
 			} else {
 				syncOrder = append(syncOrder, "payload-directory")
@@ -526,7 +526,7 @@ func TestPublicationAttemptPostlinkDatabaseAbortLeavesReusableCompleteOrphan(t *
 	review := attemptReview()
 	proposal, err := store.PrepareAttempt(ctx, candidate, view, review)
 	require.NoError(t, err)
-	_, err = store.conn.ExecContext(
+	_, err = store.db.ExecContext(
 		ctx,
 		"CREATE TEMP TRIGGER abort_attempt_insert BEFORE INSERT ON main.publication_attempts BEGIN SELECT RAISE(ABORT,'attempt-row-canary'); END",
 	)
@@ -539,17 +539,17 @@ func TestPublicationAttemptPostlinkDatabaseAbortLeavesReusableCompleteOrphan(t *
 	require.Len(t, entries, 1)
 	assert.Equal(t, payloadBasename(acceptedPayload(candidate)), entries[0].Name())
 	var attempts, objects int
-	require.NoError(t, store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM publication_attempts").Scan(&attempts))
-	require.NoError(t, store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM payload_objects").Scan(&objects))
+	require.NoError(t, store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM publication_attempts").Scan(&attempts))
+	require.NoError(t, store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM payload_objects").Scan(&objects))
 	assert.Equal(t, 0, attempts)
 	assert.Equal(t, 0, objects)
-	_, err = store.conn.ExecContext(ctx, "DROP TRIGGER abort_attempt_insert")
+	_, err = store.db.ExecContext(ctx, "DROP TRIGGER abort_attempt_insert")
 	require.NoError(t, err)
 	attempt, err := store.CreateAttempt(ctx, proposal.StateToken, candidate, view, review, proposal.Confirmation)
 	require.NoError(t, err)
 	assert.Equal(t, proposal.AttemptID, attempt.ID)
 	var registered int
-	require.NoError(t, store.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM payload_objects").Scan(&registered))
+	require.NoError(t, store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM payload_objects").Scan(&registered))
 	assert.Equal(t, 1, registered)
 }
 
@@ -613,7 +613,7 @@ func TestPublicationAttemptPrelinkFaultsLeaveNoNamedPartialFile(t *testing.T) {
 			var rows int
 			require.NoError(
 				t,
-				store.conn.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM publication_attempts").
+				store.db.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM publication_attempts").
 					Scan(&rows),
 			)
 			assert.Equal(t, 0, rows)
@@ -641,11 +641,11 @@ func TestPublicationAttemptProcessExitBeforeLinkLeavesNoNamedCandidate(t *testin
 	var attempts, objects int
 	require.NoError(
 		t,
-		check.conn.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM publication_attempts").Scan(&attempts),
+		check.db.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM publication_attempts").Scan(&attempts),
 	)
 	require.NoError(
 		t,
-		check.conn.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM payload_objects").Scan(&objects),
+		check.db.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM payload_objects").Scan(&objects),
 	)
 	assert.Equal(t, 0, attempts)
 	assert.Equal(t, 0, objects)

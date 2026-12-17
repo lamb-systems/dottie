@@ -22,7 +22,7 @@ func incomingNoOpCapture(t *testing.T, ctx context.Context, store *Store) incomi
 	t.Helper()
 	return incomingNoOpState{
 		rows:       readAttemptLogicalRows(t, store),
-		references: b8IncomingRows(t, ctx, store.conn),
+		references: b8IncomingRows(t, ctx, store.db),
 		mutation:   store.attemptMutationRevision,
 		durable:    intakeDurableMutation(t, ctx, store),
 	}
@@ -37,7 +37,7 @@ func requireIncomingNoOpUnchanged(
 ) {
 	t.Helper()
 	require.Equal(t, state.rows, readAttemptLogicalRows(t, store))
-	require.Equal(t, state.references, b8IncomingRows(t, ctx, store.conn))
+	require.Equal(t, state.references, b8IncomingRows(t, ctx, store.db))
 	assert.Equal(t, state.mutation, store.attemptMutationRevision)
 	assert.Equal(t, state.durable, intakeDurableMutation(t, ctx, store))
 	assert.False(t, store.needsReadback)
@@ -98,8 +98,8 @@ func TestAcceptMaterialNoOpValidatesSelectedBytes(t *testing.T) {
 		floor, err := incomingNoOpIntake(ctx, store, f, proposal)
 		require.NoError(t, err)
 		assert.Equal(t, accepted, floor)
-		require.Equal(t, int64(1), b8Count(t, ctx, store.conn, "SELECT COUNT(*) FROM accepted_material_refs"))
-		require.Equal(t, int64(1), b8Count(t, ctx, store.conn, "SELECT COUNT(*) FROM payload_objects"))
+		require.Equal(t, int64(1), b8Count(t, ctx, store.db, "SELECT COUNT(*) FROM accepted_material_refs"))
+		require.Equal(t, int64(1), b8Count(t, ctx, store.db, "SELECT COUNT(*) FROM payload_objects"))
 		assert.False(t, store.needsReadback)
 		loaded, present, err := store.Load(ctx)
 		require.NoError(t, err)
@@ -243,8 +243,8 @@ func TestAcceptMaterialNoOpValidatesFinalizedOwnerBytes(t *testing.T) {
 		floor, err := incomingNoOpIntake(ctx, store, f, proposal)
 		require.NoError(t, err)
 		assert.Equal(t, finalized.Floor, floor)
-		require.Equal(t, int64(1), b8Count(t, ctx, store.conn, "SELECT COUNT(*) FROM payload_objects"))
-		require.Zero(t, b8Count(t, ctx, store.conn, "SELECT COUNT(*) FROM accepted_material_refs"))
+		require.Equal(t, int64(1), b8Count(t, ctx, store.db, "SELECT COUNT(*) FROM payload_objects"))
+		require.Zero(t, b8Count(t, ctx, store.db, "SELECT COUNT(*) FROM accepted_material_refs"))
 		file, err := observeAcceptedMaterialPayloadFile(
 			filepath.Join(directory, payloadDirectoryName, payloadBasename(f.payload)),
 			len(f.payload),
@@ -342,8 +342,8 @@ func TestAcceptMaterialNoOpDirectoryValidation(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, accepted, floor)
 		require.GreaterOrEqual(t, reopened.payloadFD, 0)
-		require.Equal(t, int64(1), b8Count(t, ctx, reopened.conn, "SELECT COUNT(*) FROM accepted_material_refs"))
-		require.Equal(t, int64(1), b8Count(t, ctx, reopened.conn, "SELECT COUNT(*) FROM payload_objects"))
+		require.Equal(t, int64(1), b8Count(t, ctx, reopened.db, "SELECT COUNT(*) FROM accepted_material_refs"))
+		require.Equal(t, int64(1), b8Count(t, ctx, reopened.db, "SELECT COUNT(*) FROM payload_objects"))
 		material, err := reopened.ReadAcceptedMaterial(ctx, f.binding, floor)
 		require.NoError(t, err)
 		assert.Equal(t, floor, material.Floor)
@@ -469,8 +469,8 @@ func TestAcceptMaterialAttachmentPathUnchanged(t *testing.T) {
 		floor, err := store.AcceptMaterial(ctx, ModeAdvance, proposal.StateToken, observation, f.payload, [32]byte{})
 		require.NoError(t, err)
 		assert.Equal(t, accepted, floor)
-		require.Equal(t, int64(1), b8Count(t, ctx, store.conn, "SELECT COUNT(*) FROM accepted_material_refs"))
-		require.Equal(t, int64(1), b8Count(t, ctx, store.conn, "SELECT COUNT(*) FROM payload_objects"))
+		require.Equal(t, int64(1), b8Count(t, ctx, store.db, "SELECT COUNT(*) FROM accepted_material_refs"))
+		require.Equal(t, int64(1), b8Count(t, ctx, store.db, "SELECT COUNT(*) FROM payload_objects"))
 		file, err := observeAcceptedMaterialPayloadFile(
 			filepath.Join(directory, payloadDirectoryName, payloadBasename(f.payload)),
 			len(f.payload),
@@ -517,9 +517,9 @@ func TestAcceptMaterialAttachmentPathUnchanged(t *testing.T) {
 		)
 		assert.Equal(t, Floor{}, floor)
 		requireErrorMetadata(t, err, ErrStorage, StageAcceptMaterial, ReasonMaterialCorrupt)
-		require.Zero(t, b8Count(t, ctx, store.conn, "SELECT COUNT(*) FROM accepted_events"))
-		require.Zero(t, b8Count(t, ctx, store.conn, "SELECT COUNT(*) FROM accepted_material_refs"))
-		require.Zero(t, b8Count(t, ctx, store.conn, "SELECT COUNT(*) FROM payload_objects"))
+		require.Zero(t, b8Count(t, ctx, store.db, "SELECT COUNT(*) FROM accepted_events"))
+		require.Zero(t, b8Count(t, ctx, store.db, "SELECT COUNT(*) FROM accepted_material_refs"))
+		require.Zero(t, b8Count(t, ctx, store.db, "SELECT COUNT(*) FROM payload_objects"))
 		damaged, err := observeAcceptedMaterialPayloadFile(path, len(f.payload))
 		require.NoError(t, err)
 		require.True(t, damaged.Exists)

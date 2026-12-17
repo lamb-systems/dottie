@@ -278,7 +278,7 @@ func (journal *Journal) LiveSettingsEntries(ctx context.Context) ([]SettingsJour
 	if err := journal.checkContext(ctx, StageSettingsJournal); err != nil {
 		return nil, err
 	}
-	rows, err := journal.conn.QueryContext(
+	rows, err := journal.db.QueryContext(
 		ctx,
 		"SELECT entry,vault,target_id,schema_id,path,key,prior_state,prior_type,prior_text,written_state,written_type,written_text,stage,state,seen_floor_revision FROM settings_journal WHERE state IN (?,?) ORDER BY entry",
 		string(JournalStatePending),
@@ -378,7 +378,7 @@ func (journal *Journal) CheckSettingsAdmission(ctx context.Context, floorRevisio
 	if err := journal.checkContext(ctx, StageSettingsJournal); err != nil {
 		return err
 	}
-	rows, err := journal.conn.QueryContext(
+	rows, err := journal.db.QueryContext(
 		ctx,
 		"SELECT entry,state,seen_floor_revision FROM settings_journal WHERE state IN (?,?,?) ORDER BY entry",
 		string(JournalStatePending), string(JournalStateApplied), string(JournalStateIndeterminate),
@@ -416,7 +416,7 @@ func (journal *Journal) SettingsEntryCount(ctx context.Context) (int64, error) {
 	if err := journal.checkContext(ctx, StageSettingsJournal); err != nil {
 		return 0, err
 	}
-	return queryInt64(ctx, journal.conn, "SELECT count(*) FROM settings_journal")
+	return queryInt64(ctx, journal.db, "SELECT count(*) FROM settings_journal")
 }
 
 func validateSettingsJournalIntent(intent SettingsJournalIntent) error {

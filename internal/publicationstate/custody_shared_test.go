@@ -26,7 +26,7 @@ func TestSharedPayloadCapacityPreflightUsesTransactionWithoutDirectory(t *testin
 	t.Cleanup(func() { assert.NoError(t, store.Close()) })
 
 	var root unix.Stat_t
-	require.NoError(t, unix.Fstat(store.rootFD, &root))
+	require.NoError(t, unix.Fstat(store.db.RootFD(), &root))
 	require.Equal(t, uint32(os.Geteuid()), root.Uid)
 	require.Equal(t, uint32(unix.S_IFDIR|0o700), root.Mode&uint32(unix.S_IFMT|0o777))
 	require.Equal(t, -1, store.payloadFD)
@@ -224,7 +224,7 @@ func TestSharedPayloadPersistenceRejectsInvalidInputBeforeFilesystem(t *testing.
 			t.Cleanup(func() { assert.NoError(t, store.Close()) })
 			require.Equal(t, -1, store.payloadFD)
 			requirePayloadDirectoryAbsent(t, directory)
-			before, err := sharedCustodyLogicalRows(ctx, store.conn)
+			before, err := sharedCustodyLogicalRows(ctx, store.db)
 			require.NoError(t, err)
 			require.Empty(t, before["payload_objects"])
 			require.Empty(t, before["publication_attempts"])
@@ -232,12 +232,12 @@ func TestSharedPayloadPersistenceRejectsInvalidInputBeforeFilesystem(t *testing.
 			require.Empty(t, before["retained_publications"])
 			assertNoSharedCustodyPublicPosition(t, ctx, store)
 
-			gotName, gotBytes, persistErr := store.persistPayload(ctx, store.conn, payload, blob, name)
+			gotName, gotBytes, persistErr := store.persistPayload(ctx, store.db, payload, blob, name)
 			assert.Empty(t, gotName)
 			assert.Nil(t, gotBytes)
 			assert.Equal(t, -1, store.payloadFD)
 			assertSharedCustodyPayloadDirectoryAbsent(t, directory)
-			after, snapshotErr := sharedCustodyLogicalRows(ctx, store.conn)
+			after, snapshotErr := sharedCustodyLogicalRows(ctx, store.db)
 			require.NoError(t, snapshotErr)
 			if snapshotErr == nil {
 				assert.True(t, reflect.DeepEqual(before, after))
@@ -250,10 +250,10 @@ func TestSharedPayloadPersistenceRejectsInvalidInputBeforeFilesystem(t *testing.
 
 func beginSharedCustodyTransaction(t *testing.T, ctx context.Context, store *Store) (*sql.Tx, func()) {
 	t.Helper()
-	original := store.conn
+	original := store.db.testConn()
 	var tx *sql.Tx
 	var decoyDB *sql.DB
-	restore := func() { store.conn = original }
+	restore := func() { store.db.setTestConn(original) }
 	t.Cleanup(func() {
 		restore()
 		if tx != nil {
@@ -275,7 +275,7 @@ func beginSharedCustodyTransaction(t *testing.T, ctx context.Context, store *Sto
 	decoyConn, err := decoyDB.Conn(ctx)
 	require.NoError(t, err)
 	require.NoError(t, decoyConn.Close())
-	store.conn = decoyConn
+	store.db.setTestConn(decoyConn)
 	return tx, restore
 }
 
