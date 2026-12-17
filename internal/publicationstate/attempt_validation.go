@@ -318,6 +318,16 @@ func checkedAttemptAdd(left, right uint64) (uint64, bool) {
 	return left + right, true
 }
 
+func maximumAttemptEventKind() string {
+	maximum := attemptEventKinds[0]
+	for _, candidate := range attemptEventKinds[1:] {
+		if len(candidate) > len(maximum) {
+			maximum = candidate
+		}
+	}
+	return maximum
+}
+
 func (s *Store) checkAttemptAdmissionFeasibility(candidate validatedCandidate, stage Stage) error {
 	contextBytes, err := canonicalJSON(contextToWire(candidate.view.input.SuppliedContext))
 	if err != nil || uint64(len(contextBytes)) > uint64(s.limits.SuppliedContextBytes) {
