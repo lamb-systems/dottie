@@ -718,7 +718,7 @@ linters:
       - path: 'internal/publicationstate/(types|incoming_material_intake)\.go'
         linters: [ errorlint ]
         text: 'comparing with ==|switch on an error'
-      - path: 'internal/cli/pull\.go'
+      - path: 'internal/cli/pull_report\.go'
         linters: [ errorlint ]
         text: 'comparing with =='
 
