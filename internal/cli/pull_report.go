@@ -116,7 +116,7 @@ func pullAcceptPositionFailure(command *urfave.Command, output string, err error
 	}
 	unproven := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 	var storeFailure *publicationstate.Error
-	if errors.As(err, &storeFailure) && storeFailure.Class() == publicationstate.ErrStorage {
+	if errors.As(err, &storeFailure) && errors.Is(storeFailure.Class(), publicationstate.ErrStorage) {
 		unproven = true
 	}
 	if unproven {
@@ -145,7 +145,7 @@ func pullAcceptFailure(command *urfave.Command, label, output string, err error)
 	}
 	unproven := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 	var storeFailure *publicationstate.Error
-	if errors.As(err, &storeFailure) && storeFailure.Class() == publicationstate.ErrStorage {
+	if errors.As(err, &storeFailure) && errors.Is(storeFailure.Class(), publicationstate.ErrStorage) {
 		unproven = true
 	}
 	if unproven {

@@ -710,7 +710,7 @@ linters:
       - path: '_test\.go'
         linters: [ unqueryvet ]
 
-      # errorlint wants errors.Is where a value is compared with ==. The three
+      # errorlint wants errors.Is where a value is compared with ==. The
       # reported comparisons compare a *class* sentinel returned by
       # `(*publicationstate.Error).Class()`, which by construction returns one of
       # the class sentinels unwrapped; nothing there carries a wrap, so errors.Is
@@ -718,9 +718,6 @@ linters:
       - path: 'internal/publicationstate/(types|incoming_material_intake)\.go'
         linters: [ errorlint ]
         text: 'comparing with ==|switch on an error'
-      - path: 'internal/cli/pull_report\.go'
-        linters: [ errorlint ]
-        text: 'comparing with =='
 
       # errorlint wants `%w` for the cause in `fmt.Errorf("%w: %v", Sentinel,
       # err)`. The %v is deliberate: this tree wraps exactly one sentinel per
