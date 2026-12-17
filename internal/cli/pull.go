@@ -2604,14 +2604,12 @@ func pullSettingsApplyRefusal(
 type pullApplyJournalGuard struct {
 	journal *publicationstate.Journal
 	lease   *publicationstate.JournalLease
-	open    bool
 }
 
 func (guard *pullApplyJournalGuard) Close() {
-	if !guard.open {
+	if guard == nil {
 		return
 	}
-	guard.open = false
 	if guard.lease != nil {
 		_ = guard.lease.Close()
 	}
@@ -2636,10 +2634,9 @@ func openPullApplyJournalGuard(
 			3,
 		)
 	}
-	guard := &pullApplyJournalGuard{journal: journal, open: true}
 	lease, err := journal.AcquireApplyLease(ctx)
 	if err != nil {
-		guard.Close()
+		_ = journal.Close()
 		return nil, urfave.Exit(
 			label+" refused: the apply journal is held by another run ("+escapeField(
 				pullStoreReason(err),
@@ -2647,8 +2644,7 @@ func openPullApplyJournalGuard(
 			3,
 		)
 	}
-	guard.lease = lease
-	return guard, nil
+	return &pullApplyJournalGuard{journal: journal, lease: lease}, nil
 }
 
 func (guard *pullApplyJournalGuard) resolve(
