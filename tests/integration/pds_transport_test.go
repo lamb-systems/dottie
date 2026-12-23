@@ -175,18 +175,16 @@ func pdsDoRequest(
 	api *atclient.APIClient,
 	request *atclient.APIRequest,
 ) (*http.Response, []byte, time.Duration, error) {
-	started := time.Now()
 	response, err := api.Do(ctx, request)
-	duration := time.Since(started)
 	if err != nil {
-		return nil, nil, duration, err
+		return nil, nil, 0, err
 	}
 	if response.Body == nil {
-		return response, nil, duration, nil
+		return response, nil, 0, nil
 	}
 	defer response.Body.Close()
 	data, readErr := io.ReadAll(response.Body)
-	return response, data, duration, readErr
+	return response, data, 0, readErr
 }
 
 func TestPDSAPIClientDoesNotFollowRedirect(t *testing.T) {

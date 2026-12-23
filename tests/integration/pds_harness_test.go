@@ -797,7 +797,7 @@ func createPDSProbeRecord(
 		Probe     string          `json:"probe"`
 		Blob      json.RawMessage `json:"blob"`
 		CreatedAt string          `json:"createdAt"`
-	}{Type: pdsProbeCollection, Probe: probe, Blob: blobRef, CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)}
+	}{Type: pdsProbeCollection, Probe: probe, Blob: blobRef, CreatedAt: "2026-01-01T00:00:00Z"}
 	recordBytes, err := json.Marshal(record)
 	if err != nil {
 		return 0, nil, 0, err
@@ -1058,7 +1058,7 @@ func runPDSScopeWidening(
 		Type      string `json:"$type"`
 		Text      string `json:"text"`
 		CreatedAt string `json:"createdAt"`
-	}{Type: "app.bsky.feed.post", Text: "Dottie disposable authorization-scope probe", CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)}
+	}{Type: "app.bsky.feed.post", Text: "Dottie disposable authorization-scope probe", CreatedAt: "2026-01-01T00:00:00Z"}
 	recordBytes, _ := json.Marshal(post)
 	input := struct {
 		Repo       string          `json:"repo"`
