@@ -1,14 +1,22 @@
+//go:build linux
+
 package publicationstate
 
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"math"
+	"os"
+	"slices"
 
 	"github.com/lamb-systems/dottie/internal/publication"
+	"golang.org/x/sys/unix"
 )
-
-const ordinaryPublicationLimit = 4079
 
 type validatedRepositoryView struct {
 	input  SuppliedRepositoryView
@@ -311,23 +319,6 @@ func (s *Store) validateAttemptInput(
 	return candidate, nil
 }
 
-func checkedAttemptAdd(left, right uint64) (uint64, bool) {
-	if ^uint64(0)-left < right {
-		return 0, false
-	}
-	return left + right, true
-}
-
-func maximumAttemptEventKind() string {
-	maximum := attemptEventKinds[0]
-	for _, candidate := range attemptEventKinds[1:] {
-		if len(candidate) > len(maximum) {
-			maximum = candidate
-		}
-	}
-	return maximum
-}
-
 func (s *Store) checkAttemptAdmissionFeasibility(candidate validatedCandidate, stage Stage) error {
 	contextBytes, err := canonicalJSON(contextToWire(candidate.view.input.SuppliedContext))
 	if err != nil || uint64(len(contextBytes)) > uint64(s.limits.SuppliedContextBytes) {
@@ -616,49 +607,6 @@ func candidateSnapshotRaw(candidate validatedCandidate) []byte {
 	return bytes.Clone(candidate.snapshotRaw)
 }
 
-func cloneSuppliedView(view SuppliedRepositoryView) SuppliedRepositoryView {
-	out := SuppliedRepositoryView{
-		Origin:          view.Origin,
-		Scope:           view.Scope,
-		SuppliedContext: cloneContext(view.SuppliedContext),
-		Head:            bytes.Clone(view.Head),
-		Snapshots:       cloneSnapshotBlocks(view.Snapshots),
-	}
-	return out
-}
-
-func cloneSnapshotBlocks(blocks []SnapshotBlock) []SnapshotBlock {
-	out := make([]SnapshotBlock, len(blocks))
-	for index, block := range blocks {
-		out[index] = SnapshotBlock{Key: block.Key, Raw: bytes.Clone(block.Raw)}
-	}
-	return out
-}
-
-func validLifecycle(value AttemptLifecycle) bool {
-	switch value {
-	case AttemptPrepared, AttemptUploadStarted, AttemptMayHaveSubmitted, AttemptRetiredSuccess, AttemptRetiredAbandoned:
-		return true
-	default:
-		return false
-	}
-}
-
-func validOutcome(value AttemptOutcome) bool {
-	switch value {
-	case OutcomeNotSubmitted,
-		OutcomeUnresolved,
-		OutcomeAbsentUnresolved,
-		OutcomeCurrent,
-		OutcomeSuperseded,
-		OutcomeLostFence,
-		OutcomeRejected:
-		return true
-	default:
-		return false
-	}
-}
-
 func validateCandidateSegments(
 	input CandidateInput,
 	snapshot publication.SnapshotRecord,
@@ -736,4 +684,1262 @@ func validateCandidateSegments(
 		return nil, classified(ErrInvalid, StageInput, ReasonRecordSet)
 	}
 	return segments, nil
+}
+
+func (s *Store) PrepareDispatch(
+	ctx context.Context,
+	id [16]byte,
+	kind DispatchKind,
+	view SuppliedRepositoryView,
+	review LocalReviewContext,
+) (DispatchProposal, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.checkContext(ctx, StageDispatch); err != nil {
+		return DispatchProposal{}, err
+	}
+	if err := s.requireReadback(StageDispatch); err != nil {
+		return DispatchProposal{}, err
+	}
+	state, err := s.readState(ctx, s.db, StageDispatch)
+	if err != nil {
+		return DispatchProposal{}, err
+	}
+	stored, err := s.loadStoredAttempt(ctx, s.db, id, StageDispatch)
+	if err != nil {
+		return DispatchProposal{}, err
+	}
+	if err := s.validateDispatchReview(ctx, s.db, stored, kind, view, review, state, StageDispatch); err != nil {
+		return DispatchProposal{}, err
+	}
+	token, err := s.currentToken(ctx, s.db, state, StageDispatch)
+	if err != nil {
+		return DispatchProposal{}, err
+	}
+	validatedView, err := validateSuppliedRepositoryView(
+		view,
+		s.binding,
+		s.limits,
+		stored.core.Kind == string(AttemptGenesis),
+	)
+	if err != nil {
+		return DispatchProposal{}, err
+	}
+	if _, err := s.readCandidateUnlocked(ctx, stored, StageDispatch); err != nil {
+		return DispatchProposal{}, err
+	}
+	confirmation, err := makeDispatchConfirmation(s.databaseID, token, id, kind, validatedView.digest, review)
+	if err != nil {
+		return DispatchProposal{}, classified(ErrInvalid, StageDispatch, ReasonRecordSet)
+	}
+	return DispatchProposal{AttemptID: id, Kind: kind, StateToken: token, Confirmation: confirmation}, nil
+}
+
+func (s *Store) BeginUpload(
+	ctx context.Context,
+	id [16]byte,
+	expectedToken [32]byte,
+	view SuppliedRepositoryView,
+	review LocalReviewContext,
+	confirmation [32]byte,
+) (UploadMaterial, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.checkContext(ctx, StageDispatch); err != nil {
+		return UploadMaterial{}, err
+	}
+	if err := s.requireReadback(StageDispatch); err != nil {
+		return UploadMaterial{}, err
+	}
+	state, err := s.readState(ctx, s.db, StageDispatch)
+	if err != nil {
+		return UploadMaterial{}, err
+	}
+	stored, err := s.loadStoredAttempt(ctx, s.db, id, StageDispatch)
+	if err != nil {
+		return UploadMaterial{}, err
+	}
+	if err := s.validateDispatchReview(
+		ctx,
+		s.db,
+		stored,
+		DispatchUpload,
+		view,
+		review,
+		state,
+		StageDispatch,
+	); err != nil {
+		return UploadMaterial{}, err
+	}
+	viewState, err := validateSuppliedRepositoryView(
+		view,
+		s.binding,
+		s.limits,
+		stored.core.Kind == string(AttemptGenesis),
+	)
+	if err != nil {
+		return UploadMaterial{}, err
+	}
+	token, err := s.currentToken(ctx, s.db, state, StageDispatch)
+	if err != nil || !bytes.Equal(token[:], expectedToken[:]) {
+		return UploadMaterial{}, classified(ErrConsent, StageDispatch, ReasonStale)
+	}
+	wantConfirmation, err := makeDispatchConfirmation(s.databaseID, token, id, DispatchUpload, viewState.digest, review)
+	if err != nil || !bytes.Equal(wantConfirmation[:], confirmation[:]) {
+		return UploadMaterial{}, classified(ErrConsent, StageDispatch, ReasonConfirmation)
+	}
+	candidate, err := s.readCandidateUnlocked(ctx, stored, StageDispatch)
+	if err != nil {
+		return UploadMaterial{}, err
+	}
+	if err := s.preflightSidecars(); err != nil {
+		return UploadMaterial{}, storageFailure(ctx, StageDispatch, err)
+	}
+	var nextMutation uint64
+	err = s.withTx(ctx, StageDispatch, func(tx *sql.Tx) error {
+		fresh, err := s.loadStoredAttempt(ctx, tx, id, StageDispatch)
+		if err != nil {
+			return err
+		}
+		state, err := s.readState(ctx, tx, StageDispatch)
+		if err != nil {
+			return err
+		}
+		freshToken, err := s.currentToken(ctx, tx, state, StageDispatch)
+		if err != nil || !bytes.Equal(freshToken[:], expectedToken[:]) {
+			return classified(ErrConsent, StageDispatch, ReasonStale)
+		}
+		lifecycle := AttemptUploadStarted
+		event := ""
+		if fresh.lifecycle == AttemptPrepared {
+			event = "upload-started"
+		} else if fresh.lifecycle != AttemptUploadStarted {
+			return classified(ErrConsent, StageDispatch, ReasonTransition)
+		}
+		nextMutation, err = s.updateAttemptTx(
+			ctx,
+			tx,
+			fresh,
+			lifecycle,
+			OutcomeNotSubmitted,
+			fresh.blocked,
+			"",
+			nil,
+			nil,
+			event,
+			nil,
+			nil,
+			StageDispatch,
+		)
+		return err
+	})
+	if err != nil {
+		return UploadMaterial{}, err
+	}
+	s.attemptMutationRevision = nextMutation
+	record, err := publication.DecodeSnapshot(stored.core.SnapshotRecord)
+	if err != nil || !sameSegmentSummaries(summariesOfRecord(record.Segments), candidate.Segments) {
+		return UploadMaterial{}, classified(ErrSchema, StageDispatch, ReasonCorrupt)
+	}
+	material := UploadMaterial{AttemptID: id, Segments: candidate.Segments, Payloads: candidate.Payloads}
+	entryIndex := 0
+	for _, segment := range record.Segments {
+		if segment.Form != publication.SegmentFormEntries {
+			continue
+		}
+		for _, entry := range segment.Entries {
+			if entryIndex >= len(candidate.Entries) {
+				return UploadMaterial{}, classified(ErrSchema, StageDispatch, ReasonCorrupt)
+			}
+			material.Entries = append(material.Entries, UploadEntry{
+				Path: entry.Path,
+				Blob: publication.BlobReference{
+					CID:      bytes.Clone(entry.Blob.CID),
+					Size:     entry.Size,
+					MIMEType: entry.Blob.MIMEType,
+				},
+				Payload: bytes.Clone(candidate.Entries[entryIndex].Content),
+			})
+			entryIndex++
+		}
+	}
+	return material, nil
+}
+
+func (s *Store) BeginSubmission(
+	ctx context.Context,
+	id [16]byte,
+	expectedToken [32]byte,
+	view SuppliedRepositoryView,
+	review LocalReviewContext,
+	confirmation [32]byte,
+) (SubmissionMaterial, error) {
+	return s.beginSubmission(ctx, id, expectedToken, view, review, confirmation, nil)
+}
+
+func (s *Store) BeginFileSetSubmission(
+	ctx context.Context,
+	id [16]byte,
+	expectedToken [32]byte,
+	view SuppliedRepositoryView,
+	review LocalReviewContext,
+	confirmation [32]byte,
+	uploaded []PayloadEntryReference,
+) (SubmissionMaterial, error) {
+	return s.beginSubmission(ctx, id, expectedToken, view, review, confirmation, uploaded)
+}
+
+func (s *Store) beginSubmission(
+	ctx context.Context,
+	id [16]byte,
+	expectedToken [32]byte,
+	view SuppliedRepositoryView,
+	review LocalReviewContext,
+	confirmation [32]byte,
+	uploaded []PayloadEntryReference,
+) (SubmissionMaterial, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.checkContext(ctx, StageDispatch); err != nil {
+		return SubmissionMaterial{}, err
+	}
+	if err := s.requireReadback(StageDispatch); err != nil {
+		return SubmissionMaterial{}, err
+	}
+	state, err := s.readState(ctx, s.db, StageDispatch)
+	if err != nil {
+		return SubmissionMaterial{}, err
+	}
+	stored, err := s.loadStoredAttempt(ctx, s.db, id, StageDispatch)
+	if err != nil {
+		return SubmissionMaterial{}, err
+	}
+	fileSet := attemptCoreForm(stored.core) == PayloadFormFileSet
+	if fileSet != (uploaded != nil) {
+		return SubmissionMaterial{}, fileSetPayloadUnsupported(StageDispatch)
+	}
+	if err := s.validateDispatchReview(
+		ctx,
+		s.db,
+		stored,
+		DispatchSubmission,
+		view,
+		review,
+		state,
+		StageDispatch,
+	); err != nil {
+		return SubmissionMaterial{}, err
+	}
+	validatedView, err := validateSuppliedRepositoryView(
+		view,
+		s.binding,
+		s.limits,
+		stored.core.Kind == string(AttemptGenesis),
+	)
+	if err != nil {
+		return SubmissionMaterial{}, err
+	}
+	token, err := s.currentToken(ctx, s.db, state, StageDispatch)
+	if err != nil || !bytes.Equal(token[:], expectedToken[:]) {
+		return SubmissionMaterial{}, classified(ErrConsent, StageDispatch, ReasonStale)
+	}
+	wantConfirmation, err := makeDispatchConfirmation(
+		s.databaseID,
+		token,
+		id,
+		DispatchSubmission,
+		validatedView.digest,
+		review,
+	)
+	if err != nil || !bytes.Equal(wantConfirmation[:], confirmation[:]) {
+		return SubmissionMaterial{}, classified(ErrConsent, StageDispatch, ReasonConfirmation)
+	}
+	if stored.lifecycle != AttemptUploadStarted || stored.blocked != "" {
+		return SubmissionMaterial{}, classified(ErrConsent, StageDispatch, ReasonTransition)
+	}
+	candidate, err := s.readCandidateUnlocked(ctx, stored, StageDispatch)
+	if err != nil {
+		return SubmissionMaterial{}, err
+	}
+	record, err := publication.DecodeSnapshot(stored.core.SnapshotRecord)
+	if err != nil || !uploadedEntriesMatch(uploaded, record.Segments) {
+		return SubmissionMaterial{}, classified(ErrConsent, StageDispatch, ReasonUploadIncomplete)
+	}
+	if err := s.preflightSidecars(); err != nil {
+		return SubmissionMaterial{}, storageFailure(ctx, StageDispatch, err)
+	}
+	boundaryEvidence, err := encodeAttemptEvidence(
+		attemptEvidenceWire{
+			Version:           1,
+			Role:              "submission",
+			Scope:             string(view.Scope),
+			ViewDigest:        bytes.Clone(validatedView.digest[:]),
+			Origin:            bindingToWire(view.Origin),
+			Context:           contextToWire(view.SuppliedContext),
+			Head:              bytes.Clone(view.Head),
+			AttemptedKey:      stored.core.SnapshotKey,
+			AttemptedRecord:   bytes.Clone(stored.core.SnapshotRecord),
+			PredecessorRecord: bytes.Clone(stored.core.PredecessorRecord),
+			Outcome:           string(OutcomeUnresolved),
+		},
+	)
+	if err != nil || uint64(len(boundaryEvidence)) > s.attemptLimits.EventBytes {
+		return SubmissionMaterial{}, classified(ErrLimit, StageDispatch, ReasonCapacity)
+	}
+	var nextMutation uint64
+	err = s.withTx(ctx, StageDispatch, func(tx *sql.Tx) error {
+		fresh, err := s.loadStoredAttempt(ctx, tx, id, StageDispatch)
+		if err != nil {
+			return err
+		}
+		state, err := s.readState(ctx, tx, StageDispatch)
+		if err != nil {
+			return err
+		}
+		freshToken, err := s.currentToken(ctx, tx, state, StageDispatch)
+		if err != nil || !bytes.Equal(freshToken[:], expectedToken[:]) {
+			return classified(ErrConsent, StageDispatch, ReasonStale)
+		}
+		if fresh.lifecycle != AttemptUploadStarted || fresh.blocked != "" {
+			return classified(ErrConsent, StageDispatch, ReasonTransition)
+		}
+		nextMutation, err = s.updateAttemptTx(
+			ctx,
+			tx,
+			fresh,
+			AttemptMayHaveSubmitted,
+			OutcomeUnresolved,
+			"",
+			"",
+			nil,
+			nil,
+			"may-have-submitted",
+			boundaryEvidence,
+			nil,
+			StageDispatch,
+		)
+		return err
+	})
+	if err != nil {
+		return SubmissionMaterial{}, err
+	}
+	s.attemptMutationRevision = nextMutation
+	material := SubmissionMaterial{
+		AttemptID:             id,
+		SnapshotCollection:    publication.SnapshotNSID,
+		SnapshotKey:           stored.core.SnapshotKey,
+		SnapshotRecord:        bytes.Clone(candidate.SnapshotRecord),
+		ExpectedSnapshotCID:   bytes.Clone(stored.core.SnapshotCID),
+		SnapshotCreateOnly:    true,
+		HeadCollection:        publication.HeadNSID,
+		HeadKey:               publication.HeadRKeySelf,
+		HeadRecord:            bytes.Clone(candidate.HeadRecord),
+		HeadCreate:            stored.core.Kind == string(AttemptGenesis),
+		ExpectedContext:       cloneContext(view.SuppliedContext),
+		RequiresAtomicBatch:   true,
+		RequiresCreateExclude: true,
+		RequiresPolicyCheck:   s.binding.Backend == BackendSpaces,
+		PayloadForm:           PayloadForm(record.PayloadForm()),
+	}
+	for _, segment := range record.Segments {
+		if segment.Form != publication.SegmentFormEntries {
+			continue
+		}
+		for _, entry := range segment.Entries {
+			material.Entries = append(material.Entries, PayloadEntryReference{
+				Path: entry.Path, CID: bytes.Clone(entry.Blob.CID), Size: entry.Size,
+			})
+		}
+	}
+	if len(stored.core.PredecessorCID) > 0 {
+		material.ExpectedPredecessor = &RecordReference{
+			Key:      stored.core.PredecessorKey,
+			CID:      bytes.Clone(stored.core.PredecessorCID),
+			Sequence: stored.core.CapturedFloor.Sequence,
+		}
+	}
+	return material, nil
+}
+
+func (s *Store) validateDispatchReview(
+	_ context.Context,
+	_ queryer,
+	stored storedAttempt,
+	kind DispatchKind,
+	input SuppliedRepositoryView,
+	review LocalReviewContext,
+	state stateSnapshot,
+	stage Stage,
+) error {
+	if kind != DispatchUpload && kind != DispatchSubmission {
+		return classified(ErrInvalid, stage, ReasonMode)
+	}
+	if stored.blocked != "" {
+		return classified(ErrContinuity, stage, ReasonFloorReplaced)
+	}
+	if stored.lifecycle == AttemptMayHaveSubmitted || stored.lifecycle == AttemptRetiredSuccess ||
+		stored.lifecycle == AttemptRetiredAbandoned {
+		return classified(ErrConsent, stage, ReasonTransition)
+	}
+	if kind == DispatchSubmission && stored.lifecycle != AttemptUploadStarted {
+		return classified(ErrConsent, stage, ReasonTransition)
+	}
+	if kind == DispatchUpload && stored.lifecycle != AttemptPrepared && stored.lifecycle != AttemptUploadStarted {
+		return classified(ErrConsent, stage, ReasonTransition)
+	}
+	if !reviewMatches(stored.core.Review, review) {
+		return classified(ErrConsent, stage, ReasonStale)
+	}
+	if state.revision != stored.core.CapturedRevision || state.generation != stored.core.CapturedGeneration ||
+		!sameCapturedFloor(stored.core.CapturedFloor, state.floor) {
+		return classified(ErrContinuity, stage, ReasonStale)
+	}
+	view, err := validateSuppliedRepositoryView(input, s.binding, s.limits, false)
+	if err != nil {
+		return err
+	}
+	initialContext, err := contextFromWire(stored.core.InitialContext)
+	if err != nil {
+		return classified(ErrSchema, stage, ReasonCorrupt)
+	}
+	if !samePolicy(initialContext.Policy, input.SuppliedContext.Policy) {
+		return classified(ErrContinuity, stage, ReasonContext)
+	}
+	if stored.core.Kind == string(AttemptGenesis) {
+		if !view.empty {
+			return classified(ErrContinuity, stage, ReasonFork)
+		}
+	} else {
+		floor, err := floorFromWire(*stored.core.CapturedFloor)
+		if err != nil {
+			return classified(ErrSchema, stage, ReasonCorrupt)
+		}
+		predecessor, ok := view.byCID[string(floor.RecordCID)]
+		if !ok || !bytes.Equal(predecessor.raw, stored.core.PredecessorRecord) ||
+			view.head.PublicationSeq != floor.Sequence ||
+			!bytes.Equal(view.head.SnapshotCID, floor.RecordCID) {
+			return classified(ErrContinuity, stage, ReasonMissingLineage)
+		}
+		if _, exists := view.byKey[stored.core.SnapshotKey]; exists {
+			return classified(ErrContinuity, stage, ReasonFork)
+		}
+	}
+	return nil
+}
+
+func (s *Store) readCandidateUnlocked(
+	ctx context.Context,
+	stored storedAttempt,
+	stage Stage,
+) (CandidateMaterial, error) {
+	segments, err := segmentSummariesFromWire(stored.core.Segments)
+	if err != nil {
+		return CandidateMaterial{}, classified(ErrSchema, stage, ReasonCorrupt)
+	}
+	record, err := publication.DecodeSnapshot(stored.core.SnapshotRecord)
+	if err != nil {
+		return CandidateMaterial{}, classified(ErrSchema, stage, ReasonCorrupt)
+	}
+	if !sameSegmentSummaries(summariesOfRecord(record.Segments), segments) {
+		return CandidateMaterial{}, classified(ErrSchema, stage, ReasonCorrupt)
+	}
+	packed := 0
+	for _, summary := range segments {
+		if summary.Form == PayloadFormPacked {
+			packed++
+		}
+	}
+	if packed > 0 {
+		var references, retained int
+		if err := s.db.QueryRowContext(
+			ctx,
+			"SELECT (SELECT COUNT(*) FROM attempt_payload_refs WHERE attempt_id=?),(SELECT COUNT(*) FROM retained_publications WHERE attempt_id=?)",
+			stored.core.AttemptID,
+			stored.core.AttemptID,
+		).Scan(&references, &retained); err != nil {
+			return CandidateMaterial{}, classified(ErrSchema, stage, ReasonCorrupt)
+		}
+		if references == 0 && retained != 1 {
+			return CandidateMaterial{}, classified(ErrStorage, stage, ReasonCandidateMissing)
+		}
+	}
+	if err := s.openPayloadDirectoryForRead(); err != nil {
+		return CandidateMaterial{}, classifyCandidateDirectory(err, stage)
+	}
+	recordSegments := make(map[string]publication.SnapshotSegment, len(record.Segments))
+	for _, segment := range record.Segments {
+		recordSegments[segment.Target.ID] = segment
+	}
+	payloads := make([][]byte, len(segments))
+	entries := make([]publication.PayloadEntry, 0)
+	for index, summary := range segments {
+		switch summary.Form {
+		case PayloadFormPacked:
+			name, nameErr := payloadBasenameFromCID(summary.BlobCID)
+			if nameErr != nil || !validPayloadBasename(name) {
+				return CandidateMaterial{}, classified(ErrSchema, stage, ReasonCorrupt)
+			}
+			blob := publication.BlobReference{
+				CID: bytes.Clone(summary.BlobCID), Size: summary.BlobSize,
+				MIMEType: publication.SnapshotBlobMIMEType,
+			}
+			payload, readErr := s.inspectPayloadFile(name, nil, blob)
+			if readErr != nil {
+				return CandidateMaterial{}, classifyCandidateRead(readErr, stage)
+			}
+			payloads[index] = payload
+		case PayloadFormFileSet:
+			segment := recordSegments[summary.TargetID]
+			if len(segment.Entries) != len(summary.Entries) {
+				return CandidateMaterial{}, classified(ErrSchema, stage, ReasonCorrupt)
+			}
+			for entryIndex, reference := range summary.Entries {
+				name, nameErr := payloadBasenameFromCID(reference.CID)
+				if nameErr != nil || !validPayloadBasename(name) {
+					return CandidateMaterial{}, classified(ErrSchema, stage, ReasonCorrupt)
+				}
+				blob := publication.BlobReference{
+					CID: bytes.Clone(reference.CID), Size: reference.Size,
+					MIMEType: publication.SnapshotBlobMIMEType,
+				}
+				content, readErr := s.inspectCustodyObject(name, nil, blob, PayloadFormFileSet)
+				if readErr != nil {
+					return CandidateMaterial{}, classifyCandidateRead(readErr, stage)
+				}
+				entries = append(entries, publication.PayloadEntry{
+					Path: reference.Path, Mode: segment.Entries[entryIndex].Mode,
+					Size: reference.Size, Content: content,
+				})
+			}
+		case PayloadFormSettings:
+		default:
+			return CandidateMaterial{}, classified(ErrSchema, stage, ReasonCorrupt)
+		}
+	}
+	var id [16]byte
+	copy(id[:], stored.core.AttemptID)
+	return CandidateMaterial{
+		AttemptID:      id,
+		SnapshotKey:    stored.core.SnapshotKey,
+		SnapshotRecord: bytes.Clone(stored.core.SnapshotRecord),
+		HeadRecord:     bytes.Clone(stored.core.HeadRecord),
+		Segments:       segments,
+		Payloads:       payloads,
+		Entries:        entries,
+	}, nil
+}
+
+type custodyOperations struct {
+	openTemp func(int, uint32) (int, error)
+	write    func(int, []byte) (int, error)
+	sync     func(int) error
+	link     func(int, int, string) error
+}
+
+func defaultCustodyOperations() custodyOperations {
+	return custodyOperations{
+		openTemp: func(directoryFD int, mode uint32) (int, error) {
+			return unix.Openat(directoryFD, ".", unix.O_TMPFILE|unix.O_RDWR|unix.O_CLOEXEC, mode)
+		},
+		write: unix.Write,
+		sync:  unix.Fsync,
+		link: func(fd, directoryFD int, name string) error {
+			return unix.Linkat(
+				unix.AT_FDCWD,
+				fmt.Sprintf("/proc/self/fd/%d", fd),
+				directoryFD,
+				name,
+				unix.AT_SYMLINK_FOLLOW,
+			)
+		},
+	}
+}
+
+func (s *Store) openPayloadDirectoryForRead() error {
+	if s.payloadFD >= 0 {
+		return s.validatePinnedPayloadDirectory()
+	}
+	fd, err := unix.Openat(
+		s.db.RootFD(),
+		payloadDirectoryName,
+		unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK,
+		0,
+	)
+	if err != nil {
+		return err
+	}
+	var stat unix.Stat_t
+	if err := unix.Fstat(
+		fd,
+		&stat,
+	); err != nil || stat.Mode&unix.S_IFMT != unix.S_IFDIR || stat.Uid != uint32(os.Geteuid()) || stat.Mode&0o777 != 0o700 ||
+		stat.Mode&0o7000 != 0 {
+		_ = unix.Close(fd)
+		return errors.New("unsafe payload directory")
+	}
+	s.payloadFD = fd
+	return nil
+}
+
+func (s *Store) ensurePayloadDirectory() error {
+	if s.payloadFD >= 0 {
+		return s.validatePinnedPayloadDirectory()
+	}
+	created := false
+	if err := unix.Mkdirat(s.db.RootFD(), payloadDirectoryName, 0o700); err == nil {
+		created = true
+	} else if !errors.Is(err, unix.EEXIST) {
+		return err
+	}
+	fd, err := unix.Openat(
+		s.db.RootFD(),
+		payloadDirectoryName,
+		unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK,
+		0,
+	)
+	if err != nil {
+		return err
+	}
+	var stat unix.Stat_t
+	if err := unix.Fstat(
+		fd,
+		&stat,
+	); err != nil || stat.Mode&unix.S_IFMT != unix.S_IFDIR || stat.Uid != uint32(os.Geteuid()) ||
+		stat.Mode&0o7000 != 0 {
+		_ = unix.Close(fd)
+		return errors.New("unsafe payload directory")
+	}
+	if created {
+		if err := unix.Fchmod(fd, 0o700); err != nil {
+			_ = unix.Close(fd)
+			return err
+		}
+	} else if stat.Mode&0o777 != 0o700 || stat.Mode&0o7000 != 0 {
+		_ = unix.Close(fd)
+		return errors.New("unsafe payload directory")
+	}
+	if err := s.syncCustodyFD(s.db.RootFD()); err != nil {
+		_ = unix.Close(fd)
+		return err
+	}
+	s.payloadFD = fd
+	return nil
+}
+
+func (s *Store) validatePinnedPayloadDirectory() error {
+	var stat unix.Stat_t
+	if err := unix.Fstat(
+		s.payloadFD,
+		&stat,
+	); err != nil || stat.Mode&unix.S_IFMT != unix.S_IFDIR || stat.Uid != uint32(os.Geteuid()) || stat.Mode&0o777 != 0o700 ||
+		stat.Mode&0o7000 != 0 {
+		return errors.New("unsafe payload directory")
+	}
+	var named unix.Stat_t
+	if err := unix.Fstatat(s.db.RootFD(), payloadDirectoryName, &named, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return err
+	}
+	if named.Dev != stat.Dev || named.Ino != stat.Ino {
+		return errors.New("changed payload directory")
+	}
+	return nil
+}
+
+func (s *Store) inspectPayloadFile(name string, expected []byte, blob publication.BlobReference) ([]byte, error) {
+	return s.inspectCustodyObject(name, expected, blob, PayloadFormPacked)
+}
+
+func (s *Store) inspectCustodyObject(
+	name string,
+	expected []byte,
+	blob publication.BlobReference,
+	form PayloadForm,
+) ([]byte, error) {
+	if !validPayloadBasename(name) {
+		return nil, errors.New("invalid payload name")
+	}
+	fd, err := unix.Openat(s.payloadFD, name, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	data, readErr := readCustodyPayloadFD(fd, blob, form)
+	closeErr := unix.Close(fd)
+	if readErr != nil {
+		return nil, readErr
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
+	if expected != nil && !bytes.Equal(data, expected) {
+		return nil, errors.New("payload mismatch")
+	}
+	return data, nil
+}
+
+func (s *Store) writeAnonymousPayload(
+	ctx context.Context,
+	payload []byte,
+	blob publication.BlobReference,
+	name string,
+	form PayloadForm,
+) (result error) {
+	fd, err := s.custodyOps.openTemp(s.payloadFD, 0o600)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if closeErr := unix.Close(fd); result == nil && closeErr != nil {
+			result = closeErr
+		}
+	}()
+	if err := unix.Fchmod(fd, 0o600); err != nil {
+		return err
+	}
+	for offset := 0; offset < len(payload); {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		end := min(offset+64*1024, len(payload))
+		written, err := s.custodyOps.write(fd, payload[offset:end])
+		if err != nil {
+			if errors.Is(err, unix.EINTR) {
+				continue
+			}
+			return err
+		}
+		if written <= 0 {
+			return io.ErrShortWrite
+		}
+		offset += written
+	}
+	if err := s.syncCustodyFD(fd); err != nil {
+		return err
+	}
+	if err := s.custodyOps.link(fd, s.payloadFD, name); err != nil {
+		return err
+	}
+	if err := s.syncCustodyFD(s.payloadFD); err != nil {
+		return err
+	}
+	if err := s.syncCustodyFD(s.db.RootFD()); err != nil {
+		return err
+	}
+	if _, err := readCustodyPayloadFD(fd, blob, form); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *Store) syncPayloadOwnership(
+	name string,
+	blob publication.BlobReference,
+	form PayloadForm,
+) (result []byte, resultErr error) {
+	if !validPayloadBasename(name) {
+		return nil, errors.New("invalid payload name")
+	}
+	fd, err := unix.Openat(s.payloadFD, name, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if closeErr := unix.Close(fd); resultErr == nil && closeErr != nil {
+			resultErr = closeErr
+		}
+	}()
+	data, err := readCustodyPayloadFD(fd, blob, form)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.syncCustodyFD(fd); err != nil {
+		return nil, err
+	}
+	if err := s.syncCustodyFD(s.payloadFD); err != nil {
+		return nil, err
+	}
+	if err := s.syncCustodyFD(s.db.RootFD()); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+func (s *Store) syncCustodyFD(fd int) error {
+	if s.custodyOps.sync != nil {
+		return s.custodyOps.sync(fd)
+	}
+	return unix.Fsync(fd)
+}
+
+func (s *Store) inventoryPayloads() (map[string]uint64, uint64, error) {
+	if err := s.ensurePayloadDirectory(); err != nil {
+		return nil, 0, err
+	}
+	dup, err := unix.Openat(
+		s.db.RootFD(),
+		payloadDirectoryName,
+		unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK,
+		0,
+	)
+	if err != nil {
+		return nil, 0, err
+	}
+	var named, pinned unix.Stat_t
+	if unix.Fstat(dup, &named) != nil || unix.Fstat(s.payloadFD, &pinned) != nil || named.Dev != pinned.Dev ||
+		named.Ino != pinned.Ino {
+		_ = unix.Close(dup)
+		return nil, 0, errors.New("changed payload directory")
+	}
+	file := os.NewFile(uintptr(dup), payloadDirectoryName)
+	names, err := file.Readdirnames(int(s.attemptLimits.ManagedObjects) + 1)
+	closeErr := file.Close()
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, 0, err
+	}
+	if closeErr != nil {
+		return nil, 0, closeErr
+	}
+	if uint32(len(names)) > s.attemptLimits.ManagedObjects {
+		return nil, 0, errors.New("payload inventory capacity")
+	}
+	objects := make(map[string]uint64, len(names))
+	var total uint64
+	for _, name := range names {
+		if !validPayloadBasename(name) {
+			return nil, 0, errors.New("unknown payload object")
+		}
+		fd, err := unix.Openat(s.payloadFD, name, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+		if err != nil {
+			return nil, 0, err
+		}
+		var stat unix.Stat_t
+		statErr := unix.Fstat(fd, &stat)
+		closeErr := unix.Close(fd)
+		if statErr != nil || closeErr != nil || !ownedPayloadStatSafe(stat) ||
+			uint64(stat.Size) > publication.MaxBlobBytes {
+			return nil, 0, errors.New("unsafe payload object")
+		}
+		size := uint64(stat.Size)
+		objects[name] = size
+		if ^uint64(0)-total < size {
+			return nil, 0, errors.New("payload inventory overflow")
+		}
+		total += size
+	}
+	return objects, total, nil
+}
+
+func (s *Store) checkPayloadCapacityWithQueryer(
+	ctx context.Context,
+	q queryer,
+	name string,
+	size uint64,
+	createDirectory bool,
+) error {
+	return s.checkPayloadBatchCapacity(ctx, q, map[string]uint64{name: size}, createDirectory)
+}
+
+func (s *Store) checkPayloadBatchCapacity(
+	ctx context.Context,
+	q queryer,
+	batch map[string]uint64,
+	createDirectory bool,
+) error {
+	if s.payloadFD < 0 && !createDirectory {
+		fd, openErr := unix.Openat(
+			s.db.RootFD(),
+			payloadDirectoryName,
+			unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK,
+			0,
+		)
+		if errors.Is(openErr, unix.ENOENT) {
+			var catalogued any
+			if err := q.QueryRowContext(ctx, "SELECT COUNT(*) FROM payload_objects").Scan(&catalogued); err != nil {
+				return err
+			}
+			count, ok := rawInt64(catalogued)
+			var total uint64
+			for _, size := range batch {
+				if ^uint64(0)-total < size {
+					return errors.New("payload inventory overflow")
+				}
+				total += size
+			}
+			if !ok || count != 0 || total > s.attemptLimits.CustodyBytes ||
+				uint64(len(batch)) > uint64(s.attemptLimits.ManagedObjects) {
+				return errors.New("payload inventory")
+			}
+			return nil
+		}
+		if openErr != nil {
+			return openErr
+		}
+		var stat unix.Stat_t
+		if err := unix.Fstat(
+			fd,
+			&stat,
+		); err != nil || stat.Mode&unix.S_IFMT != unix.S_IFDIR || stat.Uid != uint32(os.Geteuid()) || stat.Mode&0o777 != 0o700 ||
+			stat.Mode&0o7000 != 0 {
+			_ = unix.Close(fd)
+			return errors.New("unsafe payload directory")
+		}
+		s.payloadFD = fd
+	}
+	objects, total, err := s.inventoryPayloads()
+	if err != nil {
+		return err
+	}
+	registered := map[string]uint64{}
+	rows, err := q.QueryContext(ctx, "SELECT blob_cid,basename,size FROM payload_objects")
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var cidValue any
+		var basename string
+		var stored any
+		if err := rows.Scan(&cidValue, &basename, &stored); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		blobCID, cidOK := rawBytes(cidValue)
+		storedSize, ok := rawInt64(stored)
+		wantedName, nameErr := payloadBasenameFromCID(blobCID)
+		if !cidOK || !ok || storedSize <= 0 || !validPayloadBasename(basename) || nameErr != nil ||
+			wantedName != basename {
+			_ = rows.Close()
+			return errStoredValue
+		}
+		registered[basename] = uint64(storedSize)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for basename, cataloguedSize := range registered {
+		actualSize, exists := objects[basename]
+		if !exists {
+			if ^uint64(0)-total < cataloguedSize {
+				return errors.New("payload inventory overflow")
+			}
+			total += cataloguedSize
+			objects[basename] = cataloguedSize
+		} else if actualSize != cataloguedSize {
+			return errStoredValue
+		}
+	}
+	if uint32(len(objects)) > s.attemptLimits.ManagedObjects || total > s.attemptLimits.CustodyBytes {
+		return errors.New("payload capacity")
+	}
+	for _, name := range slices.Sorted(maps.Keys(batch)) {
+		size := batch[name]
+		if existingSize, exists := objects[name]; exists {
+			if existingSize != size {
+				return errStoredValue
+			}
+			continue
+		}
+		if uint32(len(objects)) >= s.attemptLimits.ManagedObjects || size > s.attemptLimits.CustodyBytes ||
+			total > s.attemptLimits.CustodyBytes-size {
+			return errors.New("payload capacity")
+		}
+		objects[name] = size
+		total += size
+	}
+	return nil
+}
+
+type stagedPayload struct {
+	path string
+	name string
+	blob publication.BlobReference
+}
+
+func (s *Store) persistCandidatePayloads(
+	ctx context.Context,
+	candidate validatedCandidate,
+) ([]stagedPayload, error) {
+	staged := make([]stagedPayload, 0)
+	for _, segment := range candidate.segments {
+		for _, entry := range segment.entries {
+			reference := publication.BlobReference{
+				CID:      bytes.Clone(entry.blob.CID),
+				Size:     entry.blob.Size,
+				MIMEType: entry.blob.MIMEType,
+			}
+			name, _, err := s.persistPayloadObject(
+				ctx,
+				s.db,
+				entry.content,
+				reference,
+				payloadBasename(entry.content),
+				PayloadFormFileSet,
+			)
+			if err != nil {
+				return nil, err
+			}
+			staged = append(staged, stagedPayload{path: entry.path, name: name, blob: reference})
+		}
+		if len(segment.payload) == 0 {
+			continue
+		}
+		name, _, err := s.persistPayload(
+			ctx,
+			s.db,
+			segment.payload,
+			segment.blob,
+			payloadBasename(segment.payload),
+		)
+		if err != nil {
+			return nil, err
+		}
+		staged = append(staged, stagedPayload{name: name, blob: segment.blob})
+	}
+	return staged, nil
+}
+
+func (s *Store) persistPayload(
+	ctx context.Context,
+	q queryer,
+	payload []byte,
+	blob publication.BlobReference,
+	name string,
+) (string, []byte, error) {
+	return s.persistPayloadObject(ctx, q, payload, blob, name, PayloadFormPacked)
+}
+
+func (s *Store) persistPayloadObject(
+	ctx context.Context,
+	q queryer,
+	payload []byte,
+	blob publication.BlobReference,
+	name string,
+	form PayloadForm,
+) (string, []byte, error) {
+	if form == PayloadFormFileSet {
+		if err := validateFileSetEntryForCustody(payload, blob, name); err != nil {
+			return "", nil, err
+		}
+	} else if err := validatePayloadForCustody(payload, blob, name); err != nil {
+		return "", nil, err
+	}
+	if err := s.ensurePayloadDirectory(); err != nil {
+		return "", nil, err
+	}
+	var cataloguedName string
+	var cataloguedSize any
+	err := q.QueryRowContext(ctx, "SELECT basename,size FROM payload_objects WHERE blob_cid=?", blob.CID).
+		Scan(&cataloguedName, &cataloguedSize)
+	if err == nil {
+		size, ok := rawInt64(cataloguedSize)
+		if !ok || size <= 0 || uint64(size) != blob.Size || cataloguedName != name {
+			return "", nil, errStoredValue
+		}
+		if _, err := s.syncPayloadOwnership(name, blob, form); err != nil {
+			return "", nil, err
+		}
+		return name, nil, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", nil, err
+	}
+	if err := s.checkPayloadBatchCapacity(ctx, q, map[string]uint64{name: blob.Size}, true); err != nil {
+		return "", nil, err
+	}
+	var existing unix.Stat_t
+	if err := unix.Fstatat(s.payloadFD, name, &existing, unix.AT_SYMLINK_NOFOLLOW); err == nil {
+		if _, err := s.syncPayloadOwnership(name, blob, form); err != nil {
+			return "", nil, err
+		}
+		return name, nil, nil
+	} else if !errors.Is(err, unix.ENOENT) {
+		return "", nil, err
+	}
+	if err := s.writeAnonymousPayload(ctx, payload, blob, name, form); err != nil {
+		return "", nil, err
+	}
+	data, err := s.syncPayloadOwnership(name, blob, form)
+	if err != nil {
+		return "", nil, err
+	}
+	return name, data, nil
+}
+
+type FirstConflictEvidence struct {
+	AttemptID    [16]byte
+	ID           [32]byte
+	Evidence     []byte
+	Head         []byte
+	HeadKey      string
+	HeadRecord   []byte
+	HeadSequence uint64
+}
+
+type firstConflictRecord struct {
+	Body   []byte
+	ID     [32]byte
+	Digest []byte
+}
+
+func makeFirstConflictRecord(
+	attempt storedAttempt,
+	proofBytes []byte,
+	ordinal uint32,
+	mutationRevision uint64,
+	stateDigest [32]byte,
+	blocked string,
+) (firstConflictRecord, error) {
+	var proof attemptEvidenceWire
+	if len(proofBytes) == 0 || strictJSON(proofBytes, &proof) != nil || proof.Version != 1 || proof.Role != "outcome" ||
+		proof.Outcome != string(OutcomeLostFence) ||
+		ordinal == 0 ||
+		mutationRevision == 0 ||
+		len(stateDigest) != 32 ||
+		(blocked != "" && blocked != "blocked-floor-replaced") {
+		return firstConflictRecord{}, errors.New("first conflict")
+	}
+	coreDigest := makeAttemptCoreDigest(attempt.coreBytes)
+	wire := firstConflictWire{
+		Version:          1,
+		AttemptID:        bytes.Clone(attempt.core.AttemptID),
+		CoreDigest:       bytes.Clone(coreDigest[:]),
+		EventOrdinal:     ordinal,
+		MutationRevision: mutationRevision,
+		EventStateDigest: bytes.Clone(stateDigest[:]),
+		Blocked:          blocked,
+		Proof:            proof,
+	}
+	body, err := canonicalJSON(wire)
+	if err != nil {
+		return firstConflictRecord{}, err
+	}
+	id := domainHash("systems.lamb.dottie.publication-attempt-first-conflict.v1", body)
+	digest := domainHash("systems.lamb.dottie.publication-attempt-evidence.v1", body)
+	return firstConflictRecord{Body: body, ID: id, Digest: bytes.Clone(digest[:])}, nil
+}
+
+func (s *Store) validateFirstConflict(
+	attempt storedAttempt,
+	body, digest, eventBody []byte,
+) (FirstConflictEvidence, error) {
+	var wire firstConflictWire
+	if len(body) == 0 || len(body) > int(s.attemptLimits.EvidenceSlotBytes) || strictJSON(body, &wire) != nil ||
+		wire.Version != 1 {
+		return FirstConflictEvidence{}, errors.New("first conflict envelope")
+	}
+	canonical, err := canonicalJSON(wire)
+	if err != nil || !bytes.Equal(canonical, body) {
+		return FirstConflictEvidence{}, errors.New("first conflict canonical")
+	}
+	id := domainHash("systems.lamb.dottie.publication-attempt-first-conflict.v1", body)
+	rowDigest := domainHash("systems.lamb.dottie.publication-attempt-evidence.v1", body)
+	coreDigest := makeAttemptCoreDigest(attempt.coreBytes)
+	if len(digest) != 32 || !bytes.Equal(rowDigest[:], digest) || len(wire.AttemptID) != 16 ||
+		!bytes.Equal(wire.AttemptID, attempt.core.AttemptID) ||
+		len(wire.CoreDigest) != 32 ||
+		!bytes.Equal(wire.CoreDigest, coreDigest[:]) ||
+		wire.EventOrdinal == 0 ||
+		wire.MutationRevision <= attempt.createdOrder ||
+		wire.MutationRevision > attempt.mutationRevision ||
+		wire.MutationRevision > math.MaxInt64 ||
+		len(wire.EventStateDigest) != 32 ||
+		(wire.Blocked != "" && wire.Blocked != "blocked-floor-replaced") ||
+		attempt.outcome != OutcomeLostFence {
+		return FirstConflictEvidence{}, errors.New("first conflict binding")
+	}
+	var event attemptEventWire
+	if strictJSON(eventBody, &event) != nil || event.Version != 1 || event.Kind != "outcome-lost-fence" ||
+		event.Ordinal != wire.EventOrdinal ||
+		len(event.Evidence) != 32 ||
+		!bytes.Equal(event.Evidence, id[:]) ||
+		!bytes.Equal(event.StateDigest, wire.EventStateDigest) {
+		return FirstConflictEvidence{}, errors.New("first conflict event")
+	}
+	proofBytes, err := encodeAttemptEvidence(wire.Proof)
+	if err != nil || wire.Proof.Version != 1 || wire.Proof.Role != "outcome" ||
+		wire.Proof.Outcome != string(OutcomeLostFence) ||
+		s.validateAttemptEvidenceWire(attempt, "outcome", wire.Proof) != nil {
+		return FirstConflictEvidence{}, errors.New("first conflict proof")
+	}
+	expectedStateDigest, err := makeAttemptStateDigest(
+		attempt.coreBytes,
+		AttemptMayHaveSubmitted,
+		OutcomeLostFence,
+		wire.Blocked,
+		wire.MutationRevision,
+		proofBytes,
+		nil,
+	)
+	if err != nil || !bytes.Equal(expectedStateDigest[:], wire.EventStateDigest) {
+		return FirstConflictEvidence{}, errors.New("first conflict state")
+	}
+	if len(wire.Proof.Suffix) == 0 {
+		return FirstConflictEvidence{}, errors.New("first conflict suffix")
+	}
+	last := wire.Proof.Suffix[len(wire.Proof.Suffix)-1]
+	record, err := publication.DecodeSnapshot(last.Raw)
+	if err != nil {
+		return FirstConflictEvidence{}, errors.New("first conflict head record")
+	}
+	return FirstConflictEvidence{
+		AttemptID:    attemptIDFromCore(attempt.core),
+		ID:           id,
+		Evidence:     bytes.Clone(body),
+		Head:         bytes.Clone(wire.Proof.Head),
+		HeadKey:      last.Key,
+		HeadRecord:   bytes.Clone(last.Raw),
+		HeadSequence: record.PublicationSeq,
+	}, nil
+}
+
+func (s *Store) ReadFirstConflict(ctx context.Context, id [16]byte) (FirstConflictEvidence, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.checkContext(ctx, StageHistory); err != nil {
+		return FirstConflictEvidence{}, false, err
+	}
+	if err := s.requireReadback(StageHistory); err != nil {
+		return FirstConflictEvidence{}, false, err
+	}
+	if _, err := s.readState(ctx, s.db, StageHistory); err != nil {
+		return FirstConflictEvidence{}, false, err
+	}
+	attempt, err := s.loadStoredAttempt(ctx, s.db, id, StageHistory)
+	if err != nil {
+		return FirstConflictEvidence{}, false, err
+	}
+	var bodyValue any
+	err = s.db.QueryRowContext(ctx, "SELECT body FROM attempt_evidence WHERE attempt_id=? AND role='first-conflict'", id[:]).
+		Scan(&bodyValue)
+	if errors.Is(err, sql.ErrNoRows) {
+		return FirstConflictEvidence{}, false, nil
+	}
+	if err != nil {
+		return FirstConflictEvidence{}, false, storageFailure(ctx, StageHistory, err)
+	}
+	body, ok := rawBytes(bodyValue)
+	if !ok {
+		return FirstConflictEvidence{}, false, classified(ErrSchema, StageHistory, ReasonCorrupt)
+	}
+	var digestValue, eventValue any
+	if err := s.db.QueryRowContext(ctx, "SELECT digest FROM attempt_evidence WHERE attempt_id=? AND role='first-conflict'", id[:]).
+		Scan(&digestValue); err != nil {
+		return FirstConflictEvidence{}, false, storageFailure(ctx, StageHistory, err)
+	}
+	if err := s.db.QueryRowContext(ctx, "SELECT body FROM attempt_events WHERE attempt_id=? AND kind='outcome-lost-fence'", id[:]).
+		Scan(&eventValue); err != nil {
+		return FirstConflictEvidence{}, false, classified(ErrSchema, StageHistory, ReasonCorrupt)
+	}
+	digest, digestOK := rawBytes(digestValue)
+	eventBody, eventOK := rawBytes(eventValue)
+	if !digestOK || !eventOK {
+		return FirstConflictEvidence{}, false, classified(ErrSchema, StageHistory, ReasonCorrupt)
+	}
+	result, err := s.validateFirstConflict(attempt, body, digest, eventBody)
+	if err != nil {
+		return FirstConflictEvidence{}, false, classified(ErrSchema, StageHistory, ReasonCorrupt)
+	}
+	return result, true, nil
 }

@@ -1,15 +1,20 @@
-package publicationstate
+package statestore
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
-	"syscall"
+	"strings"
 	"testing"
 
+	"github.com/lamb-systems/dottie/internal/model"
+	"github.com/lamb-systems/dottie/internal/publication"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -535,7 +540,7 @@ func TestJournalDeleteResolutionLeavesUndecidableRowsIndeterminate(t *testing.T)
 func TestJournalEntryBoundRefusesBeforeWriting(t *testing.T) {
 	ctx := context.Background()
 	journal, _ := newJournal(t)
-	tx, err := journal.db.testConn().BeginTx(ctx, nil)
+	tx, err := journal.db.TestConn().BeginTx(ctx, nil)
 	require.NoError(t, err)
 	statement, err := tx.PrepareContext(
 		ctx,
@@ -577,78 +582,6 @@ func TestJournalEntryBoundRefusesBeforeWriting(t *testing.T) {
 	requireJournalError(t, err, ErrLimit, StageJournal, ReasonCapacity)
 	assert.Equal(t, int64(journalMaxEntries), journalStoredCount(t, journal, "journal"))
 	assert.Equal(t, int64(0), journalStoredCount(t, journal, "backups"))
-}
-
-func TestJournalLeavesPositionStoreUntouched(t *testing.T) {
-	ctx := context.Background()
-	fixture := newFixture(t, BackendPublicRepo)
-	directory := t.TempDir()
-	require.NoError(t, os.Chmod(directory, 0o700))
-	store, err := Open(directory, fixture.binding)
-	require.NoError(t, err)
-	require.Equal(t, 4, store.schemaVersion)
-	require.NoError(t, store.Close())
-
-	before := journalPositionStoreBytes(t, directory)
-	require.NotEmpty(t, before)
-	assert.Contains(t, before, "publication.db")
-
-	journal, err := OpenJournal(directory)
-	require.NoError(t, err)
-	preimage := []byte("original")
-	entry, err := journal.BeginJournal(ctx, journalTestIntent(preimage, []byte("replacement"), 1))
-	require.NoError(t, err)
-	_, err = journal.BackupBytes(ctx, *entry.BackupDigest)
-	require.NoError(t, err)
-	require.NoError(t, journal.CompleteJournal(ctx, entry, ObservedJournalFile([]byte("replacement"))))
-	second, err := journal.BeginJournal(ctx, journalTestIntent(nil, []byte("replacement"), 1))
-	require.NoError(t, err)
-	require.NoError(t, journal.MarkIndeterminate(ctx, second))
-	_, err = journal.ResolveInterrupted(ctx, func(JournalEntry) (ObservedFile, error) { return ObservedFile{}, nil })
-	require.NoError(t, err)
-	require.NoError(t, journal.Close())
-
-	after := journalPositionStoreBytes(t, directory)
-	assert.Equal(t, before, after)
-	for _, name := range []string{journalDatabaseName, journalLockName} {
-		info, statErr := os.Lstat(filepath.Join(directory, name))
-		require.NoError(t, statErr)
-		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
-		stat, ok := info.Sys().(*syscall.Stat_t)
-		require.True(t, ok)
-		assert.Equal(t, uint32(os.Geteuid()), stat.Uid)
-	}
-
-	reopened, err := Open(directory, fixture.binding)
-	require.NoError(t, err)
-	assert.Equal(t, 4, reopened.schemaVersion)
-	_, present, err := reopened.Load(ctx)
-	require.NoError(t, err)
-	assert.False(t, present)
-	require.NoError(t, reopened.Close())
-}
-
-func journalPositionStoreBytes(t *testing.T, directory string) map[string]string {
-	t.Helper()
-	entries, err := os.ReadDir(directory)
-	require.NoError(t, err)
-	files := map[string]string{}
-	for _, entry := range entries {
-		if entry.IsDir() || journalFile(entry.Name()) {
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join(directory, entry.Name()))
-		require.NoError(t, err)
-		info, err := entry.Info()
-		require.NoError(t, err)
-		files[entry.Name()] = string(data) + "|" + info.Mode().String()
-	}
-	return files
-}
-
-func journalFile(name string) bool {
-	return name == journalDatabaseName || name == journalLockName || name == journalWalName || name == journalShmName ||
-		name == journalLeaseName
 }
 
 func TestJournalBeginRefusesReusingCorruptBackup(t *testing.T) {
@@ -867,7 +800,7 @@ func TestJournalApplyLeaseIsExclusiveAndRefusesImmediately(t *testing.T) {
 
 func legacyJournalDirectory(t *testing.T) string {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("testdata", "journals-v2", "schema2-pending.db"))
+	raw, err := os.ReadFile(filepath.Join("..", "publicationstate", "testdata", "journals-v2", "schema2-pending.db"))
 	require.NoError(t, err)
 	directory := t.TempDir()
 	require.NoError(t, os.Chmod(directory, 0o700))
@@ -923,4 +856,709 @@ func TestLiveJournalRowsCountsAFrozenV2Journal(t *testing.T) {
 	live, err := LiveJournalRows(directory)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), live, "a pre-v3 journal's live row was not counted")
+}
+
+func settingsJournalFixture(t *testing.T) (*Journal, [32]byte) {
+	t.Helper()
+	journal, _ := newJournal(t)
+	var vault [32]byte
+	vault[0] = 0x62
+	return journal, vault
+}
+
+func settingsJournalIntent(vault [32]byte, written SettingsValue) SettingsJournalIntent {
+	return SettingsJournalIntent{
+		Vault: vault,
+		Anchor: SettingsJournalAnchor{
+			TargetID: "desktop", SchemaID: "org.gnome.desktop.interface",
+			Path: "/org/gnome/desktop/interface/", Key: "color-scheme",
+		},
+		Prior:             SettingsValue{Present: true, Type: "s", Text: "'default'"},
+		Written:           written,
+		SeenFloorRevision: 1,
+	}
+}
+
+func TestSettingsJournalRecordsAndCompletesAnIntent(t *testing.T) {
+	ctx := context.Background()
+	journal, vault := settingsJournalFixture(t)
+	written := SettingsValue{Present: true, Type: "s", Text: "'prefer-dark'"}
+	entry, err := journal.BeginSettingsJournal(ctx, settingsJournalIntent(vault, written))
+	require.NoError(t, err)
+	assert.Equal(t, JournalStatePending, entry.State)
+
+	live, err := journal.LiveSettingsEntries(ctx)
+	require.NoError(t, err)
+	require.Len(t, live, 1)
+	assert.Equal(t, entry.Anchor, live[0].Anchor)
+	assert.Equal(t, written, live[0].Written)
+
+	require.NoError(t, journal.CompleteSettingsJournal(ctx, entry, written))
+	live, err = journal.LiveSettingsEntries(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, live)
+	require.NoError(t, journal.CheckSettingsAdmission(ctx, 1))
+}
+
+func TestSettingsJournalRefusesACompletionThatDoesNotMatchTheWrittenImage(t *testing.T) {
+	ctx := context.Background()
+	journal, vault := settingsJournalFixture(t)
+	entry, err := journal.BeginSettingsJournal(
+		ctx, settingsJournalIntent(vault, SettingsValue{Present: true, Type: "s", Text: "'prefer-dark'"}),
+	)
+	require.NoError(t, err)
+	err = journal.CompleteSettingsJournal(ctx, entry, SettingsValue{Present: true, Type: "s", Text: "'other'"})
+	require.Error(t, err)
+	live, liveErr := journal.LiveSettingsEntries(ctx)
+	require.NoError(t, liveErr)
+	assert.Len(t, live, 1)
+}
+
+func TestSettingsJournalResolvesAnInterruptedIntentFromObservation(t *testing.T) {
+	ctx := context.Background()
+	journal, vault := settingsJournalFixture(t)
+	written := SettingsValue{Present: true, Type: "s", Text: "'prefer-dark'"}
+	_, err := journal.BeginSettingsJournal(ctx, settingsJournalIntent(vault, written))
+	require.NoError(t, err)
+
+	resolutions, err := journal.ResolveInterruptedSettings(
+		ctx,
+		func(SettingsJournalAnchor) (SettingsValue, error) { return written, nil },
+	)
+	require.NoError(t, err)
+	require.Len(t, resolutions, 1)
+	assert.Equal(t, JournalOutcomeApplied, resolutions[0].Outcome)
+
+	_, err = journal.BeginSettingsJournal(ctx, settingsJournalIntent(vault, written))
+	require.NoError(t, err)
+	resolutions, err = journal.ResolveInterruptedSettings(
+		ctx,
+		func(SettingsJournalAnchor) (SettingsValue, error) {
+			return SettingsValue{}, errors.New("backend unavailable")
+		},
+	)
+	require.NoError(t, err)
+	require.Len(t, resolutions, 1, "an unobservable row produced no resolution")
+	assert.Equal(t, JournalOutcomeUnobserved, resolutions[0].Outcome)
+	live, liveErr := journal.LiveSettingsEntries(ctx)
+	require.NoError(t, liveErr)
+	assert.Len(t, live, 1, "an unobservable row was retired")
+}
+
+func TestSettingsJournalResolvesAPriorImageAsFailedAndAnythingElseAsIndeterminate(t *testing.T) {
+	ctx := context.Background()
+	journal, vault := settingsJournalFixture(t)
+	intent := settingsJournalIntent(vault, SettingsValue{Present: true, Type: "s", Text: "'prefer-dark'"})
+
+	_, err := journal.BeginSettingsJournal(ctx, intent)
+	require.NoError(t, err)
+	resolutions, err := journal.ResolveInterruptedSettings(
+		ctx,
+		func(SettingsJournalAnchor) (SettingsValue, error) { return intent.Prior, nil },
+	)
+	require.NoError(t, err)
+	require.Len(t, resolutions, 1)
+	assert.Equal(t, JournalOutcomeFailed, resolutions[0].Outcome)
+
+	_, err = journal.BeginSettingsJournal(ctx, intent)
+	require.NoError(t, err)
+	resolutions, err = journal.ResolveInterruptedSettings(
+		ctx,
+		func(SettingsJournalAnchor) (SettingsValue, error) {
+			return SettingsValue{Present: true, Type: "s", Text: "'third-party'"}, nil
+		},
+	)
+	require.NoError(t, err)
+	require.Len(t, resolutions, 1)
+	assert.Equal(t, JournalOutcomeIndeterminate, resolutions[0].Outcome)
+
+	err = journal.CheckSettingsAdmission(ctx, 1)
+	var blocked *JournalBlockedError
+	require.ErrorAs(t, err, &blocked)
+}
+
+func TestSettingsJournalBlocksAdmissionForALiveRow(t *testing.T) {
+	ctx := context.Background()
+	journal, vault := settingsJournalFixture(t)
+	_, err := journal.BeginSettingsJournal(ctx, settingsJournalIntent(vault, SettingsValue{}))
+	require.NoError(t, err)
+
+	err = journal.CheckSettingsAdmission(ctx, 0)
+	var blocked *JournalBlockedError
+	require.ErrorAs(t, err, &blocked)
+	assert.Equal(t, JournalStatePending, blocked.State)
+}
+
+func TestSettingsJournalRefusesAResetIntentThatCarriesAValue(t *testing.T) {
+	ctx := context.Background()
+	journal, vault := settingsJournalFixture(t)
+	intent := settingsJournalIntent(vault, SettingsValue{Present: false, Type: "s", Text: "'value'"})
+	_, err := journal.BeginSettingsJournal(ctx, intent)
+	require.Error(t, err)
+}
+
+func TestLiveJournalRowsCountsSettingsIntents(t *testing.T) {
+	ctx := context.Background()
+	directory := t.TempDir()
+	require.NoError(t, os.Chmod(directory, 0o700))
+	journal, err := OpenJournal(directory)
+	require.NoError(t, err)
+	var vault [32]byte
+	vault[0] = 0x62
+	_, err = journal.BeginSettingsJournal(ctx, settingsJournalIntent(vault, SettingsValue{}))
+	require.NoError(t, err)
+	require.NoError(t, journal.Close())
+
+	live, err := LiveJournalRows(directory)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), live)
+}
+
+func TestCheckAdmissionCountsALiveSettingsRow(t *testing.T) {
+	ctx := context.Background()
+	journal, vault := settingsJournalFixture(t)
+	_, err := journal.BeginSettingsJournal(ctx, settingsJournalIntent(vault, SettingsValue{}))
+	require.NoError(t, err)
+
+	err = journal.CheckAdmission(ctx, 1)
+	var blocked *JournalBlockedError
+	require.ErrorAs(t, err, &blocked, "the admission budget ignored a live settings row")
+
+	live, liveErr := journal.LiveSettingsEntries(ctx)
+	require.NoError(t, liveErr)
+	require.Len(t, live, 1)
+	require.NoError(t, journal.FailSettingsJournal(ctx, live[0]))
+	require.NoError(t, journal.CheckAdmission(ctx, 1))
+}
+
+func fixturePackedSummary() SegmentSummary {
+	return SegmentSummary{TargetID: "files", Form: PayloadFormPacked, BlobCID: []byte{0x55, 0x12}, BlobSize: 4096}
+}
+
+func fixtureEntriesSummary() SegmentSummary {
+	cidValue, _ := publication.RawPayloadCID([]byte("entry"))
+	return SegmentSummary{
+		TargetID: "desktop", Form: PayloadFormFileSet,
+		Entries: []PayloadEntryReference{{Path: "init.lua", CID: cidValue, Size: 5}},
+	}
+}
+
+func fixtureSettingsSummary() SegmentSummary {
+	return SegmentSummary{TargetID: "shell", Form: PayloadFormSettings, Settings: [32]byte{0x01}}
+}
+
+func TestStoredAttemptWireCarriesEverySegmentForm(t *testing.T) {
+	summaries := []SegmentSummary{fixtureEntriesSummary(), fixturePackedSummary(), fixtureSettingsSummary()}
+	encoded, err := encodeSegmentSummaries(summaries)
+	require.NoError(t, err)
+
+	wire := attemptCoreWire{
+		Version:               3,
+		AttemptID:             bytes.Repeat([]byte{1}, 16),
+		DatabaseID:            bytes.Repeat([]byte{2}, 32),
+		SnapshotCID:           []byte{3},
+		HeadCID:               []byte{4},
+		Segments:              segmentSummariesToWire(summaries),
+		CandidateConfirmation: bytes.Repeat([]byte{6}, 32),
+		InitialViewDigest:     bytes.Repeat([]byte{7}, 32),
+	}
+	coreBytes, err := encodeAttemptCore(wire)
+	require.NoError(t, err)
+	decoded, err := decodeAttemptCore(coreBytes)
+	require.NoError(t, err)
+	assert.Equal(t, wire, decoded)
+
+	roundTrip, err := decodeSegmentSummaries(encoded)
+	require.NoError(t, err)
+	assert.Equal(t, summaries, roundTrip)
+}
+
+func TestStoredFloorWireCarriesEverySegmentForm(t *testing.T) {
+	summaries := []SegmentSummary{fixtureEntriesSummary(), fixturePackedSummary(), fixtureSettingsSummary()}
+	encoded, err := encodeSegmentSummaries(summaries)
+	require.NoError(t, err)
+	decoded, err := decodeSegmentSummaries(encoded)
+	require.NoError(t, err)
+	assert.Equal(t, summaries, decoded)
+
+	floor := Floor{
+		DatabaseID: [32]byte{1}, Revision: 1, Generation: 1, Provenance: ProvenanceFirst,
+		AnchorCID: []byte{2}, Binding: Binding{AccountDID: testDID, Repository: "at://" + testDID},
+		Head: []byte{3}, SnapshotKey: "0000000000000000", RecordCID: []byte{4},
+		Segments: summaries,
+	}
+	floorBytes, err := encodeFloor(floor)
+	require.NoError(t, err)
+	roundTrip, err := decodeFloor(floorBytes)
+	require.NoError(t, err)
+	assert.Equal(t, summaries, roundTrip.Segments)
+}
+
+func TestSegmentSummariesRefuseAtTheDocumentedBounds(t *testing.T) {
+	require.Error(t, validateSegmentSummaries(nil))
+	require.Error(t, validateSegmentSummaries([]SegmentSummary{{TargetID: "files", Form: PayloadFormPacked}}))
+	require.Error(t, validateSegmentSummaries([]SegmentSummary{{TargetID: "files", Form: PayloadFormFileSet}}))
+	require.Error(t, validateSegmentSummaries([]SegmentSummary{{TargetID: "files", Form: PayloadFormSettings}}))
+	require.Error(t, validateSegmentSummaries([]SegmentSummary{
+		{TargetID: "b", Form: PayloadFormPacked, BlobCID: []byte{1}, BlobSize: 1},
+		{TargetID: "a", Form: PayloadFormPacked, BlobCID: []byte{1}, BlobSize: 1},
+	}))
+	require.NoError(t, validateSegmentSummaries([]SegmentSummary{fixturePackedSummary()}))
+}
+
+func TestAttemptSegmentsMustMatchTheirSnapshotRecord(t *testing.T) {
+	record := publication.SnapshotRecord{
+		SchemaVersion: publication.SchemaVersion,
+		Vault:         [32]byte{1},
+		PublicationID: [16]byte{1},
+		Segments: []publication.SnapshotSegment{
+			{
+				Target: fixturePackedTarget(),
+				Form:   publication.SegmentFormPacked,
+				Blob: publication.BlobReference{
+					CID:      mustPayloadRawCID(t, []byte("payload")),
+					Size:     4096,
+					MIMEType: publication.SnapshotBlobMIMEType,
+				},
+			},
+		},
+	}
+	segments := summariesOfRecord(record.Segments)
+	encoded, err := encodeSegmentSummaries(segments)
+	require.NoError(t, err)
+	wire := attemptCoreWire{Version: 3, Segments: segmentSummariesToWire(segments)}
+	assert.Equal(t, segments, func() []SegmentSummary {
+		decoded, err := segmentSummariesFromWire(wire.Segments)
+		require.NoError(t, err)
+		return decoded
+	}())
+	assert.NotEmpty(t, encoded)
+}
+
+func TestSegmentConsumersRefuseTheWrongForm(t *testing.T) {
+	packed := fixturePackedSummary()
+	entries := fixtureEntriesSummary()
+	settings := fixtureSettingsSummary()
+
+	assert.Nil(t, testFileSet(packed))
+	assert.NotNil(t, testFileSet(entries))
+	assert.Equal(t, entries.Entries, fileSetEntries(entries))
+	assert.Nil(t, fileSetEntries(packed))
+	assert.Empty(t, testBlobCID(entries))
+	assert.Empty(t, testBlobSize(settings))
+
+	require.NoError(t, validateSegmentMaterialLimits(entries, DefaultAttemptLimits()))
+}
+
+func TestSegmentEvidenceHeadBindingCarriesNoPayloadCID(t *testing.T) {
+	record := publication.SnapshotRecord{
+		SchemaVersion: publication.SchemaVersion,
+		Vault:         [32]byte{1},
+		PublicationID: [16]byte{1},
+		Segments: []publication.SnapshotSegment{
+			{
+				Target: fixturePackedTarget(),
+				Form:   publication.SegmentFormPacked,
+				Blob: publication.BlobReference{
+					CID:      mustPayloadRawCID(t, []byte("payload")),
+					Size:     4096,
+					MIMEType: publication.SnapshotBlobMIMEType,
+				},
+			},
+		},
+	}
+	raw, err := publication.EncodeSnapshot(record)
+	require.NoError(t, err)
+	recordCID, err := publication.RecordCID(raw)
+	require.NoError(t, err)
+	head, err := publication.EncodeHead(publication.HeadRecord{
+		SchemaVersion: publication.SchemaVersion, Vault: record.Vault, SnapshotCID: recordCID,
+	})
+	require.NoError(t, err)
+	key, err := publication.SequenceKey(0)
+	require.NoError(t, err)
+	assert.NoError(t, publication.VerifyHeadBinding(head, raw, key))
+	assert.NotContains(t, string(head), "blobCid")
+}
+
+const (
+	layoutBindingDID      = "did:plc:abcdefghijklmnopqrstuvwx"
+	layoutBindingVaultB64 = "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+	layoutBindingProfile  = "systems.lamb.dottie.vaultSnapshotV2+systems.lamb.dottie.vaultHeadV2;schemaVersion=2"
+)
+
+func layoutBinding() Binding {
+	binding := Binding{
+		AccountDID: layoutBindingDID,
+		Backend:    BackendPublicRepo,
+		Repository: "at://" + layoutBindingDID,
+		Vault:      [32]byte{0x01},
+	}
+	return binding
+}
+
+func TestBindingKeyLayoutWireIsByteCompatibleForOriginalAndExplicitForExtra(t *testing.T) {
+	original := layoutBinding()
+	encoded, err := encodeBinding(original)
+	require.NoError(t, err)
+	assert.True(t,
+		bytes.Equal(encoded, []byte(
+			`{"accountDid":"`+layoutBindingDID+`","backend":"public-repo","repository":"at://`+layoutBindingDID+
+				`","vault":"`+layoutBindingVaultB64+`","profile":"`+layoutBindingProfile+`"}`,
+		)),
+		"original binding encoding changed: %s",
+		encoded,
+	)
+
+	extra := original
+	extra.KeyLayout = publication.KeyLayoutExtra
+	encodedExtra, err := encodeBinding(extra)
+	require.NoError(t, err)
+	assert.True(t,
+		bytes.Equal(encodedExtra, []byte(
+			`{"accountDid":"`+layoutBindingDID+`","backend":"public-repo","repository":"at://`+layoutBindingDID+
+				`","vault":"`+layoutBindingVaultB64+`","profile":"`+layoutBindingProfile+
+				`","layout":"extra"}`,
+		)),
+		"extra binding encoding changed: %s",
+		encodedExtra,
+	)
+
+	for _, test := range []struct {
+		name    string
+		encoded []byte
+		want    publication.KeyLayout
+	}{{"original", encoded, publication.KeyLayoutOriginal}, {"extra", encodedExtra, publication.KeyLayoutExtra}} {
+		t.Run(test.name, func(t *testing.T) {
+			var wire bindingWire
+			require.NoError(t, strictJSON(test.encoded, &wire))
+			decoded, err := bindingFromWire(wire)
+			require.NoError(t, err)
+			assert.Equal(t, test.want, decoded.KeyLayout)
+			reencoded, err := encodeBinding(decoded)
+			require.NoError(t, err)
+			assert.Equal(t, test.encoded, reencoded)
+		})
+	}
+
+	require.Error(t, strictJSON(
+		[]byte(
+			strings.Replace(
+				string(encoded),
+				`"profile":"`+layoutBindingProfile+`"`,
+				`"profile":"`+layoutBindingProfile+`","layout":""`,
+				1,
+			),
+		),
+		&bindingWire{},
+	))
+	var explicitOriginal bindingWire
+	require.NoError(t, strictJSON(
+		[]byte(
+			strings.Replace(
+				string(encoded),
+				`"profile":"`+layoutBindingProfile+`"`,
+				`"profile":"`+layoutBindingProfile+`","layout":"original"`,
+				1,
+			),
+		),
+		&explicitOriginal,
+	))
+	_, err = bindingFromWire(explicitOriginal)
+	require.Error(t, err)
+	require.Error(t, strictJSON(
+		[]byte(
+			strings.Replace(
+				string(encoded),
+				`"profile":"`+layoutBindingProfile+`"`,
+				`"profile":"`+layoutBindingProfile+`","layout":"extra","layout":"extra"`,
+				1,
+			),
+		),
+		&bindingWire{},
+	))
+}
+
+func TestBindingDirectJSONOmitsOriginalLayout(t *testing.T) {
+	original := layoutBinding()
+	encoded, err := canonicalJSON(original)
+	require.NoError(t, err)
+	assert.NotContains(t, string(encoded), `"layout"`)
+
+	extra := original
+	extra.KeyLayout = publication.KeyLayoutExtra
+	encodedExtra, err := canonicalJSON(extra)
+	require.NoError(t, err)
+	assert.Contains(t, string(encodedExtra), `"layout":"extra"`)
+}
+
+func TestBindingKeyLayoutIsPartOfBindingIdentity(t *testing.T) {
+	original := layoutBinding()
+	extra := original
+	extra.KeyLayout = publication.KeyLayoutExtra
+	assert.False(t, sameBinding(original, extra))
+	assert.True(t, sameBinding(original, original))
+	assert.True(t, sameBinding(extra, extra))
+}
+
+func TestBindingKeyLayoutRejectsUnsupportedValues(t *testing.T) {
+	binding := layoutBinding()
+	binding.KeyLayout = "future"
+	encoded, err := encodeBinding(binding)
+	require.NoError(t, err)
+	var wire bindingWire
+	require.NoError(t, strictJSON(encoded, &wire))
+	_, err = bindingFromWire(wire)
+	require.Error(t, err)
+	assert.True(t, bytes.Contains(encoded, []byte(`"layout":"future"`)))
+}
+
+func TestAttemptHistoryEncodingKeepsOriginalLayoutBytes(t *testing.T) {
+	binding := layoutBinding()
+	original := Attempt{CapturedFloor: &Floor{Binding: binding}}
+	encoded, err := canonicalJSON(original)
+	require.NoError(t, err)
+	assert.NotContains(t, string(encoded), `"layout"`)
+
+	extraBinding := binding
+	extraBinding.KeyLayout = publication.KeyLayoutExtra
+	extra := Attempt{CapturedFloor: &Floor{Binding: extraBinding}}
+	extraEncoded, err := canonicalJSON(extra)
+	require.NoError(t, err)
+	assert.Contains(t, string(extraEncoded), `"layout":"extra"`)
+	assert.Equal(t, string(encoded), strings.Replace(string(extraEncoded), `,"layout":"extra"`, "", 1))
+}
+
+const testDID = "did:plc:abcdefghijklmnopqrstuvwx"
+
+func fixturePackedTarget() model.Target {
+	return model.Target{
+		ID: "files", Source: model.SourceFiles, SourceVersion: model.SourceVersion,
+		Root: &model.FileRoot{Base: model.RootHome, Path: "config", Kind: model.SelectionDirectory},
+	}
+}
+
+func mustPayloadRawCID(t *testing.T, payload []byte) []byte {
+	t.Helper()
+	cidValue, err := publication.RawPayloadCID(payload)
+	require.NoError(t, err)
+	return cidValue
+}
+
+func testSegmentsOf(value any) []SegmentSummary {
+	switch typed := value.(type) {
+	case Floor:
+		return typed.Segments
+	case *Floor:
+		return typed.Segments
+	case Attempt:
+		return typed.Segments
+	case *Attempt:
+		return typed.Segments
+	case attemptCoreWire:
+		segments, _ := segmentSummariesFromWire(typed.Segments)
+		return segments
+	case *attemptCoreWire:
+		segments, _ := segmentSummariesFromWire(typed.Segments)
+		return segments
+	case []SegmentSummary:
+		return typed
+	case SegmentSummary:
+		return []SegmentSummary{typed}
+	case *SegmentSummary:
+		return []SegmentSummary{*typed}
+	}
+	return nil
+}
+
+func testBlobCID(value any) []byte {
+	for _, summary := range testSegmentsOf(value) {
+		if summary.Form == PayloadFormPacked {
+			return summary.BlobCID
+		}
+	}
+	return nil
+}
+
+func testBlobSize(value any) uint64 {
+	for _, summary := range testSegmentsOf(value) {
+		if summary.Form == PayloadFormPacked {
+			return summary.BlobSize
+		}
+	}
+	return 0
+}
+
+func testFileSet(value any) *FileSetPayload {
+	for _, summary := range testSegmentsOf(value) {
+		if summary.Form == PayloadFormFileSet {
+			return &FileSetPayload{Entries: summary.Entries}
+		}
+	}
+	return nil
+}
+
+func fileSetEntries(value any) []PayloadEntryReference {
+	fileSet := testFileSet(value)
+	if fileSet == nil {
+		return nil
+	}
+	return fileSet.Entries
+}
+
+func TestPublicationAttemptEventWireGolden(t *testing.T) {
+	var state [32]byte
+	for index := range state {
+		state[index] = 1
+	}
+	body, digest, err := makeAttemptEvent([16]byte{}, 1, "created", nil, nil, state)
+	require.NoError(t, err)
+	expected := []byte(
+		`{"version":1,"ordinal":1,"kind":"created","previousDigest":null,"evidence":null,"stateDigest":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="}`,
+	)
+	assert.Equal(t, expected, body)
+	assert.Equal(t, "4cca5c1ed41e941993eed3c77c2caf12e14beb471355ed19ecc92830150a97b0", hex.EncodeToString(digest))
+}
+
+func TestPublicationAttemptEvidenceWireRejectsNoncanonicalAndUnknownData(t *testing.T) {
+	wire := attemptEvidenceWire{
+		Version:         1,
+		Role:            "retirement",
+		AttemptedKey:    "0000000000000000",
+		AttemptedRecord: []byte{1, 2, 3},
+		Outcome:         string(OutcomeNotSubmitted),
+	}
+	encoded, err := encodeAttemptEvidence(wire)
+	require.NoError(t, err)
+	var decoded attemptEvidenceWire
+	require.NoError(t, strictJSON(encoded, &decoded))
+	assert.Equal(t, wire, decoded)
+
+	unknown := bytes.Clone(encoded)
+	unknown[len(unknown)-1] = ','
+	unknown = append(unknown, []byte(`"unknown":true}`)...)
+	require.Error(t, strictJSON(unknown, &decoded))
+	duplicate := append([]byte(`{"version":1,`), encoded[1:]...)
+	require.Error(t, strictJSON(duplicate, &decoded))
+	noncanonical := append([]byte{' '}, encoded...)
+	require.Error(t, strictJSON(noncanonical, &decoded))
+	assert.Error(t, strictJSON([]byte{0xff}, &decoded))
+}
+
+func FuzzPublicationAttemptEvidenceWire(f *testing.F) {
+	valid, err := encodeAttemptEvidence(
+		attemptEvidenceWire{
+			Version:         1,
+			Role:            "retirement",
+			AttemptedKey:    "0000000000000000",
+			AttemptedRecord: []byte{1},
+			Outcome:         string(OutcomeNotSubmitted),
+		},
+	)
+	require.NoError(f, err)
+	f.Add(valid)
+	f.Add([]byte(`{"version":1,"version":1}`))
+	f.Add([]byte(`{"version":1,"unknown":true}`))
+	f.Add([]byte{0x80})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if len(data) > 1<<20 {
+			return
+		}
+		var wire attemptEvidenceWire
+		if strictJSON(data, &wire) == nil {
+			canonical, err := canonicalJSON(wire)
+			require.NoError(t, err)
+			assert.Equal(t, data, canonical)
+		}
+	})
+}
+
+func TestStrictPrivateJSONRejectsDuplicateUnknownTrailingAndArrayBinary(t *testing.T) {
+	wire := bindingToWire(
+		Binding{
+			AccountDID: "did:plc:abcdefghijklmnopqrstuvwx",
+			Backend:    BackendPublicRepo,
+			Repository: "at://did:plc:abcdefghijklmnopqrstuvwx",
+			Vault:      [32]byte{1},
+		},
+	)
+	encoded, err := canonicalJSON(wire)
+	require.NoError(t, err)
+	var decoded bindingWire
+	require.NoError(t, strictJSON(encoded, &decoded))
+	for _, invalid := range [][]byte{
+		[]byte(strings.Replace(string(encoded), `"backend":"public-repo"`, `"backend":"public-repo","backend":"spaces"`, 1)),
+		[]byte(strings.TrimSuffix(string(encoded), `}`) + `,"extension":true}`),
+		append(bytes.Clone(encoded), []byte(` {}`)...),
+		[]byte(strings.Replace(string(encoded), `"vault":"`, `"vault":[`, 1)),
+	} {
+		assert.Error(t, strictJSON(invalid, &decoded))
+	}
+}
+
+func TestSuppliedSetFramingBindsCountAndLengths(t *testing.T) {
+	blocks := []SnapshotBlock{{Key: "0000000000000000", Raw: []byte{1}}, {Key: "0000000000000001", Raw: []byte{2, 3}}}
+	framed := makeSetDigest(blocks)
+	independentlyFramed := independentSetDigest(blocks)
+	assert.Equal(t, independentlyFramed, framed)
+	ambiguousPartition := []SnapshotBlock{
+		{Key: "0000000000000000", Raw: []byte{1, 2}},
+		{Key: "0000000000000001", Raw: []byte{3}},
+	}
+	assert.NotEqual(t, framed, makeSetDigest(ambiguousPartition))
+	assert.NotEqual(t, framed, makeSetDigest(blocks[:1]))
+}
+
+func independentSetDigest(blocks []SnapshotBlock) [32]byte {
+	hash := sha256.New()
+	hash.Write([]byte("systems.lamb.dottie.local-record-set.v1"))
+	hash.Write([]byte{0})
+	var count [4]byte
+	binary.BigEndian.PutUint32(count[:], uint32(len(blocks)))
+	hash.Write(count[:])
+	for _, block := range blocks {
+		hash.Write([]byte(block.Key))
+		var length [4]byte
+		binary.BigEndian.PutUint32(length[:], uint32(len(block.Raw)))
+		hash.Write(length[:])
+		hash.Write(block.Raw)
+	}
+	var digest [32]byte
+	copy(digest[:], hash.Sum(nil))
+	return digest
+}
+
+func FuzzStrictPrivateWireJSON(f *testing.F) {
+	wire := stateTokenWire{
+		Version:    1,
+		DatabaseID: bytes.Repeat([]byte{0x5a}, 32),
+		Revision:   1,
+		Generation: 1,
+		Binding: bindingWire{
+			AccountDID: "did:plc:abcdefghijklmnopqrstuvwx",
+			Backend:    string(BackendPublicRepo),
+			Repository: "at://did:plc:abcdefghijklmnopqrstuvwx",
+			Vault:      bytes.Repeat([]byte{0x31}, 32),
+			Profile:    storageProfile,
+		},
+		Limits: limitsToWire(DefaultLimits()),
+		Floor:  nil,
+	}
+	valid, err := canonicalJSON(wire)
+	require.NoError(f, err)
+	f.Add(valid)
+	f.Add([]byte(`{"version":1,"version":1}`))
+	f.Add([]byte{0x80})
+	f.Fuzz(func(t *testing.T, encoded []byte) {
+		if len(encoded) > 32<<10 {
+			return
+		}
+		var decoded stateTokenWire
+		if err := strictJSON(encoded, &decoded); err != nil {
+			return
+		}
+		canonical, err := canonicalJSON(decoded)
+		require.NoError(t, err)
+		assert.Equal(t, canonical, encoded)
+	})
 }

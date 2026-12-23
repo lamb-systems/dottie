@@ -6,35 +6,12 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"errors"
+	"math"
 
 	"github.com/lamb-systems/dottie/internal/publication"
 )
 
 const maxEncodedFloorBytes = 65536
-
-type queryer interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-	ExecContext(context.Context, string, ...any) (sql.Result, error)
-}
-
-func queryInt64(ctx context.Context, q queryer, query string, args ...any) (int64, error) {
-	var value any
-	if err := q.QueryRowContext(ctx, query, args...).Scan(&value); err != nil {
-		return 0, err
-	}
-	number, ok := rawInt64(value)
-	if !ok {
-		return 0, errStoredValue
-	}
-	return number, nil
-}
-func queryReadError(ctx context.Context, stage Stage, err error) error {
-	if errors.Is(err, errStoredValue) {
-		return classified(ErrSchema, stage, ReasonCorrupt)
-	}
-	return storageFailure(ctx, stage, err)
-}
 
 type stateSnapshot struct {
 	floor      *Floor
@@ -529,10 +506,6 @@ func (s *Store) rejectActiveCandidate(ctx context.Context, q queryer, candidate 
 	return nil
 }
 
-func validMode(mode Mode) bool {
-	return mode == ModeFirstUse || mode == ModeAdvance || mode == ModeReplaceFloor
-}
-
 func (s *Store) proposal(
 	mode Mode,
 	observation validatedObservation,
@@ -893,26 +866,6 @@ func (s *Store) readState(ctx context.Context, source queryer, stage Stage) (sta
 	return state, nil
 }
 
-func scanRawValues(rows *sql.Rows, count int) ([]any, error) {
-	values := make([]any, count)
-	dest := make([]any, count)
-	for i := range values {
-		dest[i] = &values[i]
-	}
-	if err := rows.Scan(dest...); err != nil {
-		return nil, err
-	}
-	return values, nil
-}
-func rawInt64(value any) (int64, bool)  { number, ok := value.(int64); return number, ok }
-func rawBytes(value any) ([]byte, bool) { data, ok := value.([]byte); return data, ok }
-func rawNullableBytes(value any) ([]byte, bool) {
-	if value == nil {
-		return nil, true
-	}
-	return rawBytes(value)
-}
-
 func (s *Store) verifyAudit(ctx context.Context, source queryer, state stateSnapshot, stage Stage) error {
 	var aggregates [3]any
 	if err := source.QueryRowContext(ctx, "SELECT COUNT(*),COALESCE(SUM(logical_bytes),0),COALESCE(SUM(length(body)+COALESCE(length(old_floor),0)+length(new_floor)+length(digest)),0) FROM accepted_events").
@@ -1148,26 +1101,6 @@ func (s *Store) verifyAudit(ctx context.Context, source queryer, state stateSnap
 	}
 	if err := s.verifyAcceptedRecords(ctx, source, referencedRecords, stage); err != nil {
 		return err
-	}
-	return nil
-}
-
-func validatePersistedFloor(floor Floor, binding Binding, databaseID [32]byte, limits Limits) error {
-	if validateBinding(floor.Binding) != nil || !sameBinding(floor.Binding, binding) ||
-		floor.DatabaseID != databaseID || !floorFieldsBounded(floor) {
-		return errors.New("floor")
-	}
-	if floor.Provenance != ProvenanceFirst && floor.Provenance != ProvenanceReplace {
-		return errors.New("floor")
-	}
-	if validateFloorPayload(floor) != nil {
-		return errors.New("floor")
-	}
-	if sequence, err := publication.ParseSequenceKey(floor.SnapshotKey); err != nil || sequence != floor.Sequence {
-		return errors.New("floor")
-	}
-	if validateContext(floor.SuppliedContext, binding, limits) != nil {
-		return errors.New("floor")
 	}
 	return nil
 }
@@ -1596,10 +1529,6 @@ func recordLogicalBytes(record validatedRecord) uint64 {
 	return uint64(len(record.raw) + len(record.ref.CID) + len(record.ref.Key) + 8)
 }
 
-func eventLogicalBytes(body, digest, oldFloor, newFloor []byte, mode, reason, stop string) uint64 {
-	return uint64(len(body) + len(digest) + len(oldFloor) + len(newFloor) + len(mode) + len(reason) + len(stop) + 8)
-}
-
 func buildFloor(
 	dbid [32]byte,
 	binding Binding,
@@ -1645,47 +1574,8 @@ func buildFloor(
 	}
 }
 
-func blobReference(raw []byte) publication.BlobReference {
-	record, _ := publication.DecodeSnapshot(raw)
-	blob, _ := record.SegmentBlob()
-	return blob
-}
-
-func cloneFloor(floor Floor) Floor {
-	out := floor
-	out.AnchorCID = bytes.Clone(floor.AnchorCID)
-	out.Binding = floor.Binding
-	out.SuppliedContext = cloneContext(floor.SuppliedContext)
-	out.Head = bytes.Clone(floor.Head)
-	out.RecordCID = bytes.Clone(floor.RecordCID)
-	out.Segments = cloneSegmentSummaries(floor.Segments)
-	return out
-}
-func cloneReference(ref RecordReference) RecordReference {
-	return RecordReference{Key: ref.Key, CID: bytes.Clone(ref.CID), Sequence: ref.Sequence}
-}
-func cloneReferences(refs []RecordReference) []RecordReference {
-	out := make([]RecordReference, 0, len(refs))
-	for _, ref := range refs {
-		out = append(out, cloneReference(ref))
-	}
-	return out
-}
 func cloneValidatedRecord(record validatedRecord) validatedRecord {
 	return validatedRecord{ref: cloneReference(record.ref), raw: bytes.Clone(record.raw)}
-}
-func nullable(value []byte) any {
-	if value == nil {
-		return nil
-	}
-	return value
-}
-func mustCanonicalFloor(floor Floor) []byte { encoded, _ := encodeFloor(floor); return encoded }
-func storedOrInputError(stage Stage, err error) error {
-	if err != nil {
-		return classified(ErrInvalid, StageInput, ReasonRecordSet)
-	}
-	return classified(ErrSchema, stage, ReasonCorrupt)
 }
 func (s *Store) preflightSidecars() error {
 	for _, name := range []string{"publication.db", "publication.db.lock", "publication.db-wal", "publication.db-shm"} {
@@ -1729,29 +1619,323 @@ func firstUseFloorShape(next Floor, records []validatedRecord) bool {
 	return next.Provenance == ProvenanceFirst && bytes.Equal(next.AnchorCID, next.RecordCID)
 }
 
-func advanceKeepsFloorLineage(next Floor, old *Floor) bool {
-	return next.Generation == old.Generation && next.Provenance == old.Provenance &&
-		bytes.Equal(next.AnchorCID, old.AnchorCID)
+func (s *Store) updateAttemptTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	current storedAttempt,
+	lifecycle AttemptLifecycle,
+	outcome AttemptOutcome,
+	blocked string,
+	evidenceRole string,
+	evidence []byte,
+	retirement []byte,
+	eventKind string,
+	eventEvidence []byte,
+	stateDigestResult *[32]byte,
+	stage Stage,
+) (uint64, error) {
+	return s.updateAttemptTxWithFirstConflict(
+		ctx,
+		tx,
+		current,
+		lifecycle,
+		outcome,
+		blocked,
+		evidenceRole,
+		evidence,
+		retirement,
+		eventKind,
+		eventEvidence,
+		nil,
+		stateDigestResult,
+		stage,
+	)
 }
 
-func replacementFloorShape(next Floor, old *Floor) bool {
-	return next.Generation == old.Generation+1 && next.Provenance == ProvenanceReplace &&
-		bytes.Equal(next.AnchorCID, next.RecordCID)
+func (s *Store) updateAttemptTxWithFirstConflict(
+	ctx context.Context,
+	tx *sql.Tx,
+	current storedAttempt,
+	lifecycle AttemptLifecycle,
+	outcome AttemptOutcome,
+	blocked string,
+	evidenceRole string,
+	evidence []byte,
+	retirement []byte,
+	eventKind string,
+	eventEvidence, firstConflictProof []byte,
+	stateDigestResult *[32]byte,
+	stage Stage,
+) (uint64, error) {
+	mutation, err := s.reconcileAttemptMutationRevision(ctx, tx, stage)
+	if err != nil {
+		return 0, err
+	}
+	if mutation >= math.MaxInt64 {
+		return 0, classified(ErrLimit, stage, ReasonCapacity)
+	}
+	nextMutation := mutation + 1
+	terminal := bytes.Clone(current.terminal)
+	if evidence != nil {
+		terminal = bytes.Clone(evidence)
+	}
+	nextRetirement := bytes.Clone(current.retirement)
+	if retirement != nil {
+		nextRetirement = bytes.Clone(retirement)
+	}
+	digest, err := makeAttemptStateDigest(
+		current.coreBytes,
+		lifecycle,
+		outcome,
+		blocked,
+		nextMutation,
+		terminal,
+		nextRetirement,
+	)
+	if err != nil {
+		return 0, classified(ErrSchema, stage, ReasonCorrupt)
+	}
+	if stateDigestResult != nil {
+		*stateDigestResult = digest
+	}
+	var eventBody, eventDigest []byte
+	var logicalIncrease int64
+	if eventKind != "" {
+		var ordinalValue any
+		var previous []byte
+		err := tx.QueryRowContext(ctx, "SELECT ordinal,digest FROM attempt_events WHERE attempt_id=? ORDER BY ordinal DESC LIMIT 1", current.core.AttemptID).
+			Scan(&ordinalValue, &previous)
+		ordinal := uint32(1)
+		if err == nil {
+			last, ok := rawInt64(ordinalValue)
+			if !ok || last < 1 || uint64(last) >= uint64(s.attemptLimits.LifecycleEvents) || len(previous) != 32 {
+				return 0, classified(ErrLimit, stage, ReasonCapacity)
+			}
+			ordinal = uint32(last + 1)
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return 0, storageFailure(ctx, stage, err)
+		}
+		if firstConflictProof != nil {
+			var proof attemptEvidenceWire
+			if eventKind != "outcome-lost-fence" || outcome != OutcomeLostFence ||
+				lifecycle != AttemptMayHaveSubmitted ||
+				evidenceRole != "outcome" ||
+				!bytes.Equal(evidence, firstConflictProof) ||
+				strictJSON(firstConflictProof, &proof) != nil ||
+				s.validateAttemptEvidenceWire(current, "outcome", proof) != nil {
+				return 0, classified(ErrSchema, stage, ReasonCorrupt)
+			}
+			record, err := makeFirstConflictRecord(current, firstConflictProof, ordinal, nextMutation, digest, blocked)
+			if err != nil || uint64(len(record.Body)) > s.attemptLimits.EvidenceSlotBytes {
+				return 0, classified(ErrLimit, stage, ReasonCapacity)
+			}
+			var existsValue any
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM attempt_evidence WHERE attempt_id=? AND role='first-conflict')", current.core.AttemptID).
+				Scan(&existsValue); err != nil {
+				return 0, storageFailure(ctx, stage, err)
+			}
+			exists, ok := rawInt64(existsValue)
+			if !ok || exists != 0 {
+				return 0, classified(ErrSchema, stage, ReasonCorrupt)
+			}
+			var evidenceTotalValue any
+			if err := tx.QueryRowContext(ctx, "SELECT COALESCE(SUM(length(body)+length(digest)),0) FROM attempt_evidence").
+				Scan(&evidenceTotalValue); err != nil {
+				return 0, storageFailure(ctx, stage, err)
+			}
+			evidenceTotal, ok := rawInt64(evidenceTotalValue)
+			if !ok || evidenceTotal < 0 {
+				return 0, classified(ErrSchema, stage, ReasonCorrupt)
+			}
+			newEvidenceTotal, fits := checkedAttemptAdd(
+				uint64(evidenceTotal),
+				uint64(len(record.Body)+len(record.Digest)),
+			)
+			if !fits || newEvidenceTotal > s.attemptLimits.EvidenceBytes {
+				return 0, classified(ErrLimit, stage, ReasonCapacity)
+			}
+			if _, err := tx.ExecContext(
+				ctx,
+				"INSERT INTO attempt_evidence(attempt_id,role,body,digest) VALUES(?, 'first-conflict', ?, ?)",
+				current.core.AttemptID,
+				record.Body,
+				record.Digest,
+			); err != nil {
+				return 0, classified(ErrStorage, stage, ReasonIO)
+			}
+			logicalIncrease += int64(len(record.Body) + len(record.Digest))
+			eventEvidence = bytes.Clone(record.ID[:])
+		} else if eventKind == "outcome-lost-fence" {
+			return 0, classified(ErrSchema, stage, ReasonCorrupt)
+		}
+		var stateID [16]byte
+		copy(stateID[:], current.core.AttemptID)
+		eventBody, eventDigest, err = makeAttemptEvent(stateID, ordinal, eventKind, previous, eventEvidence, digest)
+		if err != nil {
+			return 0, classified(ErrSchema, stage, ReasonCorrupt)
+		}
+		if uint64(len(eventBody)+len(eventDigest)) > s.attemptLimits.EventBytes {
+			return 0, classified(ErrLimit, stage, ReasonCapacity)
+		}
+		logicalIncrease += int64(len(eventBody) + len(eventDigest))
+	}
+	if evidenceRole != "" && evidence != nil {
+		if uint64(len(evidence)) > s.attemptLimits.EvidenceSlotBytes {
+			return 0, classified(ErrLimit, stage, ReasonCapacity)
+		}
+		var previousLengthValue any
+		previousLength := int64(0)
+		err := tx.QueryRowContext(ctx, "SELECT length(body)+length(digest) FROM attempt_evidence WHERE attempt_id=? AND role=?", current.core.AttemptID, evidenceRole).
+			Scan(&previousLengthValue)
+		if err == nil {
+			var ok bool
+			previousLength, ok = rawInt64(previousLengthValue)
+			if !ok || previousLength < 0 {
+				return 0, classified(ErrSchema, stage, ReasonCorrupt)
+			}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return 0, storageFailure(ctx, stage, err)
+		}
+		var evidenceTotalValue any
+		if err := tx.QueryRowContext(ctx, "SELECT COALESCE(SUM(length(body)+length(digest)),0) FROM attempt_evidence").
+			Scan(&evidenceTotalValue); err != nil {
+			return 0, storageFailure(ctx, stage, err)
+		}
+		evidenceTotal, ok := rawInt64(evidenceTotalValue)
+		if !ok || evidenceTotal < previousLength ||
+			uint64(evidenceTotal-previousLength)+uint64(len(evidence))+32 > s.attemptLimits.EvidenceBytes {
+			return 0, classified(ErrLimit, stage, ReasonCapacity)
+		}
+		evidenceDigest := domainHash("systems.lamb.dottie.publication-attempt-evidence.v1", evidence)
+		if _, err := tx.ExecContext(
+			ctx,
+			"INSERT INTO attempt_evidence(attempt_id,role,body,digest) VALUES(?,?,?,?) ON CONFLICT(attempt_id,role) DO UPDATE SET body=excluded.body,digest=excluded.digest",
+			current.core.AttemptID,
+			evidenceRole,
+			evidence,
+			evidenceDigest[:],
+		); err != nil {
+			return 0, classified(ErrStorage, stage, ReasonIO)
+		}
+		logicalIncrease += int64(len(evidence)+len(evidenceDigest)) - previousLength
+	}
+	if eventKind != "" {
+		var ordinalValue any
+		if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(ordinal),0)+1 FROM attempt_events WHERE attempt_id=?", current.core.AttemptID).
+			Scan(&ordinalValue); err != nil {
+			return 0, storageFailure(ctx, stage, err)
+		}
+		ordinal, ok := rawInt64(ordinalValue)
+		if !ok || ordinal <= 0 {
+			return 0, classified(ErrSchema, stage, ReasonCorrupt)
+		}
+		if _, err := tx.ExecContext(
+			ctx,
+			"INSERT INTO attempt_events(attempt_id,ordinal,kind,body,digest) VALUES(?,?,?,?,?)",
+			current.core.AttemptID,
+			ordinal,
+			eventKind,
+			eventBody,
+			eventDigest,
+		); err != nil {
+			return 0, classified(ErrStorage, stage, ReasonIO)
+		}
+	}
+	var usedValue, currentLogicalValue any
+	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(SUM(logical_bytes),0) FROM publication_attempts").
+		Scan(&usedValue); err != nil {
+		return 0, storageFailure(ctx, stage, err)
+	}
+	if err := tx.QueryRowContext(ctx, "SELECT logical_bytes FROM publication_attempts WHERE attempt_id=?", current.core.AttemptID).
+		Scan(&currentLogicalValue); err != nil {
+		return 0, storageFailure(ctx, stage, err)
+	}
+	used, usedOK := rawInt64(usedValue)
+	currentLogical, logicalOK := rawInt64(currentLogicalValue)
+	if !usedOK || !logicalOK || used < 0 || currentLogical < 0 || used < currentLogical ||
+		logicalIncrease < -currentLogical ||
+		used+logicalIncrease < 0 ||
+		uint64(used+logicalIncrease) > s.attemptLimits.MetadataBytes {
+		return 0, classified(ErrLimit, stage, ReasonCapacity)
+	}
+	if _, err := tx.ExecContext(
+		ctx,
+		"UPDATE publication_attempts SET logical_bytes=logical_bytes+? WHERE attempt_id=?",
+		logicalIncrease,
+		current.core.AttemptID,
+	); err != nil {
+		return 0, classified(ErrStorage, stage, ReasonIO)
+	}
+	if _, err := tx.ExecContext(
+		ctx,
+		"UPDATE publication_attempts SET lifecycle=?,outcome=?,blocked=?,state_digest=?,mutation_revision=?,terminal_evidence=?,retirement_evidence=? WHERE attempt_id=?",
+		string(lifecycle),
+		string(outcome),
+		blocked,
+		digest[:],
+		int64(nextMutation),
+		nullable(terminal),
+		nullable(nextRetirement),
+		current.core.AttemptID,
+	); err != nil {
+		return 0, classified(ErrStorage, stage, ReasonIO)
+	}
+	if _, err := tx.ExecContext(
+		ctx,
+		"UPDATE store_meta SET value=? WHERE key='attempt_mutation_revision'",
+		uint64Bytes(nextMutation),
+	); err != nil {
+		return 0, classified(ErrStorage, stage, ReasonIO)
+	}
+	return nextMutation, nil
 }
 
-func floorFieldsBounded(floor Floor) bool {
-	if floor.Revision == 0 || floor.Revision > publication.MaxSequence {
-		return false
+func (s *Store) blockActiveAttemptTx(ctx context.Context, tx *sql.Tx, stage Stage) (bool, error) {
+	var idValue any
+	err := tx.QueryRowContext(ctx, "SELECT attempt_id FROM active_publication_attempt WHERE singleton=1").Scan(&idValue)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
 	}
-	if floor.Generation == 0 || floor.Generation > publication.MaxSequence {
-		return false
+	if err != nil {
+		return false, storageFailure(ctx, stage, err)
 	}
-	if len(floor.AnchorCID) == 0 || len(floor.RecordCID) == 0 ||
-		len(floor.RecordCID) > publication.MaxCIDBytes {
-		return false
+	id, ok := rawBytes(idValue)
+	if !ok || len(id) != 16 {
+		return false, classified(ErrSchema, stage, ReasonCorrupt)
 	}
-	if len(floor.Head) == 0 || len(floor.Head) > publication.MaxRecordBytes {
-		return false
+	var attemptID [16]byte
+	copy(attemptID[:], id)
+	current, err := s.loadStoredAttempt(ctx, tx, attemptID, stage)
+	if err != nil {
+		return false, err
 	}
-	return len(floor.ObservationDigest) != 0
+	eventKind := "blocked-floor-replaced"
+	if current.blocked == "blocked-floor-replaced" {
+		eventKind = ""
+	}
+	if _, err := s.updateAttemptTx(
+		ctx,
+		tx,
+		current,
+		current.lifecycle,
+		current.outcome,
+		"blocked-floor-replaced",
+		"",
+		nil,
+		nil,
+		eventKind,
+		nil,
+		nil,
+		stage,
+	); err != nil {
+		return false, err
+	}
+	if _, err := tx.ExecContext(
+		ctx,
+		"UPDATE attempt_reservations SET accepted_bytes=0,accepted_records=0,accepted_events=0,retained_points=0 WHERE attempt_id=?",
+		id,
+	); err != nil {
+		return false, classified(ErrStorage, stage, ReasonIO)
+	}
+	return true, nil
 }
