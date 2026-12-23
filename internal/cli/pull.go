@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	urfave "github.com/urfave/cli/v3"
+
 	"github.com/lamb-systems/dottie/internal/clisettings"
 	"github.com/lamb-systems/dottie/internal/config"
 	"github.com/lamb-systems/dottie/internal/model"
@@ -27,7 +29,6 @@ import (
 	"github.com/lamb-systems/dottie/internal/service"
 	"github.com/lamb-systems/dottie/internal/state"
 	"github.com/lamb-systems/dottie/internal/syncengine"
-	urfave "github.com/urfave/cli/v3"
 )
 
 const (

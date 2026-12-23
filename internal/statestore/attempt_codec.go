@@ -19,10 +19,11 @@ import (
 	"syscall"
 
 	"github.com/ipfs/go-cid"
-	"github.com/lamb-systems/dottie/internal/platform"
-	"github.com/lamb-systems/dottie/internal/publication"
 	"github.com/multiformats/go-multihash"
 	"golang.org/x/sys/unix"
+
+	"github.com/lamb-systems/dottie/internal/platform"
+	"github.com/lamb-systems/dottie/internal/publication"
 )
 
 type localReviewWire struct {
@@ -359,22 +360,22 @@ func (e *Error) Stage() Stage   { return e.stage }
 func (e *Error) Reason() Reason { return e.reason }
 
 func className(err error) string {
-	switch err {
-	case ErrInvalid:
+	switch {
+	case errors.Is(err, ErrInvalid):
 		return "invalid"
-	case ErrContinuity:
+	case errors.Is(err, ErrContinuity):
 		return "continuity"
-	case ErrConsent:
+	case errors.Is(err, ErrConsent):
 		return "consent"
-	case ErrLimit:
+	case errors.Is(err, ErrLimit):
 		return "limit"
-	case ErrLocked:
+	case errors.Is(err, ErrLocked):
 		return "locked"
-	case ErrClosed:
+	case errors.Is(err, ErrClosed):
 		return "closed"
-	case ErrSchema:
+	case errors.Is(err, ErrSchema):
 		return "schema"
-	case ErrUnsupported:
+	case errors.Is(err, ErrUnsupported):
 		return "unsupported"
 	default:
 		return "storage"
@@ -1443,8 +1444,8 @@ type ContextWire = contextWire
 
 var CopyHash = copyHash
 var CountEventKind = countEventKind
-var DbDSN = dbDSN
-var DbImmutableDSN = dbImmutableDSN
+var DBDSN = dbDSN
+var DBImmutableDSN = dbImmutableDSN
 var DecodeAttemptCore = decodeAttemptCore
 var DecodeFloor = decodeFloor
 var ExportDecodeSegmentSummaries = decodeSegmentSummaries

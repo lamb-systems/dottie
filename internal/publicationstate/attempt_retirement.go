@@ -13,10 +13,11 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/lamb-systems/dottie/internal/publication"
-	statestore "github.com/lamb-systems/dottie/internal/statestore"
 	"golang.org/x/sys/unix"
 	_ "modernc.org/sqlite" // registers the sqlite driver with database/sql
+
+	"github.com/lamb-systems/dottie/internal/publication"
+	statestore "github.com/lamb-systems/dottie/internal/statestore"
 )
 
 type abandonConfirmationWire struct {
@@ -860,8 +861,8 @@ type contextWire = statestore.ContextWire
 
 var copyHash = statestore.CopyHash
 var countEventKind = statestore.CountEventKind
-var dbDSN = statestore.DbDSN
-var dbImmutableDSN = statestore.DbImmutableDSN
+var dbDSN = statestore.DBDSN
+var dbImmutableDSN = statestore.DBImmutableDSN
 var decodeAttemptCore = statestore.DecodeAttemptCore
 var decodeFloor = statestore.DecodeFloor
 var decodeSegmentSummaries = statestore.ExportDecodeSegmentSummaries

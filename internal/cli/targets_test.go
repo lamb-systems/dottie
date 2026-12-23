@@ -13,6 +13,10 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	urfave "github.com/urfave/cli/v3"
+
 	"github.com/lamb-systems/dottie/internal/config"
 	"github.com/lamb-systems/dottie/internal/model"
 	"github.com/lamb-systems/dottie/internal/platform"
@@ -23,9 +27,6 @@ import (
 	"github.com/lamb-systems/dottie/internal/service"
 	"github.com/lamb-systems/dottie/internal/source/gnome/matrix"
 	"github.com/lamb-systems/dottie/internal/state"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
-	urfave "github.com/urfave/cli/v3"
 )
 
 func cliEnvironment(t *testing.T) (platform.Paths, func(string) string) {

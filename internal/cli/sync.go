@@ -19,6 +19,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	urfave "github.com/urfave/cli/v3"
+
 	"github.com/lamb-systems/dottie/internal/config"
 	"github.com/lamb-systems/dottie/internal/model"
 	"github.com/lamb-systems/dottie/internal/platform"
@@ -28,7 +30,6 @@ import (
 	"github.com/lamb-systems/dottie/internal/service"
 	"github.com/lamb-systems/dottie/internal/state"
 	"github.com/lamb-systems/dottie/internal/syncengine"
-	urfave "github.com/urfave/cli/v3"
 )
 
 var errSyncFloorMismatch = errors.New("the post-pull accepted floor does not match the reviewed provider position")

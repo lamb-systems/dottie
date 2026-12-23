@@ -14,8 +14,9 @@ import (
 	"os"
 	"slices"
 
-	"github.com/lamb-systems/dottie/internal/publication"
 	"golang.org/x/sys/unix"
+
+	"github.com/lamb-systems/dottie/internal/publication"
 )
 
 type validatedRepositoryView struct {

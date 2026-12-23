@@ -19,10 +19,11 @@ import (
 	"unicode/utf8"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"golang.org/x/sys/unix"
+	_ "modernc.org/sqlite" // registers the sqlite driver with database/sql
+
 	"github.com/lamb-systems/dottie/internal/platform"
 	"github.com/lamb-systems/dottie/internal/publication"
-	"golang.org/x/sys/unix"
-	_ "modernc.org/sqlite"
 )
 
 const journalApplicationID = 0x44544a31

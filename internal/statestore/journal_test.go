@@ -13,10 +13,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lamb-systems/dottie/internal/model"
-	"github.com/lamb-systems/dottie/internal/publication"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/lamb-systems/dottie/internal/model"
+	"github.com/lamb-systems/dottie/internal/publication"
 )
 
 const journalTestDirectory = "/home/synthetic/config"

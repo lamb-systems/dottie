@@ -12,8 +12,9 @@ import (
 	"strconv"
 	"unicode/utf8"
 
-	"github.com/lamb-systems/dottie/internal/publication"
 	"golang.org/x/sys/unix"
+
+	"github.com/lamb-systems/dottie/internal/publication"
 )
 
 const StageAcceptMaterial Stage = "accept_material"

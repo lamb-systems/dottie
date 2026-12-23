@@ -10,9 +10,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lamb-systems/dottie/internal/publication"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/lamb-systems/dottie/internal/publication"
 )
 
 func TestPublicationAttemptReservesStandaloneHistoryEvidenceCapacity(t *testing.T) {

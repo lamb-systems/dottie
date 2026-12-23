@@ -13,8 +13,9 @@ import (
 	"path/filepath"
 	"sort"
 
-	"github.com/lamb-systems/dottie/internal/publication"
 	"golang.org/x/sys/unix"
+
+	"github.com/lamb-systems/dottie/internal/publication"
 )
 
 func validMode(mode Mode) bool {

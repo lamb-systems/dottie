@@ -12,10 +12,11 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/lamb-systems/dottie/internal/publication"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
+
+	"github.com/lamb-systems/dottie/internal/publication"
 )
 
 func TestPublicationAttemptCommitSucceededButReturnedErrorRequiresReadback(t *testing.T) {

@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"time"
 
+	urfave "github.com/urfave/cli/v3"
+
 	"github.com/lamb-systems/dottie/internal/config"
 	"github.com/lamb-systems/dottie/internal/platform"
 	"github.com/lamb-systems/dottie/internal/publication"
@@ -23,7 +25,6 @@ import (
 	"github.com/lamb-systems/dottie/internal/remote/atproto"
 	"github.com/lamb-systems/dottie/internal/service"
 	"github.com/lamb-systems/dottie/internal/state"
-	urfave "github.com/urfave/cli/v3"
 )
 
 const (

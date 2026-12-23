@@ -26,6 +26,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	urfave "github.com/urfave/cli/v3"
+
 	"github.com/lamb-systems/dottie/internal/config"
 	"github.com/lamb-systems/dottie/internal/model"
 	"github.com/lamb-systems/dottie/internal/platform"
@@ -38,9 +42,6 @@ import (
 	"github.com/lamb-systems/dottie/internal/source/gnome/matrix"
 	"github.com/lamb-systems/dottie/internal/state"
 	"github.com/lamb-systems/dottie/internal/syncengine"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
-	urfave "github.com/urfave/cli/v3"
 )
 
 const (
@@ -1178,7 +1179,8 @@ func (gate *joinGate) pushSources(ctx context.Context) (publicationPushSources, 
 	closeStore := func() { _ = store.Close() }
 	configuration := service.FileConfigPort{Paths: paths}
 	coordinator, err := service.NewCoordinator(service.Dependencies{
-		Config: configuration, State: store, Settings: manualGNOMESettings(), Paths: paths, Clock: func() time.Time { return time.Unix(1_800_000_000, 0) },
+		Config: configuration, State: store, Settings: manualGNOMESettings(), Paths: paths,
+		Clock: func() time.Time { return time.Unix(1_800_000_000, 0) },
 	})
 	if err != nil {
 		closeStore()

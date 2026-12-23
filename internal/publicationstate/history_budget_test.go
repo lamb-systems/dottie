@@ -13,10 +13,11 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/lamb-systems/dottie/internal/publication"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
+
+	"github.com/lamb-systems/dottie/internal/publication"
 )
 
 func TestHistoryReturnsLargestCompleteByteBoundedPrefix(t *testing.T) {
@@ -534,13 +535,6 @@ func incomingCustodyPlaceOrphan(t *testing.T, directory string, payload []byte) 
 	require.NoError(t, os.MkdirAll(payloadDirectory, 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(payloadDirectory, name), payload, 0o600))
 	return name
-}
-
-func mustPayloadRawCID(t *testing.T, payload []byte) []byte {
-	t.Helper()
-	cidValue, err := publication.RawPayloadCID(payload)
-	require.NoError(t, err)
-	return cidValue
 }
 
 func (f fileSetAttemptFixture) recordSegments() []publication.SnapshotSegment {
