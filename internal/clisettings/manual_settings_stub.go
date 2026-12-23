@@ -1,7 +1,7 @@
 //go:build !linux || !cgo || !gsettings
 
-package cli
+package clisettings
 
 import "github.com/lamb-systems/dottie/internal/service"
 
-func manualGNOMESettings() service.SettingsPort { return nil }
+func ManualGNOMESettings() service.SettingsPort { return nil }

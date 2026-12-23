@@ -2,19 +2,28 @@ package cli
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
 
-	urfave "github.com/urfave/cli/v3"
-
+	"github.com/lamb-systems/dottie/internal/config"
 	"github.com/lamb-systems/dottie/internal/platform"
 	"github.com/lamb-systems/dottie/internal/publication"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
 	"github.com/lamb-systems/dottie/internal/remote/atproto"
 	"github.com/lamb-systems/dottie/internal/service"
 	"github.com/lamb-systems/dottie/internal/state"
+	urfave "github.com/urfave/cli/v3"
 )
 
 const (
@@ -738,4 +747,1213 @@ func writeRegistryUnavailable(command *urfave.Command, label string) error {
 		publication.RegistryNSID,
 	)
 	return err
+}
+
+const accountClientID = "https://dottie.lamb.systems/client-metadata.json"
+
+type accountSessionOptions struct {
+	oauthOptions []atproto.ClientOption
+	browser      func(context.Context, string) error
+	env          func(string) string
+	sessionLock  atproto.SessionLockFunc
+}
+
+func accountSessionCommands(openKeyring accountKeyringFactory, options accountSessionOptions) []*urfave.Command {
+	if options.browser == nil {
+		options.browser = openAuthorizationURL
+	}
+	if options.env == nil {
+		options.env = os.Getenv
+	}
+	login := &urfave.Command{
+		Name: "login",
+		Flags: []urfave.Flag{
+			&urfave.StringFlag{Name: "handle", Usage: "account handle", OnlyOnce: true},
+			&urfave.BoolFlag{
+				Name:     "no-browser",
+				Usage:    "print the authorization URL without opening a browser",
+				OnlyOnce: true,
+			},
+			&urfave.StringFlag{Name: "timeout", Usage: "authorization timeout (1s to 15m; default 5m)", OnlyOnce: true},
+		},
+		Action: func(ctx context.Context, command *urfave.Command) error {
+			if command.NArg() != 0 || command.String("handle") == "" {
+				return usageExit("account login requires --handle HANDLE")
+			}
+			timeout, err := accountLoginTimeout(command.String("timeout"))
+			if err != nil {
+				return usageExit(err.Error())
+			}
+			flowContext, cancelSignal := signal.NotifyContext(ctx, os.Interrupt)
+			defer cancelSignal()
+			flowContext, cancelTimeout := context.WithTimeout(flowContext, timeout)
+			defer cancelTimeout()
+			client, keyring, err := openAccountOAuthClient(openKeyring, options)
+			if err != nil {
+				return urfave.Exit(accountKeyringError(err), 1)
+			}
+			defer keyring.Close()
+			flow, err := client.Begin(
+				flowContext,
+				command.String("handle"),
+				atproto.RequestedLoginScopes(),
+				atproto.VaultScopes(),
+			)
+			if err != nil {
+				return urfave.Exit(
+					"authorization setup failed: "+accountSessionError(
+						err,
+					)+". no session was stored; retry dottie account login --handle "+escapeField(
+						command.String("handle"),
+					),
+					1,
+				)
+			}
+			defer flow.Close()
+			identity := flow.Identity()
+			if err := writeCommandOutput(
+				command,
+				fmt.Sprintf(
+					"authorization URL: %s\nhandle: %s\ndid: %s\nissuer: %s\npds: %s\n",
+					escapeField(flow.AuthorizationURL()),
+					escapeField(identity.Handle),
+					escapeField(identity.DID),
+					escapeField(identity.Issuer),
+					escapeField(identity.PDS),
+				),
+			); err != nil {
+				return err
+			}
+			if !command.Bool("no-browser") {
+				if err := options.browser(ctx, flow.AuthorizationURL()); err != nil {
+					fmt.Fprintln(
+						command.Root().ErrWriter,
+						"dottie: could not open a browser; use the authorization URL printed above",
+					)
+				}
+			}
+			session, err := flow.Wait(flowContext)
+			if err != nil {
+				if errors.Is(err, atproto.ErrSessionPersistenceUncertain) {
+					return urfave.Exit(
+						"authorization was obtained, but keyring persistence is uncertain; run dottie account status --did "+escapeField(
+							identity.DID,
+						)+" and dottie account logout --did "+escapeField(
+							identity.DID,
+						)+" if it is present; otherwise retry login",
+						1,
+					)
+				}
+				message := accountSessionError(err)
+				return urfave.Exit(
+					message+"; no session was stored. retry dottie account login --handle "+escapeField(
+						identity.Handle,
+					),
+					1,
+				)
+			}
+			output := fmt.Sprintf(
+				"account authorization stored\nhandle: %s\ndid: %s\nissuer: %s\npds: %s\ngranted scopes: %s\nstatus: dottie account status --did %s\nlogout: dottie account logout --did %s\n",
+				escapeField(session.Handle),
+				escapeField(session.DID),
+				escapeField(session.Issuer),
+				escapeField(identity.PDS),
+				escapeField(strings.Join(session.Scopes, " ")),
+				escapeField(session.DID),
+				escapeField(session.DID),
+			)
+			return writeCommandOutput(command, output)
+		},
+	}
+
+	targetFlags := func() []urfave.Flag {
+		return []urfave.Flag{
+			&urfave.StringFlag{Name: "did", Usage: "account DID (offline path)", OnlyOnce: true},
+			&urfave.StringFlag{
+				Name:     "handle",
+				Usage:    "account handle (resolved through read-only discovery)",
+				OnlyOnce: true,
+			},
+		}
+	}
+	status := &urfave.Command{
+		Name: "status",
+		Flags: append(
+			targetFlags(),
+			&urfave.BoolFlag{
+				Name:     "refresh",
+				Usage:    "refresh the authorization before reporting status",
+				OnlyOnce: true,
+			},
+		),
+		Action: func(ctx context.Context, command *urfave.Command) error {
+			if command.NArg() != 0 {
+				return usageExit("account status accepts no positional arguments")
+			}
+			did, handle, err := accountTarget(ctx, command, openKeyring, options)
+			if err != nil {
+				return accountCommandFailure(err)
+			}
+			client, keyring, err := openAccountOAuthClient(openKeyring, options)
+			if err != nil {
+				return urfave.Exit(accountKeyringError(err), 1)
+			}
+			defer keyring.Close()
+			status, err := client.LoadSessionStatus(ctx, did)
+			if err != nil {
+				return accountStatusFailure(err, handle)
+			}
+			if command.Bool("refresh") {
+				if status.State == atproto.SessionStateRefreshPending {
+					return urfave.Exit(
+						"authorization refresh was interrupted; sign in again; pending local changes are preserved",
+						1,
+					)
+				}
+				session, loadErr := client.LoadSession(ctx, did)
+				if loadErr != nil {
+					return accountRefreshFailure(loadErr, handle, did)
+				}
+				refreshHandle := handle
+				if refreshHandle == "" {
+					refreshHandle = session.Handle
+				}
+				refreshed, identity, refreshErr := client.Refresh(ctx, refreshHandle, session)
+				if refreshErr != nil {
+					return accountRefreshFailure(refreshErr, refreshHandle, did)
+				}
+				return writeCommandOutput(
+					command,
+					renderAccountSession(refreshed, identity.PDS)+"refresh token: present\n",
+				)
+			}
+			if status.State == atproto.SessionStateRefreshPending {
+				return writeCommandOutput(
+					command,
+					fmt.Sprintf(
+						"authorization: refresh interrupted; sign in again\nhandle: %s\ndid: %s\nissuer: %s\ntoken endpoint: %s\nscopes: %s\n",
+						escapeField(status.Handle),
+						escapeField(status.DID),
+						escapeField(status.Issuer),
+						escapeField(status.TokenEndpoint),
+						escapeField(strings.Join(status.Scopes, " ")),
+					),
+				)
+			}
+			return writeCommandOutput(
+				command,
+				fmt.Sprintf(
+					"authorization: usable\nhandle: %s\ndid: %s\nissuer: %s\ntoken endpoint: %s\nscopes: %s\nrefresh token: present\n",
+					escapeField(status.Handle),
+					escapeField(status.DID),
+					escapeField(status.Issuer),
+					escapeField(status.TokenEndpoint),
+					escapeField(strings.Join(status.Scopes, " ")),
+				),
+			)
+		},
+	}
+
+	logout := &urfave.Command{
+		Name: "logout",
+		Flags: append(
+			targetFlags(),
+			&urfave.BoolFlag{
+				Name:     "remote",
+				Usage:    "ask the authorization server to revoke the refresh token before local deletion",
+				OnlyOnce: true,
+			},
+		),
+		Action: func(ctx context.Context, command *urfave.Command) error {
+			if command.NArg() != 0 {
+				return usageExit("account logout accepts no positional arguments")
+			}
+			did, handle, err := accountTarget(ctx, command, openKeyring, options)
+			if err != nil {
+				return accountCommandFailure(err)
+			}
+			client, keyring, err := openAccountOAuthClient(openKeyring, options)
+			if err != nil {
+				return urfave.Exit(accountKeyringError(err), 1)
+			}
+			defer keyring.Close()
+			var session *atproto.Session
+			if command.Bool("remote") {
+				session, err = client.LoadSession(ctx, did)
+				if err != nil {
+					return accountLogoutFailure(err, did)
+				}
+			}
+			result, logoutErr := client.Logout(ctx, did, handle, session, command.Bool("remote"))
+			if logoutErr != nil {
+				if result.RemoteRevocationAccepted {
+					return urfave.Exit(
+						"revocation request accepted by the authorization server, but local authorization could not be deleted; previously issued access tokens may remain valid until they expire",
+						1,
+					)
+				}
+				return accountLogoutFailure(logoutErr, did)
+			}
+			if result.RemoteRevocationAccepted {
+				return writeCommandOutput(
+					command,
+					"revocation request accepted by the authorization server; previously issued access tokens may remain valid until they expire\nlocal authorization deleted\n",
+				)
+			}
+			return writeCommandOutput(command, "local authorization deleted; no remote revocation was requested\n")
+		},
+	}
+	return []*urfave.Command{login, logout, status}
+}
+
+func accountLoginTimeout(value string) (time.Duration, error) {
+	if value == "" {
+		return 5 * time.Minute, nil
+	}
+	timeout, err := time.ParseDuration(value)
+	if err != nil || timeout < time.Second || timeout > 15*time.Minute {
+		return 0, errors.New("--timeout must be between 1s and 15m")
+	}
+	return timeout, nil
+}
+
+func openAuthorizationURL(ctx context.Context, value string) error {
+	command := exec.CommandContext(context.WithoutCancel(ctx), "xdg-open", value)
+	if err := command.Start(); err != nil {
+		return err
+	}
+	return command.Process.Release()
+}
+
+func openAccountOAuthClient(
+	openKeyring accountKeyringFactory,
+	options accountSessionOptions,
+) (*atproto.Client, accountKeyring, error) {
+	keyring, err := openKeyring()
+	if err != nil {
+		return nil, nil, err
+	}
+	store, ok := keyring.(atproto.SessionStore)
+	if !ok {
+		_ = keyring.Close()
+		return nil, nil, platform.ErrKeyringUnavailable
+	}
+	lock := options.sessionLock
+	if lock == nil {
+		lock = accountFileSessionLock(options.env)
+	}
+	clientOptions := append([]atproto.ClientOption(nil), options.oauthOptions...)
+	clientOptions = append(clientOptions, atproto.WithSessionLock(lock))
+	client, err := atproto.NewClient(accountClientID, store, clientOptions...)
+	if err != nil {
+		_ = keyring.Close()
+		return nil, nil, err
+	}
+	return client, keyring, nil
+}
+
+func newAuthorizedAccountClient(keyring accountKeyring, env func(string) string) (*atproto.Client, error) {
+	store, ok := keyring.(atproto.SessionStore)
+	if !ok {
+		return nil, errors.New("keyring cannot load account sessions")
+	}
+	return atproto.NewClient(accountClientID, store, atproto.WithSessionLock(accountFileSessionLock(env)))
+}
+
+func accountFileSessionLock(env func(string) string) atproto.SessionLockFunc {
+	return func(_ context.Context, _ string) (func() error, error) {
+		lock, err := platform.LockFile(platform.SessionLockPath(env))
+		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+			return nil, atproto.ErrSessionBusy
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", atproto.ErrSessionLockUnavailable, err)
+		}
+		return lock.Close, nil
+	}
+}
+
+func accountTarget(
+	ctx context.Context,
+	command *urfave.Command,
+	openKeyring accountKeyringFactory,
+	options accountSessionOptions,
+) (string, string, error) {
+	did := command.String("did")
+	handle := command.String("handle")
+	if !command.IsSet("did") && !command.IsSet("handle") {
+		configured, err := loadDefaultAccountDID(options.env)
+		if err != nil {
+			return "", "", err
+		}
+		did = configured
+	}
+	if (did == "") == (handle == "") {
+		return "", "", usageExit("provide exactly one of --did or --handle")
+	}
+	if did != "" {
+		return did, "", nil
+	}
+	client, keyring, err := openAccountOAuthClient(openKeyring, options)
+	if err != nil {
+		return "", "", err
+	}
+	defer keyring.Close()
+	identity, err := client.Discover(ctx, handle)
+	if err != nil {
+		return "", "", err
+	}
+	return identity.DID, identity.Handle, nil
+}
+
+func accountStatusFailure(err error, handle string) error {
+	switch {
+	case errors.Is(err, atproto.ErrSessionNotFound):
+		if handle == "" {
+			return urfave.Exit("not signed in; run dottie account login --handle HANDLE", 1)
+		}
+		return urfave.Exit("not signed in; run dottie account login --handle "+escapeField(handle), 1)
+	case errors.Is(err, platform.ErrKeyringLocked):
+		return urfave.Exit("keyring is locked; unlock it and retry; pending local changes are preserved", 1)
+	case errors.Is(err, platform.ErrKeyringUnavailable):
+		return urfave.Exit(
+			"keyring is unavailable; start or unlock the desktop keyring and retry; pending local changes are preserved",
+			1,
+		)
+	default:
+		return urfave.Exit(
+			"stored account session is corrupt or unusable; run dottie account login --handle "+accountHandleOrPlaceholder(
+				handle,
+			),
+			1,
+		)
+	}
+}
+
+func accountRefreshFailure(err error, handle, did string) error {
+	if errors.Is(err, atproto.ErrSessionPersistenceUncertain) {
+		return urfave.Exit(
+			"authorization refresh completed but keyring persistence is uncertain; run dottie account status --did "+escapeField(
+				did,
+			)+" and dottie account logout --did "+escapeField(
+				did,
+			)+" if it is not usable; pending local changes are preserved",
+			1,
+		)
+	}
+	message := accountSessionError(err)
+	if errors.Is(err, platform.ErrKeyringLocked) {
+		message = "keyring is locked; unlock it and retry"
+	}
+	if errors.Is(err, platform.ErrKeyringUnavailable) {
+		message = "keyring is unavailable; start or unlock it and retry"
+	}
+	if errors.Is(err, atproto.ErrSessionRefreshPending) {
+		message = "authorization refresh was interrupted; sign in again"
+	}
+	var discoveryError *atproto.DiscoveryError
+	if errors.Is(err, atproto.ErrSessionBusy) || errors.Is(err, atproto.ErrSessionLockUnavailable) ||
+		errors.Is(err, platform.ErrKeyringLocked) ||
+		errors.Is(err, platform.ErrKeyringUnavailable) ||
+		errors.As(err, &discoveryError) {
+		return urfave.Exit(message+"; pending local changes are preserved", 1)
+	}
+	return urfave.Exit(
+		message+"; pending local changes are preserved; run dottie account login --handle "+accountHandleOrPlaceholder(
+			handle,
+		),
+		1,
+	)
+}
+
+func accountLogoutFailure(err error, did string) error {
+	message := accountSessionError(err)
+	switch {
+	case errors.Is(err, atproto.ErrSessionRefreshPending):
+		message = "remote logout requires a usable session; refresh was interrupted. remove it locally with dottie account logout --did " + escapeField(
+			did,
+		)
+	case errors.Is(err, atproto.ErrSessionUnavailable):
+		message = "remote logout requires a usable session; remove the corrupt local item with dottie account logout --did " + escapeField(
+			did,
+		)
+	case errors.Is(err, atproto.ErrSessionNotFound):
+		message = "no usable session for remote logout; local logout is available with dottie account logout --did " + escapeField(
+			did,
+		)
+	case errors.Is(err, platform.ErrKeyringLocked):
+		message = "keyring is locked; unlock it and retry"
+	case errors.Is(err, platform.ErrKeyringUnavailable):
+		message = "keyring is unavailable; start or unlock it and retry"
+	case errors.Is(err, atproto.ErrSessionLockUnavailable):
+		message = atproto.ErrSessionLockUnavailable.Error()
+	}
+	return urfave.Exit(message, 1)
+}
+
+func accountCommandFailure(err error) error {
+	if _, ok := errors.AsType[urfave.ExitCoder](err); ok {
+		return err
+	}
+	return urfave.Exit(accountSessionError(err), 1)
+}
+
+func accountKeyringError(err error) string {
+	return keyringError(err)
+}
+
+func accountSessionError(err error) string {
+	var endpointError *atproto.OAuthEndpointError
+	var discoveryError *atproto.DiscoveryError
+	var scopeError *atproto.ScopeError
+	switch {
+	case errors.Is(err, atproto.ErrSessionBusy):
+		return atproto.ErrSessionBusy.Error()
+	case errors.Is(err, atproto.ErrSessionRefreshPending):
+		return atproto.ErrSessionRefreshPending.Error()
+	case errors.Is(err, atproto.ErrSessionRelocated), errors.Is(err, atproto.ErrAuthMethodRelocated):
+		return atproto.ErrSessionRelocated.Error()
+	case errors.Is(err, atproto.ErrRevocationUnsupported):
+		return atproto.ErrRevocationUnsupported.Error()
+	case errors.Is(err, atproto.ErrSessionLockUnavailable):
+		return atproto.ErrSessionLockUnavailable.Error()
+	case errors.Is(err, context.Canceled):
+		return "authorization canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "authorization timed out"
+	case errors.Is(err, platform.ErrKeyringLocked):
+		return "keyring is locked"
+	case errors.Is(err, platform.ErrKeyringUnavailable):
+		return "keyring is unavailable"
+	case errors.Is(err, atproto.ErrSessionNotFound):
+		return "no stored account session"
+	case errors.Is(err, atproto.ErrSessionPersistenceUncertain):
+		return "authorization was obtained but keyring persistence is uncertain"
+	case errors.As(err, &scopeError):
+		return "authorization grant did not match the requested scopes"
+	case errors.As(err, &discoveryError):
+		return "account discovery failed; check the network and provider, then retry"
+	case errors.As(err, &endpointError):
+		return endpointError.Error()
+	default:
+		return "OAuth discovery or request failed"
+	}
+}
+
+func accountHandleOrPlaceholder(handle string) string {
+	if handle == "" {
+		return "HANDLE"
+	}
+	return escapeField(handle)
+}
+
+func renderAccountSession(session *atproto.Session, pds string) string {
+	return fmt.Sprintf(
+		"authorization: usable\nhandle: %s\ndid: %s\nissuer: %s\npds: %s\ntoken endpoint: %s\nscopes: %s\n",
+		escapeField(session.Handle),
+		escapeField(session.DID),
+		escapeField(session.Issuer),
+		escapeField(pds),
+		escapeField(session.TokenEndpoint),
+		escapeField(strings.Join(session.Scopes, " ")),
+	)
+}
+
+type accountKeyring interface {
+	Close() error
+}
+
+type accountKeyringFactory func() (accountKeyring, error)
+
+type bootstrapCoordinator interface {
+	PreflightVault(context.Context, [32]byte) (publication.KeyLayout, error)
+	InitializeVault(context.Context, service.BootstrapRequest) (service.BootstrapResult, error)
+	VaultSelections(context.Context) ([]state.VaultSelection, error)
+}
+
+type bootstrapFactory func(context.Context, *urfave.Command) (bootstrapCoordinator, func(), error)
+
+func runAccount(args []string, stdout, stderr io.Writer, openKeyring accountKeyringFactory) int {
+	exitCode := 0
+	root := newAccountCommand(stdout, stderr, openKeyring, &exitCode)
+	arguments := append([]string{"account"}, args...)
+	ctx := context.Background()
+	if err := root.Run(ctx, arguments); err != nil && exitCode == 0 {
+		root.ExitErrHandler(ctx, root, err)
+	}
+	return exitCode
+}
+
+func newAccountCommand(stdout, stderr io.Writer, openKeyring accountKeyringFactory, exitCode *int) *urfave.Command {
+	return newAccountCommandWithSession(
+		stdout,
+		stderr,
+		openKeyring,
+		exitCode,
+		accountSessionOptions{browser: openAuthorizationURL, env: os.Getenv},
+	)
+}
+
+func newAccountCommandWithSession(
+	stdout, stderr io.Writer,
+	openKeyring accountKeyringFactory,
+	exitCode *int,
+	sessionOptions accountSessionOptions,
+) *urfave.Command {
+	if sessionOptions.env == nil {
+		sessionOptions.env = os.Getenv
+	}
+	return newAccountCommandWithFactories(stdout, stderr, openKeyring, exitCode, sessionOptions,
+		productionBootstrapFactory(openKeyring, sessionOptions.env))
+}
+
+func newAccountCommandWithFactories(
+	stdout, stderr io.Writer,
+	openKeyring accountKeyringFactory,
+	exitCode *int,
+	sessionOptions accountSessionOptions,
+	bootstrapFactory bootstrapFactory,
+) *urfave.Command {
+	if sessionOptions.env == nil {
+		sessionOptions.env = os.Getenv
+	}
+	usageHandler := func(_ context.Context, _ *urfave.Command, err error, _ bool) error {
+		return urfave.Exit("usage: "+escapeField(err.Error()), 2)
+	}
+	configure := func(command *urfave.Command) *urfave.Command {
+		command.Suggest = false
+		command.DefaultCommand = ""
+		command.UseShortOptionHandling = false
+		command.EnableShellCompletion = false
+		command.ReadArgsFromStdin = false
+		command.OnUsageError = usageHandler
+		return command
+	}
+	deviceIDFlag := &urfave.StringFlag{Name: "device-id", Usage: "device identifier", OnlyOnce: true}
+	vaultNameFlag := &urfave.StringFlag{Name: "vault-name", Usage: "vault name", OnlyOnce: true}
+	aliasFlag := &urfave.StringFlag{
+		Name:     "alias",
+		Usage:    "optional lowercase label for --vault, published in the vault registry",
+		OnlyOnce: true,
+	}
+
+	bootstrap := configure(&urfave.Command{
+		Name: "bootstrap",
+		Flags: []urfave.Flag{
+			vaultNameFlag, deviceIDFlag, aliasFlag,
+			&urfave.StringFlag{Name: "did", Usage: "signed-in account DID", OnlyOnce: true},
+			&urfave.StringFlag{Name: "handle", Usage: "signed-in account handle", OnlyOnce: true},
+		},
+		Action: func(ctx context.Context, command *urfave.Command) error {
+			if command.NArg() != 0 || command.String("vault-name") == "" || command.String("device-id") == "" {
+				return usageExit("account bootstrap requires --vault-name and --device-id")
+			}
+			didSet := command.IsSet("did")
+			handleSet := command.IsSet("handle")
+			if !didSet && !handleSet {
+				configured, err := loadDefaultAccountDID(sessionOptions.env)
+				if err != nil {
+					return err
+				}
+				if configured != "" {
+					if err := command.Set("did", configured); err != nil {
+						return err
+					}
+					didSet = true
+				}
+			}
+			if didSet == handleSet || didSet && command.String("did") == "" ||
+				handleSet && command.String("handle") == "" {
+				return usageExit(
+					"account bootstrap requires a configured default account DID or exactly one non-empty --did or --handle",
+				)
+			}
+			coordinator, closeResources, err := bootstrapFactory(ctx, command)
+			if err != nil {
+				return urfave.Exit("cannot prepare authenticated bootstrap provider", 1)
+			}
+			defer closeResources()
+			vault, err := service.MintVaultIdentity(command.String("vault-name"))
+			if err != nil {
+				return urfave.Exit("account bootstrap could not mint a local vault identity", 1)
+			}
+			layout, err := coordinator.PreflightVault(ctx, vault)
+			if err != nil {
+				if errors.Is(err, atproto.ErrDottieVaultPresent) {
+					return urfave.Exit(
+						"account bootstrap refused: this vault fingerprint is already published",
+						3,
+					)
+				}
+				if errors.Is(err, atproto.ErrDottiePublicationPresent) {
+					return urfave.Exit(
+						"account bootstrap requires an account with no existing legacy Dottie publication; this account already holds one",
+						3,
+					)
+				}
+				if errors.Is(err, atproto.ErrDottieRegistryGrantRequired) {
+					return urfave.Exit(
+						"account bootstrap refused: an additional vault requires the "+publication.RegistryNSID+
+							" grant; sign in again with that scope; nothing was changed",
+						3,
+					)
+				}
+				return urfave.Exit(
+					"account bootstrap could not verify whether the account holds a Dottie publication",
+					3,
+				)
+			}
+			if layout == publication.KeyLayoutOriginal {
+				paths, resolveErr := platform.Resolve(sessionOptions.env)
+				if resolveErr != nil {
+					return urfave.Exit("account bootstrap could not inspect the local publication state", 1)
+				}
+				pending, pendingErr := otherOriginalBinding(ctx, coordinator, paths, command.String("did"), vault)
+				if pendingErr != nil {
+					return urfave.Exit("account bootstrap could not inspect the local publication state", 1)
+				}
+				if pending {
+					return urfave.Exit(
+						"account bootstrap refused: this account already has an unpublished original vault; "+
+							"publish it before bootstrapping another; nothing was changed",
+						3,
+					)
+				}
+			}
+			alias, fromName, aliasErr := bootstrapAlias(command)
+			if aliasErr != nil {
+				return aliasErr
+			}
+			result, initializeErr := coordinator.InitializeVault(ctx, service.BootstrapRequest{
+				VaultName:     command.String("vault-name"),
+				Vault:         vault,
+				KeyLayout:     layout,
+				DeviceID:      command.String("device-id"),
+				Alias:         alias,
+				AliasFromName: fromName,
+				AccountDID:    command.String("did"),
+			})
+			if initializeErr != nil {
+				if result.Outcome == service.BootstrapNotRecorded {
+					if err := writeCommandOutput(command, renderBootstrapOutcome(result)); err != nil {
+						return err
+					}
+					return urfave.Exit(
+						"bootstrap recorded no local vault; nothing was published",
+						3,
+					)
+				}
+				return urfave.Exit("bootstrap could not proceed", 1)
+			}
+			if result.Outcome != service.BootstrapLocalIdentityRecorded {
+				return urfave.Exit("bootstrap did not record the local vault identity", 4)
+			}
+			paths, err := platform.Resolve(sessionOptions.env)
+			if err == nil {
+				err = recordBootstrapBinding(paths, result.Vault, layout, command.String("did"))
+			}
+			if err != nil {
+				_ = writeCommandOutput(command, renderBootstrapOutcome(result))
+				return urfave.Exit(
+					fmt.Sprintf(
+						"bootstrap recorded the local vault selection %x but could not record its publication binding; nothing was published",
+						result.Vault,
+					),
+					4,
+				)
+			}
+			return writeCommandOutput(command, renderBootstrapOutcome(result))
+		},
+	})
+
+	sessionCommands := accountSessionCommands(openKeyring, sessionOptions)
+	for _, command := range sessionCommands {
+		configure(command)
+	}
+	defaultAccount := configure(newAccountDefaultCommand(openKeyring, sessionOptions))
+
+	root := configure(&urfave.Command{
+		Name:     "account",
+		Commands: append([]*urfave.Command{bootstrap, defaultAccount}, sessionCommands...),
+		Action: func(_ context.Context, _ *urfave.Command) error {
+			return usageExit("expected login, logout, status, default or bootstrap")
+		},
+		Writer: stdout, ErrWriter: stderr,
+	})
+	root.Writer = stdout
+	root.ErrWriter = stderr
+	root.ExitErrHandler = func(_ context.Context, command *urfave.Command, err error) {
+		code := 1
+		if exitError, ok := errors.AsType[urfave.ExitCoder](err); ok {
+			code = exitError.ExitCode()
+		}
+		if !slices.Contains([]int{1, 2, 3, 4}, code) {
+			code = 1
+		}
+		if message := escapeErrorMessage(err.Error()); message != "" {
+			fmt.Fprintf(command.ErrWriter, "dottie: %s\n", message)
+		}
+		*exitCode = code
+	}
+	return root
+}
+
+func otherOriginalBinding(
+	ctx context.Context,
+	coordinator bootstrapCoordinator,
+	paths platform.Paths,
+	did string,
+	vault [32]byte,
+) (bool, error) {
+	directories, err := publicationstate.ReadBindingDirectories(paths.PublicationStateDir())
+	if err != nil {
+		return false, err
+	}
+	bindings := make(map[[32]byte]publicationstate.Binding, len(directories))
+	for _, directory := range directories {
+		bindings[directory.Binding.Vault] = directory.Binding
+	}
+	selections, err := coordinator.VaultSelections(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, selection := range selections {
+		if selection.AccountDID != did || selection.Vault == vault {
+			continue
+		}
+		binding, bound := bindings[selection.Vault]
+		if !bound || binding.KeyLayout == publication.KeyLayoutOriginal {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func recordBootstrapBinding(
+	paths platform.Paths,
+	vault [32]byte,
+	layout publication.KeyLayout,
+	did string,
+) error {
+	directory, err := publicationStateDirectory(paths, vault, did)
+	if err != nil {
+		return publicationStateDirectoryFailure("bootstrap", err)
+	}
+	store, err := openPublicationPositionStore(directory, publicationstate.Binding{
+		AccountDID: did,
+		Backend:    publicationstate.BackendPublicRepo,
+		Repository: "at://" + did,
+		Vault:      vault,
+		KeyLayout:  layout,
+	})
+	if err != nil {
+		return err
+	}
+	return store.Close()
+}
+
+func productionBootstrapFactory(openKeyring accountKeyringFactory, env func(string) string) bootstrapFactory {
+	return func(ctx context.Context, command *urfave.Command) (bootstrapCoordinator, func(), error) {
+		paths, err := platform.Resolve(env)
+		if err != nil {
+			return nil, func() {}, err
+		}
+		store, err := state.Open(paths)
+		if err != nil {
+			return nil, func() {}, err
+		}
+		keyring, err := openKeyring()
+		if err != nil {
+			_ = store.Close()
+			return nil, func() {}, err
+		}
+		closeResources := func() { _ = keyring.Close(); _ = store.Close() }
+		client, err := newAuthorizedAccountClient(keyring, env)
+		if err != nil {
+			closeResources()
+			return nil, func() {}, err
+		}
+		var identity atproto.Identity
+		if command.IsSet("handle") {
+			identity, err = client.Discover(ctx, command.String("handle"))
+		} else {
+			var session *atproto.Session
+			session, err = client.LoadSession(ctx, command.String("did"))
+			if err == nil {
+				identity, err = client.Discover(ctx, session.Handle)
+				if err == nil && identity.DID != command.String("did") {
+					err = errors.New("discovered identity differs from requested DID")
+				}
+			}
+		}
+		if err != nil || identity.DID == "" {
+			closeResources()
+			if err == nil {
+				err = errors.New("account identity is unavailable")
+			}
+			return nil, func() {}, err
+		}
+		if err := command.Set("did", identity.DID); err != nil {
+			closeResources()
+			return nil, func() {}, err
+		}
+		session, err := client.LoadSession(ctx, identity.DID)
+		if err != nil {
+			closeResources()
+			return nil, func() {}, err
+		}
+		api, err := atproto.NewSessionAPIClient(client, identity, identity.Handle, session)
+		if err != nil {
+			closeResources()
+			return nil, func() {}, err
+		}
+		transport := atproto.NewATClientTransport(api)
+		port := sessionGenesisPreflight{
+			identity: identity, transport: transport, session: session,
+		}
+		coordinator, err := service.NewCoordinator(service.Dependencies{
+			State: store, GenesisPreflight: port, Paths: paths,
+			Clock: time.Now,
+		})
+		if err != nil {
+			closeResources()
+			return nil, func() {}, err
+		}
+		return coordinator, closeResources, nil
+	}
+}
+
+type sessionGenesisPreflight struct {
+	identity  atproto.Identity
+	transport atproto.Transport
+	session   *atproto.Session
+}
+
+func (port sessionGenesisPreflight) Preflight(
+	ctx context.Context,
+	vault [32]byte,
+) (publication.KeyLayout, error) {
+	if port.transport == nil || !discoveredIdentityUsable(port.identity) {
+		return "", errors.New("authenticated genesis provider wiring is unavailable")
+	}
+	layout, err := atproto.PreflightPublicationLayout(ctx, atproto.RevisionReader{
+		Transport: port.transport, Budgets: atproto.DefaultBudgets(), DIDDocumentID: port.identity.DIDDocumentID,
+		VerificationMethods: append([]atproto.VerificationMethod(nil), port.identity.VerificationMethods...),
+	}, port.transport, port.identity.DID, vault)
+	if err != nil {
+		return "", err
+	}
+	if layout == publication.KeyLayoutExtra && !port.registryGranted() {
+		return "", atproto.ErrDottieRegistryGrantRequired
+	}
+	return layout, nil
+}
+
+func (port sessionGenesisPreflight) registryGranted() bool {
+	return port.session != nil && atproto.HasRegistryScope(port.session.Scopes)
+}
+
+func renderBootstrapOutcome(result service.BootstrapResult) string {
+	rendered := fmt.Sprintf(
+		"bootstrap: %s\nvault fingerprint: %x\n",
+		escapeField(string(result.Outcome)),
+		result.Vault,
+	)
+	if result.AliasDropped {
+		return rendered + "vault alias: none (the vault name is already an alias in this account; pass --alias to choose another)\n"
+	}
+	if result.Alias == "" {
+		return rendered + "vault alias: none (pass --alias to select this vault with --vault alias; an alias is published)\n"
+	}
+	return rendered + "vault alias: " + escapeField(result.Alias) + " (published in the vault registry)\n"
+}
+
+func bootstrapAlias(command *urfave.Command) (string, bool, error) {
+	if command.IsSet("alias") {
+		alias := command.String("alias")
+		if err := publication.ValidateAlias(alias); err != nil {
+			return "", false, usageExit(
+				"--alias must be 1 to " + strconv.Itoa(publication.MaxAliasBytes) +
+					" lowercase letters, digits, dashes or underscores, starting with a letter or digit",
+			)
+		}
+		return alias, false, nil
+	}
+	name := command.String("vault-name")
+	if publication.ValidateAlias(name) == nil {
+		return name, true, nil
+	}
+	return "", false, nil
+}
+func parseVaultFingerprint(value string) ([32]byte, error) {
+	var fingerprint [32]byte
+	decoded, err := hex.DecodeString(value)
+	if err != nil || len(decoded) != len(fingerprint) {
+		return fingerprint, errors.New("invalid vault fingerprint")
+	}
+	copy(fingerprint[:], decoded)
+	return fingerprint, nil
+}
+
+func decodeFixedHex(value string, length int) ([]byte, error) {
+	decoded, err := hex.DecodeString(value)
+	if err != nil || len(decoded) != length {
+		return nil, errors.New("invalid hexadecimal value")
+	}
+	return decoded, nil
+}
+
+func keyringError(err error) string {
+	switch {
+	case errors.Is(err, platform.ErrKeyringLocked):
+		return "keyring is locked"
+	case errors.Is(err, platform.ErrKeyringItemNotFound):
+		return "keyring item was not found"
+	case errors.Is(err, platform.ErrKeyringUnavailable):
+		return "keyring is unavailable"
+	default:
+		return "keyring operation failed"
+	}
+}
+
+func discoveredIdentityUsable(identity atproto.Identity) bool {
+	return identity.DID != "" && identity.DIDDocumentID != "" && len(identity.VerificationMethods) != 0
+}
+
+var (
+	errNoAuthorizedAccount = errors.New(
+		"no account is authorised locally; run dottie account login --handle HANDLE, or pass --did DID or --handle HANDLE",
+	)
+	errAccountDIDConfiguration = errors.New("the configured default account DID cannot be read")
+	errAccountHandleResolution = errors.New("the requested account handle cannot be resolved")
+)
+
+type ambiguousAccountError struct {
+	Accounts int
+}
+
+func (e *ambiguousAccountError) Error() string {
+	return fmt.Sprintf(
+		"%d accounts are authorised locally; --did or --handle is required to choose the account this command acts on",
+		e.Accounts,
+	)
+}
+
+type accountDIDSelection struct {
+	DID      string
+	Origin   string
+	Sessions []string
+}
+
+type accountDIDSource func(context.Context, string) (accountDIDSelection, error)
+
+const (
+	accountDIDConfigured = "the configured default"
+	accountDIDSession    = "the only authorised session"
+)
+
+func openAuthorizedClient(
+	openKeyring accountKeyringFactory,
+	env func(string) string,
+) (*atproto.Client, func(), error) {
+	keyring, err := openKeyring()
+	if err != nil {
+		return nil, nil, err
+	}
+	client, err := newAuthorizedAccountClient(keyring, env)
+	if err != nil {
+		_ = keyring.Close()
+		return nil, nil, err
+	}
+	return client, func() { _ = keyring.Close() }, nil
+}
+
+func productionAccountDIDSource(openKeyring accountKeyringFactory, env func(string) string) accountDIDSource {
+	handleFailure := func(err error) (accountDIDSelection, error) {
+		return accountDIDSelection{}, fmt.Errorf("%w: %w", errAccountHandleResolution, err)
+	}
+	return func(ctx context.Context, handle string) (accountDIDSelection, error) {
+		if handle != "" {
+			client, closeClient, err := openAuthorizedClient(openKeyring, env)
+			if err != nil {
+				return handleFailure(err)
+			}
+			defer closeClient()
+			identity, err := client.Discover(ctx, handle)
+			if err != nil {
+				return handleFailure(err)
+			}
+			return accountDIDSelection{DID: identity.DID}, nil
+		}
+		paths, err := platform.Resolve(env)
+		if err != nil {
+			return accountDIDSelection{}, fmt.Errorf("%w: %v", errAccountDIDConfiguration, err)
+		}
+		configuration, err := config.Load(paths)
+		if err != nil {
+			return accountDIDSelection{}, fmt.Errorf("%w: %v", errAccountDIDConfiguration, err)
+		}
+		if configuration.DefaultDID != "" {
+			return accountDIDSelection{DID: configuration.DefaultDID, Origin: accountDIDConfigured}, nil
+		}
+		client, closeClient, err := openAuthorizedClient(openKeyring, env)
+		if err != nil {
+			return accountDIDSelection{}, err
+		}
+		defer closeClient()
+		sessions, err := client.ListSessionDIDs(ctx)
+		if err != nil {
+			return accountDIDSelection{}, err
+		}
+		return accountDIDSelection{Sessions: sessions}, nil
+	}
+}
+
+func resolveAccountDID(ctx context.Context, command *urfave.Command, source accountDIDSource) (string, error) {
+	if command.String("did") != "" {
+		return "", nil
+	}
+	selection, err := source(ctx, command.String("handle"))
+	if err != nil {
+		return "", err
+	}
+	selectDID := func(did, origin string) (string, error) {
+		if err := command.Set("did", did); err != nil {
+			return "", err
+		}
+		return origin, nil
+	}
+	if selection.DID != "" {
+		return selectDID(selection.DID, selection.Origin)
+	}
+	switch len(selection.Sessions) {
+	case 0:
+		return "", errNoAuthorizedAccount
+	case 1:
+		return selectDID(selection.Sessions[0], accountDIDSession)
+	}
+	return "", &ambiguousAccountError{Accounts: len(selection.Sessions)}
+}
+
+func accountDIDRefusal(label string, err error) error {
+	message := "the stored account sessions cannot be listed; pass --did DID"
+	var ambiguous *ambiguousAccountError
+	switch {
+	case errors.Is(err, errNoAuthorizedAccount), errors.As(err, &ambiguous),
+		errors.Is(err, errAccountDIDConfiguration):
+		message = err.Error()
+	case errors.Is(err, errAccountHandleResolution):
+		message = accountSessionError(err) + "; pass --did DID"
+	}
+	return urfave.Exit(label+" refused: "+message, 3)
+}
+
+func renderResolvedAccount(did, origin string) string {
+	return "account: " + escapeField(did) + " (resolved from " + origin + "; --did was omitted)\n"
+}
+
+func writeResolvedAccount(command *urfave.Command, origin string) error {
+	if origin == "" {
+		return nil
+	}
+	return writeCommandOutput(command, renderResolvedAccount(command.String("did"), origin))
+}
+
+var (
+	errPublicationStoreUnsafe = errors.New(
+		"the publication position store is not a private 0700 directory owned by the current user",
+	)
+	errPublicationStoreCreation = errors.New("the publication position store directory cannot be created")
+	errPublicationStoreName     = errors.New(
+		"the publication position store directory does not match its vault binding",
+	)
+)
+
+func checkPublicationStoreDirectory(directory string) error {
+	info, err := os.Lstat(directory)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return errPublicationStoreUnsafe
+	}
+	return verifyPublicationStoreDirectory(info)
+}
+
+func provisionPublicationStoreDirectory(directory string) error {
+	info, err := os.Lstat(directory)
+	if errors.Is(err, os.ErrNotExist) {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			return errPublicationStoreCreation
+		}
+		if err := os.Chmod(directory, 0o700); err != nil {
+			return errPublicationStoreCreation
+		}
+		info, err = os.Lstat(directory)
+		if err != nil {
+			return errPublicationStoreCreation
+		}
+	}
+	if err != nil {
+		return errPublicationStoreUnsafe
+	}
+	return verifyPublicationStoreDirectory(info)
+}
+
+func verifyPublicationStoreDirectory(info os.FileInfo) error {
+	if !privateOwnedDirectory(info) {
+		return errPublicationStoreUnsafe
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || stat.Uid != uint32(os.Geteuid()) {
+		return errPublicationStoreUnsafe
+	}
+	return nil
+}
+
+func openPublicationPositionStore(directory string, binding publicationstate.Binding) (*publicationstate.Store, error) {
+	if name := filepath.Base(directory); isVaultDirectoryName(name) &&
+		name != fmt.Sprintf("%x", binding.Vault) {
+		return nil, errPublicationStoreName
+	}
+	if err := provisionPublicationStoreDirectory(directory); err != nil {
+		return nil, err
+	}
+	return publicationstate.Open(directory, binding)
+}
+
+func writeRebuildRequiredHint(command *urfave.Command, err error, directory string) {
+	if !publicationstate.IsRebuildRequired(err) {
+		return
+	}
+	writer := command.Root().ErrWriter
+	fmt.Fprintln(
+		writer,
+		"dottie: the local publication state was written by an older build and is not upgraded in place",
+	)
+	fmt.Fprintf(writer, "dottie: local state: %s\n", escapeField(directory))
+	fmt.Fprintln(writer, "dottie: it was left unchanged by this run")
+	fmt.Fprintln(
+		writer,
+		"dottie: keep it until you no longer need it: journal.db and its apply backups may hold the only copies of the preimage for an interrupted apply",
+	)
+	rows, rowsErr := publicationstate.LiveJournalRows(directory)
+	if rowsErr == nil && rows > 0 {
+		fmt.Fprintln(writer, "dottie: live apply journal rows are recorded there")
+		fmt.Fprintln(
+			writer,
+			"dottie: resolve them with a build that wrote them, or keep the directory as evidence; nothing here deletes it",
+		)
+	}
+	fmt.Fprintln(
+		writer,
+		"dottie: a rebuild means a fresh state directory, not an in-place change; move the old one aside yourself when you have kept what you need",
+	)
+}
+
+func privateOwnedDirectory(info os.FileInfo) bool {
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		return false
+	}
+	return info.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) == 0
 }

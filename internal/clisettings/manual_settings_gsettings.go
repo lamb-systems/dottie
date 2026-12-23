@@ -1,6 +1,6 @@
 //go:build linux && cgo && gsettings
 
-package cli
+package clisettings
 
 import (
 	"context"
@@ -14,7 +14,7 @@ import (
 
 type manualSettingsSource struct{}
 
-func manualGNOMESettings() service.SettingsPort { return manualSettingsSource{} }
+func ManualGNOMESettings() service.SettingsPort { return manualSettingsSource{} }
 
 func (manualSettingsSource) Resolve(_ context.Context, _, schemaID, path string) (string, error) {
 	settings, err := gnome.OpenDefault(schemaID, path)
