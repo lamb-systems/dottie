@@ -14,6 +14,7 @@ import (
 	"github.com/lamb-systems/dottie/internal/publication"
 	"github.com/lamb-systems/dottie/internal/publicationstate"
 	"github.com/lamb-systems/dottie/internal/remote/atproto"
+	"github.com/lamb-systems/dottie/internal/source/files"
 )
 
 var (
@@ -1722,4 +1723,232 @@ func acceptedCacheUsable(cached *PublicationAccepted, floor publicationstate.Flo
 		return false
 	}
 	return bytes.Equal(cached.FloorCID, floor.RecordCID)
+}
+
+type RegistryStatus string
+
+const (
+	RegistryVerified    RegistryStatus = "verified"
+	RegistryAbsent      RegistryStatus = "absent"
+	RegistryUnavailable RegistryStatus = "unavailable"
+)
+
+var (
+	ErrPublicationRegistryInput    = errors.New("publication registry configuration is incomplete")
+	ErrPublicationRegistryIdentity = errors.New("publication registry reader refuses the configured identity")
+)
+
+type PublicationRegistryConfig struct {
+	DID     string
+	Session *atproto.Session
+	Reader  atproto.RevisionReader
+}
+
+type PublishedRegistry struct {
+	Status  RegistryStatus
+	Vaults  []publication.RegistryEntry
+	Default [32]byte
+}
+
+type PublishedVault struct {
+	Vault     [32]byte
+	KeyLayout publication.KeyLayout
+	Registry  PublishedRegistry
+}
+
+func ReadPublishedRegistry(ctx context.Context, config PublicationRegistryConfig) (PublishedRegistry, error) {
+	revision, err := readPublicationRevision(ctx, config)
+	if err != nil {
+		return PublishedRegistry{}, err
+	}
+	return publishedRegistryFromRevision(revision, config.Session.Scopes)
+}
+
+func ResolvePublishedVault(ctx context.Context, config PublicationRegistryConfig) (PublishedVault, error) {
+	revision, err := readPublicationRevision(ctx, config)
+	if err != nil {
+		return PublishedVault{}, err
+	}
+	registry, err := publishedRegistryFromRevision(revision, config.Session.Scopes)
+	if err != nil {
+		return PublishedVault{}, err
+	}
+	if registry.Status == RegistryVerified {
+		heads, _, err := atprotoMaterialHeads(revision)
+		if err != nil {
+			return PublishedVault{}, err
+		}
+		if registry.Default != ([32]byte{}) {
+			_, selfPresent := heads[publication.HeadRKeySelf]
+			for _, entry := range registry.Vaults {
+				if entry.Vault != registry.Default {
+					continue
+				}
+				layout, layoutErr := publication.RegistryEntryLayout(entry)
+				if layoutErr != nil {
+					return PublishedVault{}, atprotoMaterialRefusal(ErrATProtoMaterialView, "registry_head", layoutErr)
+				}
+				if layout == publication.KeyLayoutExtra && !selfPresent {
+					return PublishedVault{Registry: registry}, nil
+				}
+				return PublishedVault{Vault: entry.Vault, KeyLayout: layout, Registry: registry}, nil
+			}
+			return PublishedVault{}, atprotoMaterialRefusal(ErrATProtoMaterialView, "registry_default", nil)
+		}
+		if len(registry.Vaults) != 1 || len(heads) != 1 {
+			return PublishedVault{Registry: registry}, nil
+		}
+		entry := registry.Vaults[0]
+		layout, err := publication.RegistryEntryLayout(entry)
+		if err != nil {
+			return PublishedVault{}, atprotoMaterialRefusal(ErrATProtoMaterialView, "registry_head", err)
+		}
+		return PublishedVault{Vault: entry.Vault, KeyLayout: layout, Registry: registry}, nil
+	}
+	head, present, ambiguous, err := atprotoMaterialPublishedFallback(revision)
+	if err != nil {
+		return PublishedVault{}, err
+	}
+	if ambiguous {
+		return PublishedVault{Registry: registry}, nil
+	}
+	if !present {
+		return PublishedVault{}, ErrPublicationHeadAbsent
+	}
+	return PublishedVault{
+		Vault: head.Vault, KeyLayout: publication.KeyLayoutOriginal, Registry: registry,
+	}, nil
+}
+
+func readPublicationRevision(ctx context.Context, config PublicationRegistryConfig) (*atproto.Revision, error) {
+	if ctx == nil || config.DID == "" || config.Session == nil || config.Reader.Transport == nil {
+		return nil, ErrPublicationRegistryInput
+	}
+	if config.Reader.DIDDocumentID != config.DID || config.Session.DID != config.DID {
+		return nil, ErrPublicationRegistryIdentity
+	}
+	if err := config.Session.RequirePublicationScopes(); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return config.Reader.Read(ctx, config.DID)
+}
+
+func publishedRegistryFromRevision(
+	revision *atproto.Revision,
+	granted []string,
+) (PublishedRegistry, error) {
+	if !atproto.HasRegistryScope(granted) {
+		return PublishedRegistry{Status: RegistryUnavailable}, nil
+	}
+	record, present, err := atprotoMaterialRegistry(revision)
+	if err != nil {
+		return PublishedRegistry{}, err
+	}
+	if !present {
+		return PublishedRegistry{Status: RegistryAbsent}, nil
+	}
+	return PublishedRegistry{Status: RegistryVerified, Vaults: record.Vaults, Default: record.Default}, nil
+}
+
+func (coordinator *Coordinator) captureLocal(
+	ctx context.Context,
+	target config.Target,
+) ([]model.Observation, []model.Entry, []model.EntryKey, []string, error) {
+	observations := make([]model.Observation, 0)
+	entries := make([]model.Entry, 0)
+	unknown := make([]model.EntryKey, 0)
+	coverage := make([]string, 0, 1)
+	switch target.Source {
+	case model.SourceFiles:
+		if target.Root == nil {
+			return nil, nil, nil, nil, errors.New("filesystem target has no root")
+		}
+		path, err := target.ResolvedPath(coordinator.deps.Paths)
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
+		capture := coordinator.deps.Files
+		if capture == nil {
+			capture = LocalFilesCapture{}
+		}
+		result, err := capture.Capture(ctx, target, path)
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
+		observations = append(observations, result.Observations...)
+		for _, observation := range result.Observations {
+			switch observation.State {
+			case model.ObservationPresent:
+				entries = append(entries, *observation.Entry)
+			case model.ObservationUnknown:
+				unknown = append(unknown, observation.Identity)
+			case model.ObservationMissing, model.ObservationUntracked:
+				continue
+			}
+		}
+		if len(unknown) == 0 {
+			coverage = append(coverage, target.ID)
+		}
+	case model.SourceGNOME:
+		if coordinator.deps.Settings == nil {
+			return nil, nil, nil, nil, errors.New("GNOME settings source is unavailable")
+		}
+		refs, err := approvedSettings(ctx, coordinator.deps.Settings, target)
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
+		captured, err := coordinator.deps.Settings.Capture(ctx, target.ID, refs)
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
+		allowed := make(map[model.EntryKey]struct{}, len(refs))
+		for _, ref := range refs {
+			allowed[model.EntryKey{TargetID: target.ID, Source: model.SourceGNOME, SchemaID: ref.SchemaID, SettingsPath: ref.Path, SettingKey: ref.Key}] = struct{}{}
+		}
+		for _, entry := range captured.Entries {
+			if entry.TargetID != target.ID {
+				return nil, nil, nil, nil, ErrUnapprovedEntry
+			}
+			if _, ok := allowed[entry.Identity()]; !ok {
+				return nil, nil, nil, nil, ErrUnapprovedEntry
+			}
+			observation := model.Observation{State: model.ObservationPresent, Identity: entry.Identity(), Entry: &entry}
+			observations = append(observations, observation)
+			entries = append(entries, entry)
+		}
+		for _, key := range captured.Unknown {
+			if _, ok := allowed[key]; !ok {
+				return nil, nil, nil, nil, ErrUnapprovedEntry
+			}
+			unknown = append(unknown, key)
+			observations = append(observations, model.Observation{State: model.ObservationUnknown, Identity: key})
+		}
+		if len(unknown) == 0 {
+			coverage = append(coverage, target.ID)
+		}
+	default:
+		return nil, nil, nil, nil, errors.New("unsupported target source")
+	}
+	return observations, entries, unknown, coverage, nil
+}
+
+var _ CapturePort = LocalFilesCapture{}
+
+type LocalFilesCapture struct{}
+
+func (LocalFilesCapture) Capture(_ context.Context, target config.Target, path string) (files.Result, error) {
+	if target.Root == nil {
+		return files.Result{}, errors.New("filesystem target has no root")
+	}
+	return files.Capture(
+		files.Root{
+			TargetID: target.ID,
+			Path:     path,
+			Kind:     target.Root.Kind,
+			Exclude:  append([]string(nil), target.Root.Exclude...),
+		},
+	)
 }
