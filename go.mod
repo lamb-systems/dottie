@@ -11,7 +11,7 @@ require (
 	github.com/ipld/go-car v0.6.3
 	github.com/multiformats/go-multihash v0.3.0
 	github.com/stretchr/testify v1.12.1
-	github.com/urfave/cli/v3 v3.15.2
+	github.com/urfave/cli/v3 v3.16.3
 	golang.org/x/sys v0.51.0
 	modernc.org/sqlite v1.64.0
 )
